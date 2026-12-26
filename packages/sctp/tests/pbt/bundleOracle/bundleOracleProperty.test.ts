@@ -13,11 +13,14 @@ import {
   parsePacket,
   SackChunk,
 } from "../../../src/chunk";
+import { installLegacyTransmit } from "../../baseline/legacyTransmit";
+import type { SCTP as BaselineSCTP } from "../../baseline/sctp";
 import {
   buildSack,
+  createMockBaselineSctp,
   createMockSctp,
   disposeMockSctp,
-  installLegacyTransmit,
+  internalsOf,
   type MockSctpTransport,
   receiveSack,
   settle,
@@ -26,7 +29,7 @@ import {
 /**
  * Bundling oracle property: the bundling transmit sends the same chunks as
  * the chunk-per-packet transmit it replaced (`legacyTransmitOnce` in
- * `tests/utils.ts`), only fewer packets. Two ESTABLISHED senders, one with
+ * `tests/baseline/`), only fewer packets. Two ESTABLISHED senders, one with
  * each transmit, get the same random input (sends of small and fragmented
  * messages, some unordered without retransmissions; SACKs of a receiver that
  * loses DATA at random; T3-rtx expiries, which also exercise Fast Retransmit
@@ -45,7 +48,7 @@ import {
  */
 
 type Sender = {
-  sctp: SCTP;
+  sctp: SCTP | BaselineSCTP;
   transport: MockSctpTransport;
   initialTsn: number;
   /** transport.send calls already compared. */
@@ -57,13 +60,20 @@ type Sender = {
 
 const MOD = 0x100000000;
 
+function createLegacyMock() {
+  const mock = createMockBaselineSctp({ established: true });
+  installLegacyTransmit(mock.sctp);
+  return mock;
+}
+
 function createSender(legacy: boolean): Sender {
-  const { sctp, transport } = createMockSctp({ established: true });
-  if (legacy) installLegacyTransmit(sctp);
+  const { sctp, transport } = legacy
+    ? createLegacyMock()
+    : createMockSctp({ established: true });
   return {
     sctp,
     transport,
-    initialTsn: (sctp as any).localTsn,
+    initialTsn: internalsOf(sctp).localTsn,
     seen: 0,
     received: new Set(),
     forwardedThrough: -1,
@@ -100,7 +110,7 @@ function describeChunks(sender: Sender, chunks: ReturnType<typeof parse>) {
 const parse = (packet: Buffer) => parsePacket(packet)[3];
 
 function congestionState(sender: Sender) {
-  const s = sender.sctp as any;
+  const s = internalsOf(sender.sctp);
   return {
     cwnd: s.cwnd,
     ssthresh: s.ssthresh,
@@ -110,7 +120,7 @@ function congestionState(sender: Sender) {
     outbound: s.outboundQueue.length,
     sent: s.sentQueue.length,
     fastRecovery: s.fastRecoveryExit === undefined ? undefined : rel(sender, s.fastRecoveryExit),
-    t3: !!s.timer3Handle,
+    t3: (s.timer3Handle ?? s.timer3At) !== undefined,
     advancedPeerAck: rel(sender, s.advancedPeerAckTsn),
   };
 }
@@ -179,8 +189,8 @@ describe("sctp bundling against the chunk-per-packet transmit (property)", prope
           } else if ((legacy.sctp as any).timer3Handle) {
             coverage.t3++;
             for (const sender of senders) {
-              (sender.sctp as any).timer3Cancel();
-              (sender.sctp as any).timer3Expired();
+              internalsOf(sender.sctp).timer3Cancel();
+              internalsOf(sender.sctp).timer3Expired();
             }
           }
           for (const sender of senders) await settle();

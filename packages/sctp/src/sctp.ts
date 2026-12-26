@@ -1,7 +1,14 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+/**
+ * The SCTP association as a state machine: every protocol decision of werift's
+ * SCTP is here, shared by the JavaScript `SCTP` (`socket.ts`) and the native
+ * library (`native/slices/sctp.mts`). A host feeds it packets, sends, the time
+ * and send failures, and takes out events, packets and the next deadline.
+ */
+
 import { createHmac, randomBytes } from "crypto";
 
-import { nextTick } from "process";
-import { isUint8Array } from "util/types";
 import { bundleChunks, fitsInPacket, selectControlChunks } from "./bundle";
 import {
   AbortChunk,
@@ -28,66 +35,40 @@ import {
   serializePacket,
 } from "./chunk";
 import { SCTP_STATE } from "./const";
-import { createEventsFromList, enumerate, type Unpacked } from "./helper";
 import {
-  debug,
-  Event,
   FifoQueue,
-  isImmediateUdpSend,
   random32,
   uint16Add,
   uint16Gt,
   uint32Gt,
   uint32Gte,
-} from "./imports/common";
+} from "./imports/commonSansIo";
 import {
   OutgoingSSNResetRequestParam,
-  RECONFIG_PARAM_BY_TYPES,
   ReconfigResponseParam,
   type ReconfigResult,
   reconfigResult,
   StreamAddOutgoingParam,
   type StreamParam,
 } from "./param";
-import type { Transport } from "./transport";
 
-const log = debug("werift/sctp/sctp");
+/** What a processed chunk means for the rest of its packet. */
+const CHUNK_DONE = 0;
+/** The host runs its microtasks before the next chunk (see `resumeReceive`). */
+const CHUNK_YIELD = 1;
+/** The rest of the packet is discarded. */
+const CHUNK_DISCARD = 2;
 
-/**
- * A throwing `onReceive` subscriber must not abort the packet it is delivered
- * from: the rest of the packet and its SACK are still processed, and the next
- * subscribers still run. The message counts as delivered (its TSN is acked).
- * Test: tests/receiveListenerError.test.ts "a throwing onReceive subscriber does not stop the rest of the packet or its SACK"
- */
-const onReceiveListenerError = (error: unknown) => {
-  log(
-    "onReceive listener failed",
-    error instanceof Error ? error.message : String(error),
-  );
-};
-
-/** Returned for a chunk that makes the receiver discard the rest of its packet. */
-const DISCARD_PACKET = "discardPacket";
-type ChunkResult = typeof DISCARD_PACKET | undefined;
-
-/** A received packet whose processing continues later. */
-interface PartlyReceivedPacket {
-  readonly chunks: readonly Chunk[];
+/** A received packet whose next chunks wait for `resumeReceive()`. */
+export interface PartlyReceivedPacket {
+  readonly chunks: Chunk[];
   /** Index of the first chunk not processed yet. */
   next: number;
-  /** The chunk before `next` when it is still running asynchronously. */
-  running?: Promise<ChunkResult>;
+  /** A chunk refused the rest of the packet. */
+  discarded: boolean;
+  /** The pause before a deferred reset is over. */
+  resetTurn: boolean;
 }
-
-/**
- * Resolves once every microtask queued so far, and the ones they queue, ran:
- * what happens anyway between two datagrams. A `nextTick` callback set from
- * synchronous code runs before the microtasks, hence the first await.
- */
-const microtasksDrained = async () => {
-  await undefined;
-  await new Promise<void>((resolve) => nextTick(resolve));
-};
 
 /**
  * Takes the DATA abandoned after it was put into the packet out of it: its
@@ -106,20 +87,6 @@ const removeAbandoned = (chunks: Chunk[]): boolean => {
   return removed;
 };
 
-/**
- * The payload to queue. The type is `Buffer`, but JavaScript callers may pass
- * a plain Uint8Array: its bytes are copied, as `Uint8Array.prototype.slice`
- * did when messages were cut into chunks. Anything else throws here, before a
- * TSN is assigned: a chunk that cannot be serialized would block its stream.
- * Test: tests/sendInput.test.ts "a plain Uint8Array is delivered and its bytes are taken at send()"
- * Test: tests/sendInput.test.ts "an unsupported userData rejects and does not block later messages (%s)"
- */
-const toPayload = (userData: Buffer): Buffer => {
-  if (Buffer.isBuffer(userData)) return userData;
-  if (isUint8Array(userData)) return Buffer.from(userData);
-  throw new TypeError("userData must be a Buffer or Uint8Array");
-};
-
 // SSN: Stream Sequence Number
 
 // # local constants
@@ -132,6 +99,32 @@ export interface SCTPOptions {
   /** SCTP packet MTU used for outbound DATA chunk fragmentation. */
   mtu?: number;
 }
+
+/** What a host may give a {@link SctpAssociation}. */
+export interface SctpAssociationOptions extends SCTPOptions {
+  port?: number;
+  isServer?: boolean;
+  /**
+   * Wall clock in milliseconds since the epoch, for `expiry` and the state
+   * cookie. Default: `Date.now()`.
+   */
+  now?: () => number;
+  /**
+   * Monotonic clock in milliseconds, for the timers and RTT samples. It may
+   * have any origin. Default: `performance.now()`.
+   */
+  monotonicNow?: () => number;
+  /**
+   * Called when an event or a packet is ready, also in the middle of an input.
+   * A host that takes them out right there acts at the same moment as the
+   * protocol does; one that polls after each input leaves this out. It must
+   * not throw.
+   */
+  onOutput?: () => void;
+  log?: SctpLog;
+}
+
+type SctpLog = (message: string, detail?: unknown, detail2?: unknown) => void;
 
 export function maxPayloadSizeForMtu(
   mtu: number,
@@ -224,22 +217,97 @@ const SCTP_STATE_COOKIE = 0x0007;
 const SCTP_SUPPORTED_CHUNK_EXT = 0x8008; //32778
 const SCTP_PRSCTP_SUPPORTED = 0xc000; //49152
 
-const SCTPConnectionStates = [
-  "new",
-  "closed",
-  "connected",
-  "connecting",
-] as const;
-type SCTPConnectionState = Unpacked<typeof SCTPConnectionStates>;
+export type SCTPConnectionState = "new" | "closed" | "connected" | "connecting";
 
 /**
- * Monotonic milliseconds for elapsed time (the T3-rtx deadline, RTT
- * samples). The wall clock (`Date.now()`) may jump backwards or forwards
- * (time synchronization), which would stall or rush retransmission; it is
- * only used for the absolute lifetime (`expiry`) of a message.
- * Test: tests/sctp.test.ts "T3 は壁時計が%s RTO どおりに満了して再送する (%s ms)"
+ * What an outgoing packet is for ({@link SctpAssociation.polledPacketKind}).
+ * Only `transmission` packets wait for each other: the next one is built after
+ * {@link SctpAssociation.packetSent}. The others go out whenever they are ready.
+ * @internal
  */
-const monotonicNow = () => performance.now();
+export const SctpPacketKind = {
+  transmission: 0,
+  init: 1,
+  initAck: 2,
+  cookieEcho: 3,
+  timer1: 4,
+  timer2: 5,
+  sack: 6,
+  heartbeat: 7,
+  heartbeatAck: 8,
+  shutdownAck: 9,
+  error: 10,
+  reconfig: 11,
+  abort: 12,
+} as const;
+
+function sendFailureText(kind: number): string {
+  switch (kind) {
+    case SctpPacketKind.init:
+      return "send init failed; T1 retransmits";
+    case SctpPacketKind.initAck:
+      return "send initAck failed";
+    case SctpPacketKind.cookieEcho:
+      return "send echo failed; T1 retransmits";
+    case SctpPacketKind.timer1:
+      return "send timer1 chunk failed";
+    case SctpPacketKind.timer2:
+      return "send timer2Chunk failed";
+    case SctpPacketKind.sack:
+      return "send sack failed";
+    case SctpPacketKind.heartbeat:
+      return "send heartbeat failed";
+    case SctpPacketKind.heartbeatAck:
+      return "send heartbeat ack failed";
+    case SctpPacketKind.shutdownAck:
+      return "send shutdown ack failed";
+    case SctpPacketKind.error:
+      return "send errorChunk failed";
+    case SctpPacketKind.reconfig:
+      return "send reconfig failed";
+    case SctpPacketKind.abort:
+      return "send abort failed";
+    default:
+      return "send packet failed";
+  }
+}
+
+/** A message handed to the application. */
+export interface SctpMessageEvent {
+  readonly type: "message";
+  readonly streamId: number;
+  readonly ppId: number;
+  readonly data: Buffer;
+}
+export interface SctpStateEvent {
+  readonly type: "state";
+  readonly state: SCTPConnectionState;
+}
+/** See `SCTP.onReconfigStreams`. */
+export interface SctpStreamsResetEvent {
+  readonly type: "streamsReset";
+  readonly streamIds: number[];
+  readonly direction: "outgoing" | "incoming";
+}
+/** How the {@link SctpAssociation.send} that returned `id` ended; once each. */
+export interface SctpSendResultEvent {
+  readonly type: "sendResult";
+  readonly id: number;
+  readonly result: SctpSendResult;
+}
+/** `flush`: a transmission ended. `sackReceived`: a SACK was processed. */
+export interface SctpSignalEvent {
+  readonly type: "flush" | "sackReceived";
+}
+export type SctpEvent =
+  | SctpMessageEvent
+  | SctpStateEvent
+  | SctpStreamsResetEvent
+  | SctpSendResultEvent
+  | SctpSignalEvent;
+
+const FLUSH_EVENT: SctpSignalEvent = { type: "flush" };
+const SACK_RECEIVED_EVENT: SctpSignalEvent = { type: "sackReceived" };
 
 /**
  * The payload of a received single-fragment message as a Buffer of its own:
@@ -257,22 +325,15 @@ function ownedPayload(payload: Buffer): Buffer {
 
 /**
  * The integer a header field of 0..`max` carries for `value`, or undefined
- * when the field cannot hold it. Untyped JavaScript gets what
- * `Buffer.writeUInt16BE` / `writeUInt32BE` always wrote: a fraction is
- * truncated, `undefined` and NaN are 0. A value those would throw on must
- * never get into a chunk: it would fail the whole packet, and with it the
- * other chunks bundled there.
+ * when the field cannot hold it: as `Buffer.writeUInt16BE` / `writeUInt32BE`
+ * always wrote it, a fraction is truncated and NaN is 0. A value those would
+ * throw on must never get into a chunk: it would fail the whole packet, and
+ * with it the other chunks bundled there.
  * Test: tests/sendInput.test.ts "an out-of-range %s rejects and the messages around it are all delivered (%s)"
  * Test: tests/sendInput.test.ts "a %s that develop delivered is still delivered (%s)"
  */
-function toWireUint(value: unknown, max: number): number | undefined {
-  let n: number;
-  try {
-    n = Number(value);
-  } catch {
-    return undefined; // a Symbol, an object without a primitive value
-  }
-  return n < 0 || n > max ? undefined : n >>> 0;
+function toWireUint(value: number, max: number): number | undefined {
+  return value < 0 || value > max ? undefined : value >>> 0;
 }
 
 /** Shared empty payload of abandoned DATA chunks. */
@@ -314,7 +375,7 @@ const TAKE_BLOCKED = 2;
 /** The packet is full; the next chunk starts the next packet. */
 const TAKE_FULL = 4;
 
-/** The packet transmitOnce() is filling: its chunks and their wire size. */
+/** The packet buildTransmissionPacket() is filling: its chunks and their wire size. */
 type PacketFill = { chunks: Chunk[]; used: number };
 
 /**
@@ -325,10 +386,38 @@ type PacketFill = { chunks: Chunk[]; used: number };
 type RetransmitScan = { earliestOpen: boolean; earliest?: DataChunk };
 
 /** A new Outgoing SSN Reset Request, built but not yet recorded. */
-type ReconfigRequestPlan = { chunk: ReconfigChunk; commit: () => void };
+type ReconfigRequestPlan = {
+  chunk: ReconfigChunk;
+  param: OutgoingSSNResetRequestParam;
+  /** What stays in reconfigQueue once the request is recorded. */
+  rest: number[];
+};
+
+/** A send() waiting for its last chunk to leave outboundQueue. */
+interface SendWaiter {
+  readonly chunk: DataChunk;
+  readonly id: number;
+  /** Settled out of order because its message expired in outboundQueue. */
+  done: boolean;
+}
+
+/** An incoming reset that waits for DATA (RFC 6525 §5.2.2). */
+interface DeferredReset {
+  readonly request: OutgoingSSNResetRequestParam;
+  heldChunks: DataChunk[];
+}
+
+/** Timers in the order they run when they are due at the same time. */
+const TIMER_NONE = 0;
+const TIMER_T1 = 1;
+const TIMER_T2 = 2;
+const TIMER_RECONFIG = 3;
+const TIMER_T3 = 4;
+const TIMER_EXPIRY = 5;
+const TIMER_HEARTBEAT = 6;
 
 /**
- * How a {@link SCTP.send} call ended.
+ * How a `SCTP.send` call ended.
  * @see tests/sendResult.test.ts "sent: the message's last chunk was handed to the network"
  * @see tests/sendResult.test.ts "abandoned: a message that expired before it was handed to the network"
  * @see tests/sendResult.test.ts "discarded: the association closed before the message was handed to the network"
@@ -344,33 +433,32 @@ export const SctpSendResult = {
 export type SctpSendResult =
   (typeof SctpSendResult)[keyof typeof SctpSendResult];
 
-export class SCTP {
-  public transport: Transport;
-  public port: number;
-
-  flush = new Event<[void]>();
-  readonly stateChanged: {
-    [key in SCTPConnectionState]: Event<[]>;
-  } = createEventsFromList(SCTPConnectionStates);
-  /**
-   * Streams reset (RFC 6525): `"outgoing"` when the peer performed our
-   * request, `"incoming"` when we performed the peer's.
-   * @see tests/reconfig.test.ts "the requester sees outgoing, the peer incoming; pending until the peer answers"
-   */
-  readonly onReconfigStreams = new Event<[number[], "outgoing" | "incoming"]>();
-  /**
-   * streamId: number, ppId: number, data: Buffer. A subscriber that throws is
-   * logged and skipped; it does not stop the packet being processed.
-   */
-  readonly onReceive = new Event<[number, number, Buffer]>({
-    onListenerError: onReceiveListenerError,
-  });
-  onSackReceived: () => void | Promise<void> = () => {};
+/**
+ * One SCTP association (RFC 9260, 3758, 6525) without I/O.
+ *
+ * Inputs: {@link receive} / {@link resumeReceive}, {@link send},
+ * {@link start}, {@link resetStreams}, {@link handleTimeout}, {@link close},
+ * {@link packetSent} and {@link packetFailed}. Outputs: {@link pollEvent},
+ * {@link pollPacket} and {@link nextTimeoutAt}.
+ *
+ * After an input a host
+ *
+ * 1. takes every event out (`pollEvent`) and acts on it,
+ * 2. takes one packet out (`pollPacket`), hands it over and says so
+ *    (`packetSent`),
+ *
+ * and repeats both until there is neither. A packet is built when it is taken
+ * out, so what the application sends on an event still goes into it (DATA on
+ * `connected` into the COOKIE ACK), and what happened while the last one was
+ * on its way counts for the next.
+ */
+export class SctpAssociation {
+  port: number;
 
   associationState: SCTP_STATE = SCTP_STATE.CLOSED;
   started = false;
   state: SCTPConnectionState = "new";
-  isServer = true;
+  isServer: boolean;
   private isStopping = false;
   private isClosed = false;
   private wasEstablished = false;
@@ -404,7 +492,7 @@ export class SCTP {
     // RFC 9260 §6.2.1(D-ii): available receiver window = a_rwnd - outstanding DATA.
     return Math.max(0, this.peerAdvertisedRwnd - this.flightSize);
   }
-  private inboundStreams: { [key: number]: InboundStream } = {};
+  private inboundStreams = new Map<number, InboundStream>();
   _inboundStreamsCount = 0;
   _inboundStreamsMax = MAX_STREAMS;
   private lastReceivedTsn?: number; // Transmission Sequence Number
@@ -424,8 +512,10 @@ export class SCTP {
   private sackPacketCount = 0;
   private sackHasNewDataInPacket = false;
   private sackImmediate = false;
-  /** The SACK owed at the end of this event-loop turn (scheduleSack). */
-  private sackAtTurnEnd: NodeJS.Immediate | undefined;
+  /** A SACK is owed at the end of this event-loop turn (scheduleSack). */
+  sackAtTurnEnd = false;
+  /** Counts the times a SACK was scheduled, so a host can tell them apart. */
+  sackTurn = 0;
   /**
    * While positive, no DATA packet shares its SACK with the next one. dcsctp
    * (Chrome) grows cwnd by at most one packet per SACK in slow start, however
@@ -433,7 +523,7 @@ export class SCTP {
    * Only a SACK that would have been shared uses it up.
    */
   private packetSacksLeft = 0;
-  /** When the last DATA packet came ({@link monotonicNow}). */
+  /** When the last DATA packet came (monotonic clock). */
   private lastDataAt = Number.NEGATIVE_INFINITY;
 
   // # outbound
@@ -450,7 +540,7 @@ export class SCTP {
    * DATA chunks waiting to be transmitted for the first time.
    * @internal
    * @deprecated Internal send queue; its type and contents may change without
-   * notice and it becomes private in v0.30.0. Use the value {@link SCTP.send}
+   * notice and it becomes private in v0.30.0. Use the value `SCTP.send`
    * resolves with ({@link SctpSendResult}) to know when a message left it, or
    * `RTCDataChannel.bufferedAmount` / `bufferedamountlow` in werift.
    */
@@ -459,15 +549,8 @@ export class SCTP {
    * Pending send() calls in queue order, each waiting for its last chunk to
    * leave outboundQueue. Resolved head-first, so completion is O(1) per call.
    */
-  private sendWaiters = new FifoQueue<{
-    chunk: DataChunk;
-    resolve: (result: SctpSendResult) => void;
-    /** Resolved out of order because its message expired in outboundQueue. */
-    done?: boolean;
-    /** Callback delivery (internal sendWithCallback) settles in a microtask. */
-    deferred?: boolean;
-  }>();
-  private outboundStreamSeq: { [streamId: number]: number } = {};
+  private sendWaiters = new FifoQueue<SendWaiter>();
+  private outboundStreamSeq = new Map<number, number>();
   _outboundStreamsCount = MAX_STREAMS;
   /**local transmission sequence number */
   private localTsn = Number(random32());
@@ -484,12 +567,21 @@ export class SCTP {
   private renegingCandidateCount = 0;
   /** Chunks marked for retransmission; zero avoids scanning sentQueue on each SACK. */
   private retransmitCount = 0;
+  /** From transmit() until its last round ended. */
   private transmitting = false;
+  /** transmit() was called while a transmission runs: do one more round. */
   private transmitRequested = false;
-  /** Whether the current transmitOnce() reached a real asynchronous send. */
-  private transmitSuspended = false;
-  private transmitSyncFailed = false;
-  private transmitSyncError: unknown;
+  // # the round of the transmission that runs (see nextTransmissionPacket)
+  private roundActive = false;
+  /** A round ended; its flush event may ask for another one. */
+  private roundEnded = false;
+  private roundFirstPacket = false;
+  /** Expired data was abandoned in this round, so the FORWARD-TSN goes out. */
+  private roundAbandoned = false;
+  /** The takeNewData / takeRetransmissions bits of the last packet. */
+  private roundTaken = 0;
+  private roundBurstLimit = 0;
+  private roundScan: RetransmitScan = { earliestOpen: true };
   /**
    * While set, transmit() only records the request: the COOKIE ACK path
    * holds it over the connected event so the DATA its subscribers queue goes
@@ -500,6 +592,8 @@ export class SCTP {
   private cookieAckPending = false;
   /** DATA bundled with the first COOKIE ECHO; a T1 retransmission resends them. */
   private cookieEchoData?: DataChunk[];
+  /** The host holds the transmission a SACK allows (see holdSackTransmission). */
+  private sackTransmissionHeld = false;
   /** transmitReconfigRequest() asked for a new RE-CONFIG request. */
   private reconfigRequestWanted = false;
 
@@ -520,71 +614,336 @@ export class SCTP {
    * Sender's Last Assigned TSN has not been received yet. DATA for the reset
    * streams beyond lastTsn belongs to the new streams and is held until the reset.
    */
-  private deferredReset?: {
-    request: OutgoingSSNResetRequestParam;
-    heldChunks: DataChunk[];
-  };
+  private deferredReset?: DeferredReset;
 
   // rtt calculation
   private srtt?: number;
   private rttvar?: number;
 
-  // timers
+  // timers: when each one is due on the monotonic clock, undefined when it
+  // does not run
   private rto = SCTP_RTO_INITIAL;
   /**t1 is wait for initAck or cookieAck */
-  private timer1Handle?: any;
+  private timer1At?: number;
   private timer1Chunk?: Chunk;
   private timer1Failures = 0;
   /**t2 is wait for shutdown */
-  private timer2Handle?: any;
+  private timer2At?: number;
   private timer2Chunk?: Chunk;
   private timer2Failures = 0;
   /**t3 is wait for data sack */
-  private timer3Handle?: any;
-  private timer3TimeoutMs?: number;
-  /** A cancelled T3 Timeout kept scheduled for reuse on the next send. */
-  private timer3Idle?: any;
-  private timer3IdleTimeoutMs?: number;
-  /** When active, the logical T3 expiry (ms epoch); the Node Timeout may fire earlier. */
-  private timer3Deadline = 0;
+  private timer3At?: number;
   /**
-   * Fires at the earliest expiry of a message in outboundQueue, so expired
+   * Due at the earliest expiry of a message in outboundQueue, so expired
    * messages are abandoned even if nothing else (SACK, window update, send)
    * runs transmit.
    */
-  private outboundExpiryHandle?: ReturnType<typeof setTimeout>;
+  private outboundExpiryTimerAt?: number;
+  /** That expiry, on the wall clock. */
   private outboundExpiryAt?: number;
   /**Re-configuration Timer */
-  private timerReconfigHandle?: any;
+  private timerReconfigAt?: number;
   private timerReconfigFailures = 0;
-  private timerHeartbeatHandle?: any;
+  private timerHeartbeatAt?: number;
   private heartbeatInterval = SCTP_HEARTBEAT_INTERVAL;
+
+  // outputs
+  private readonly events = new FifoQueue<SctpEvent>();
+  /** Packets that wait for nothing, already serialized. */
+  private readonly directPackets = new FifoQueue<DirectPacket>();
+  /** A transmission packet was taken out and packetSent() did not follow yet. */
+  private packetPending = false;
+  /** pollPacket() builds a packet: its events wait for the host's next poll. */
+  private polling = false;
+  /** The `SctpPacketKind` of the packet pollPacket() returned last. */
+  polledPacketKind: number = SctpPacketKind.transmission;
+  /** The ID the next send() returns, and its `sendResult` event carries. */
+  nextSendId = 1;
+
+  private readonly wallClock?: () => number;
+  private readonly monotonicClock?: () => number;
+  private readonly onOutput?: () => void;
+  private readonly log?: SctpLog;
 
   // etc
   private ssthresh?: number; // slow start threshold
 
-  constructor(transport: Transport, port = 5000, options: SCTPOptions = {}) {
-    this.transport = transport;
-    this.port = port;
+  constructor(options: SctpAssociationOptions = {}) {
+    this.port = options.port ?? 5000;
+    this.isServer = options.isServer ?? true;
+    this.wallClock = options.now;
+    this.monotonicClock = options.monotonicNow;
+    this.onOutput = options.onOutput;
+    this.log = options.log;
     this.mtu = options.mtu ?? DEFAULT_SCTP_MTU;
     validateSctpMtu(this.mtu);
     this.maxPayloadSize = maxPayloadSizeForMtu(this.mtu);
     this.cwnd = 3 * this.maxPayloadSize;
     this.localPort = this.port;
-    this.transport.onData = (buf) => {
-      const receiving = this.handleData(buf);
-      if (receiving) {
-        receiving.catch((error) => {
-          log(
-            "receive packet failed",
-            error instanceof Error ? error.message : String(error),
-          );
-        });
-      }
-    };
   }
 
-  private get isStopped() {
+  /** Wall clock, only for the absolute lifetime of a message and the cookie. */
+  private now(): number {
+    return this.wallClock?.() ?? Date.now();
+  }
+
+  /**
+   * Monotonic milliseconds for elapsed time (the timers, RTT samples). The
+   * wall clock may jump backwards or forwards (time synchronization), which
+   * would stall or rush retransmission; it is only used for the absolute
+   * lifetime (`expiry`) of a message.
+   * Test: tests/sctp.test.ts "T3 は壁時計が%s RTO どおりに満了して再送する (%s ms)"
+   */
+  monotonicNow(): number {
+    return this.monotonicClock?.() ?? performance.now();
+  }
+
+  // # outputs
+
+  private pushEvent(event: SctpEvent) {
+    this.events.push(event);
+    this.wake();
+  }
+
+  /** Something may be ready to be taken out. */
+  private wake() {
+    if (!this.polling) this.onOutput?.();
+  }
+
+  /** Takes the oldest event out. */
+  pollEvent(): SctpEvent | undefined {
+    return this.events.shift();
+  }
+
+  /** Whether {@link pollEvent} has an event. */
+  get hasEvent(): boolean {
+    return this.events.length > 0;
+  }
+
+  /**
+   * Takes the next packet out; see `polledPacketKind` for what it is. A
+   * transmission packet is built now, from the current state, and T3-rtx
+   * starts with it: DATA handed over is in flight even while the lower layer
+   * still holds it. Building one can also end sends and transmissions, so
+   * events may be ready afterwards, also when there is no packet.
+   */
+  pollPacket(): Buffer | undefined {
+    const direct = this.directPackets.shift();
+    if (direct) {
+      this.polledPacketKind = direct.kind;
+      return direct.data;
+    }
+    if (!this.transmitting || this.packetPending) return undefined;
+    this.polling = true;
+    try {
+      const packet = this.nextTransmissionPacket();
+      if (packet) {
+        this.polledPacketKind = SctpPacketKind.transmission;
+        this.packetPending = true;
+      }
+      return packet;
+    } catch (error) {
+      // An unexpected exception ends this transmission. The chunks stay in
+      // sentQueue, so T3 has to run to retry them.
+      // Test: tests/receiveListenerError.test.ts "a transmit failure after T3 expiry is not an unhandled rejection and T3 is armed again"
+      this.transmitting = false;
+      this.roundActive = false;
+      this.roundEnded = false;
+      if (this.timer3At === undefined && this.sentQueue.length > 0) {
+        this.timer3Start();
+      }
+      throw error;
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  /**
+   * The transmission packet taken out was handed over (or lost): the next one
+   * may be built. Nothing to call for the other kinds.
+   */
+  packetSent(): void {
+    this.packetPending = false;
+  }
+
+  /**
+   * A packet of `kind` could not be sent. That is packet loss, left to the
+   * retransmission timers, except when the permission an association start
+   * was sending under was revoked: only that cancels the start.
+   * @returns whether the failure ended the start that sent an INIT.
+   */
+  packetFailed(kind: number, error: Error): boolean {
+    const revoked = error instanceof SCTPSendPermissionRevokedError;
+    if (kind === SctpPacketKind.init) {
+      // The INIT_ACK may already have committed the start; then this is only
+      // a late send error and T1 / the peer recover it.
+      if (this.startHandedOff) return false;
+      if (revoked) {
+        // A revoked send permission cannot make progress. Publish CLOSED so
+        // waiters cannot remain pending until an unrelated timeout.
+        this.setState(SCTP_STATE.CLOSED);
+        return true;
+      }
+    }
+    this.log?.(sendFailureText(kind), error.message);
+    if (
+      revoked &&
+      (kind === SctpPacketKind.initAck ||
+        kind === SctpPacketKind.cookieEcho ||
+        kind === SctpPacketKind.timer1)
+    ) {
+      // After COOKIE_ECHO / COOKIE_ACK the peer may already be ESTABLISHED:
+      // cancelStart refuses, and T1 or the max-retrans limit decides.
+      this.cancelStart(error);
+    }
+    return false;
+  }
+
+  /** `chunks` as a packet to the peer; undefined when it cannot be sent. */
+  private serialize(
+    chunks: readonly Chunk[],
+    kind: number,
+  ): Buffer | undefined {
+    if (this.state === "closed") return undefined;
+    const remotePort = this.remotePort;
+    if (remotePort === undefined) {
+      this.log?.(sendFailureText(kind), "invalid remote port");
+      return undefined;
+    }
+    return serializePacket(
+      this.localPort,
+      remotePort,
+      // RFC 9260 §8.5.1: INIT is always sent with verification tag 0, also
+      // when an INIT answered before start() taught us the peer's tag.
+      chunks[0].type === InitChunk.type ? 0 : this.remoteVerificationTag,
+      chunks,
+    );
+  }
+
+  /** Queues `chunks` as one packet that waits for no other. */
+  private sendDirect(chunks: readonly Chunk[], kind: number) {
+    const data = this.serialize(chunks, kind);
+    if (!data) return;
+    this.directPackets.push({ data, kind });
+    this.wake();
+  }
+
+  /**
+   * `chunk` alone in a packet, for a host that sends it itself; undefined on a
+   * closed association.
+   */
+  serializeChunk(chunk: Chunk): Buffer | undefined {
+    if (this.state !== "closed" && this.remotePort === undefined) {
+      throw new Error("invalid remote port");
+    }
+    return this.serialize([chunk], SctpPacketKind.transmission);
+  }
+
+  // # time
+
+  /**
+   * When to call {@link handleTimeout}, on the monotonic clock; undefined when
+   * nothing waits. A SACK owed at the end of the turn is due at once: call it
+   * when the packets that are already there have been received.
+   */
+  get nextTimeoutAt(): number | undefined {
+    if (this.sackAtTurnEnd) return this.lastDataAt;
+    return this.nextTimerAt;
+  }
+
+  /** {@link nextTimeoutAt} without the SACK, for a host with event-loop turns. */
+  get nextTimerAt(): number | undefined {
+    const timer = this.earliestTimer(0);
+    return timer === TIMER_NONE ? undefined : this.timerAt(timer);
+  }
+
+  private timerAt(timer: number): number | undefined {
+    switch (timer) {
+      case TIMER_T1:
+        return this.timer1At;
+      case TIMER_T2:
+        return this.timer2At;
+      case TIMER_T3:
+        return this.timer3At;
+      case TIMER_RECONFIG:
+        return this.timerReconfigAt;
+      case TIMER_EXPIRY:
+        return this.outboundExpiryTimerAt;
+      default:
+        return this.timerHeartbeatAt;
+    }
+  }
+
+  /** The timer due first, the lowest number among equals, without those in the bit set `skip`. */
+  private earliestTimer(skip: number): number {
+    let earliest = TIMER_NONE;
+    let earliestAt = 0;
+    for (let timer = TIMER_T1; timer <= TIMER_HEARTBEAT; timer++) {
+      if ((skip & (1 << timer)) !== 0) continue;
+      const at = this.timerAt(timer);
+      if (at === undefined) continue;
+      if (earliest === TIMER_NONE || at < earliestAt) {
+        earliest = timer;
+        earliestAt = at;
+      }
+    }
+    return earliest;
+  }
+
+  /** Does what is due now: the SACK owed for the turn, then the timers. */
+  handleTimeout(): void {
+    this.handleTurnEnd();
+    this.handleTimers();
+  }
+
+  /** Sends the SACK owed at the end of the turn. */
+  handleTurnEnd(): void {
+    if (!this.sackAtTurnEnd) return;
+    this.sackAtTurnEnd = false;
+    this.sendSack();
+  }
+
+  /**
+   * Runs the timers that are due, the one due first first and in a fixed order
+   * among equals (T1, T2, RE-CONFIG, T3, message expiry, heartbeat), each once.
+   *
+   * @param reached A time that has certainly come: a host timer set for it
+   * fired, whatever fraction of a millisecond the clock still lacks.
+   */
+  handleTimers(reached?: number): void {
+    const clock = this.monotonicNow();
+    const now = reached !== undefined && reached > clock ? reached : clock;
+    let done = 0;
+    for (;;) {
+      const timer = this.earliestTimer(done);
+      if (timer === TIMER_NONE) return;
+      const at = this.timerAt(timer);
+      if (at === undefined || at > now) return;
+      done |= 1 << timer;
+      switch (timer) {
+        case TIMER_T1:
+          this.timer1Expired();
+          break;
+        case TIMER_T2:
+          this.timer2Expired();
+          break;
+        case TIMER_T3:
+          this.timer3Expired();
+          break;
+        case TIMER_RECONFIG:
+          this.timerReconfigExpired();
+          break;
+        case TIMER_EXPIRY:
+          this.outboundExpiryExpired();
+          break;
+        default:
+          this.timerHeartbeatExpired();
+          break;
+      }
+    }
+  }
+
+  get isStopped() {
     return this.isStopping || this.isClosed;
   }
 
@@ -625,29 +984,19 @@ export class SCTP {
     return this._startCancellationError;
   }
 
-  static client(transport: Transport, port = 5000, options: SCTPOptions = {}) {
-    const sctp = new SCTP(transport, port, options);
-    sctp.isServer = false;
-    return sctp;
-  }
-
-  static server(transport: Transport, port = 5000, options: SCTPOptions = {}) {
-    const sctp = new SCTP(transport, port, options);
-    sctp.isServer = true;
-    return sctp;
-  }
-
-  // call from dtls transport
-  private handleData(data: Buffer): void | Promise<void> {
-    try {
-      return this.handleDataSync(data);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
-
-  private handleDataSync(data: Buffer): void | Promise<void> {
-    if (this.isStopped) return;
+  /**
+   * Processes one received packet. Throws on a malformed one.
+   *
+   * Between two messages of a packet (and after a chunk that made this
+   * endpoint answer) it stops and returns the packet, for the host to call
+   * {@link resumeReceive} with it. A JavaScript host lets the microtasks run in
+   * between, as they do when the chunks come in separate datagrams: code that
+   * awaits one message (or `connected`) and only then subscribes for the next
+   * one misses nothing.
+   * Test: tests/receiveTurn.test.ts "a receiver that waits for one message at a time gets all of them (%i microtasks between)"
+   */
+  receive(data: Buffer): PartlyReceivedPacket | undefined {
+    if (this.isStopped) return undefined;
     // Reuse the array for the common non-reentrant call; a nested synchronous
     // delivery to this association gets its own array instead of overwriting
     // the chunks the outer call is still processing.
@@ -663,7 +1012,7 @@ export class SCTP {
       }
       if (initChunk > 0) {
         if (chunks.length != 1) {
-          throw new Error();
+          throw new Error("INIT is bundled with other chunks");
         }
         // RFC 9260 §8.5.1 (A): an INIT carries verification tag 0. An older
         // werift (<= 0.26) that answered our INIT before its own start() then
@@ -678,112 +1027,89 @@ export class SCTP {
       }
 
       if (verificationTag !== expectedTag) {
-        return;
+        return undefined;
       }
 
       this.finishYieldedPacket();
-      if (this.isStopped) return;
+      if (this.isStopped) return undefined;
       this.sackHasNewDataInPacket = false;
       for (let i = 0; i < chunks.length; i++) {
         this.messageDelivered = false;
-        const received = this.receiveChunk(chunks[i]);
+        const result = this.receiveChunk(chunks[i]);
+        const last = i + 1 === chunks.length;
+        if (result === CHUNK_DISCARD && !last) return undefined;
         if (
-          received ||
-          (this.messageDelivered &&
-            (i + 1 < chunks.length || this.deferredReset))
+          (result === CHUNK_YIELD || this.messageDelivered) &&
+          (!last || this.deferredReset)
         ) {
-          // The reusable array is overwritten by the next datagram while an
-          // asynchronous continuation is pending.
-          return this.finishHandleData({
+          // The reusable array is overwritten by the next datagram while the
+          // rest of the packet waits.
+          return this.yieldPacket({
             chunks: chunks.slice(),
             next: i + 1,
-            running: received,
+            discarded: false,
+            resetTurn: last,
           });
         }
       }
-      // Messages of this packet are delivered by now, so the last message before
-      // the reset boundary reaches onReceive before onReconfigStreams.
-      const reset = this.maybePerformDeferredReset();
-      if (reset) return reset.then(() => this.scheduleSackAfterReceive());
-      return this.scheduleSackAfterReceive();
+      this.finishReceive();
+      return undefined;
     } finally {
       this.receiveChunksDepth--;
     }
   }
 
-  /**
-   * The rest of a packet after a chunk that delivered a message or ran
-   * asynchronously. The microtasks run before the next chunk, as they do when
-   * the chunks come in separate datagrams: code that awaits one message (or
-   * `connected`) and only then subscribes for the next one misses nothing.
-   * Test: tests/receiveTurn.test.ts "a receiver that waits for one message at a time gets all of them (%i microtasks between)"
-   */
-  private async finishHandleData(packet: PartlyReceivedPacket): Promise<void> {
-    const sending: Promise<ChunkResult>[] = [];
-    while (packet.next < packet.chunks.length) {
-      const running = packet.running;
-      packet.running = undefined;
-      if (running) {
-        // What the chunk made this endpoint send may stay pending in the lower
-        // layer; the next chunks do not wait for that. Only a control chunk
-        // can discard them, and it decides before it sends anything.
-        // Test: tests/receiveTurn.test.ts "DATA behind a SACK is delivered while the send that SACK allowed is still pending"
-        sending.push(running);
-        if (packet.chunks[packet.next - 1].type === SackChunk.type) {
-          // Reported by the Promise.all below.
-          running.catch(() => {});
-        } else if (
-          (await Promise.race([running, microtasksDrained()])) ===
-          DISCARD_PACKET
-        ) {
-          return;
-        }
-      }
-      await this.yieldToReceivers(packet);
+  /** Goes on with a packet {@link receive} returned; the result is the same. */
+  resumeReceive(
+    packet: PartlyReceivedPacket,
+  ): PartlyReceivedPacket | undefined {
+    if (this.yieldedPacket === packet) this.yieldedPacket = undefined;
+    if (packet.discarded) return undefined;
+    if (packet.next < packet.chunks.length) {
       // As for a datagram that arrives after stop().
       // Test: tests/receiveTurn.test.ts "messages after the one whose handler stops the association are not delivered"
-      if (this.isStopped) return;
-      if (!packet.running) this.receiveUntil(packet, true);
+      if (this.isStopped) return undefined;
+      this.receiveUntil(packet, true);
+      if (packet.discarded) return undefined;
+      if (packet.next < packet.chunks.length) return this.yieldPacket(packet);
     }
-    if (packet.running) await packet.running;
-    if (this.deferredReset) await this.yieldToReceivers(packet);
-    const reset = this.maybePerformDeferredReset();
-    if (reset) await reset;
-    const sack = this.scheduleSackAfterReceive();
-    if (sack) await sack;
-    await Promise.all(sending);
+    if (this.deferredReset && !packet.resetTurn) {
+      packet.resetTurn = true;
+      return this.yieldPacket(packet);
+    }
+    this.finishReceive();
+    return undefined;
   }
 
-  private async yieldToReceivers(packet: PartlyReceivedPacket) {
+  private yieldPacket(packet: PartlyReceivedPacket): PartlyReceivedPacket {
     this.yieldedPacket = packet;
-    await microtasksDrained();
-    if (this.yieldedPacket === packet) this.yieldedPacket = undefined;
+    return packet;
   }
 
   /**
-   * Processes the next chunks of `packet` up to one that runs asynchronously
-   * (`packet.running`) or, with `untilDelivery`, delivers a message.
+   * Processes the next chunks of `packet`, with `untilDelivery` up to one that
+   * delivers a message or makes this endpoint answer.
    */
   private receiveUntil(packet: PartlyReceivedPacket, untilDelivery: boolean) {
     this.messageDelivered = false;
-    while (
-      packet.next < packet.chunks.length &&
-      !packet.running &&
-      !this.isStopped
-    ) {
-      packet.running = this.receiveChunk(packet.chunks[packet.next++]);
-      if (untilDelivery && this.messageDelivered) return;
+    while (packet.next < packet.chunks.length && !this.isStopped) {
+      // Advanced first: a chunk that throws is not processed again.
+      const chunk = packet.chunks[packet.next++];
+      const result = this.receiveChunk(chunk);
+      if (result === CHUNK_DISCARD && packet.next < packet.chunks.length) {
+        packet.discarded = true;
+        return;
+      }
+      if (untilDelivery && (result === CHUNK_YIELD || this.messageDelivered)) {
+        return;
+      }
     }
   }
 
   /**
    * A packet handed over before the microtasks ran (several packets in one
-   * TCP read) does not overtake the chunks left of a packet that waits in
-   * yieldToReceivers(): they are processed now, without waiting any longer.
-   * Not covered: a packet that waits for a control chunk still running
-   * (Promise.race in finishHandleData). That chunk may discard the rest, so
-   * its DATA is not processed early and a packet of the same tick can be
-   * delivered first; ordered messages keep their order by SSN.
+   * TCP read) does not overtake the chunks left of a packet that waits for
+   * resumeReceive(): they are processed now, without waiting any longer.
    * Test: tests/receiveTurn.test.ts "a packet handed over in the same tick does not overtake the rest of the previous one"
    */
   private finishYieldedPacket() {
@@ -793,7 +1119,15 @@ export class SCTP {
     this.receiveUntil(packet, false);
   }
 
-  private scheduleSackAfterReceive(): void | Promise<void> {
+  /** After the last chunk of a packet. */
+  private finishReceive() {
+    // Messages of this packet are delivered by now, so the last message before
+    // the reset boundary reaches the application before the reset does.
+    this.maybePerformDeferredReset();
+    this.scheduleSackAfterReceive();
+  }
+
+  private scheduleSackAfterReceive(): void {
     if (!this.sackNeeded) return;
     // RFC 9260 delayed ACK guidance is per packet ("every second packet").
     if (this.sackHasNewDataInPacket) {
@@ -802,7 +1136,7 @@ export class SCTP {
     if (this.sackPacketCount >= 2) {
       this.sackImmediate = true;
     }
-    return this.scheduleSack();
+    this.scheduleSack();
   }
 
   /**
@@ -816,41 +1150,27 @@ export class SCTP {
    * RFC allows, so it never slows down a sender with a small cwnd.
    * Test: tests/sack.test.ts "a steady stream is acknowledged every second packet, the odd one at the end of the turn"
    */
-  private scheduleSack(): void | Promise<void> {
+  private scheduleSack(): void {
     if (this.isStopped) return;
     if (!this.sackNeeded) return;
     if (this.sackImmediate) {
       this.cancelSackAtTurnEnd();
-      return this.sendSack();
+      this.sendSack();
+      return;
     }
     if (this.sackAtTurnEnd) return;
-
-    this.sackAtTurnEnd = setImmediate(() => {
-      this.sackAtTurnEnd = undefined;
-      const sending = this.sendSack();
-      if (sending) {
-        sending.catch((err: Error) => {
-          log("send delayed sack failed", err.message);
-        });
-      }
-    });
+    this.sackAtTurnEnd = true;
+    this.sackTurn++;
   }
 
   private cancelSackAtTurnEnd() {
-    if (!this.sackAtTurnEnd) return;
-    clearImmediate(this.sackAtTurnEnd);
-    this.sackAtTurnEnd = undefined;
+    this.sackAtTurnEnd = false;
   }
 
-  private sendSack(): void | Promise<void> {
+  private sendSack(): void {
     if (this.isStopped) return;
     const sack = this.takeSack();
-    if (!sack) return;
-    const sending = this.sendChunk(sack);
-    if (isImmediateUdpSend(sending)) return;
-    return sending.catch((err: Error) => {
-      log("send sack failed", err.message);
-    });
+    if (sack) this.sendDirect([sack], SctpPacketKind.sack);
   }
 
   /**
@@ -869,16 +1189,15 @@ export class SCTP {
     sack.gaps.length = 0;
     sack.duplicates.length = 0;
     if (this.sackMisOrdered.size > 0) {
-      let gapNext: number | undefined;
-      this.gapTsns().forEach((tsn) => {
-        const pos = tsnDistance(this.lastReceivedTsn!, tsn);
-        if (tsn === gapNext) {
-          sack.gaps[sack.gaps.length - 1][1] = pos;
-        } else {
-          sack.gaps.push([pos, pos]);
-        }
-        gapNext = tsnPlusOne(tsn);
-      });
+      let first = -1;
+      let last = -1;
+      for (const tsn of this.gapTsns()) {
+        const pos = tsnDistance(this.lastReceivedTsn, tsn);
+        if (first >= 0 && pos !== last + 1) sack.gaps.push([first, last]);
+        if (first < 0 || pos !== last + 1) first = pos;
+        last = pos;
+      }
+      if (first >= 0) sack.gaps.push([first, last]);
     }
     for (const tsn of this.sackDuplicates) sack.duplicates.push(tsn);
 
@@ -904,40 +1223,49 @@ export class SCTP {
     );
   }
 
-  private receiveChunk(chunk: Chunk): Promise<ChunkResult> | undefined {
+  /** Returns one of the CHUNK_* results. */
+  private receiveChunk(chunk: Chunk): number {
     switch (chunk.type) {
       case DataChunk.type:
         this.receiveDataChunk(chunk as DataChunk);
-        return;
+        return CHUNK_DONE;
       case SackChunk.type:
-        return this.receiveSackChunk(chunk as SackChunk) as
-          | Promise<undefined>
-          | undefined;
+        // What the SACK allowed to be sent may still be pending in the lower
+        // layer; the next chunks do not wait for that.
+        // Test: tests/receiveTurn.test.ts "DATA behind a SACK is delivered while the send that SACK allowed is still pending"
+        return this.receiveSackChunk(chunk as SackChunk)
+          ? CHUNK_YIELD
+          : CHUNK_DONE;
       case ForwardTsnChunk.type:
         this.receiveForwardTsnChunk(chunk as ForwardTsnChunk);
-        return;
+        return CHUNK_DONE;
       case AbortChunk.type:
-        this._peerAbortCauseCode = (chunk as AbortChunk).params[0]?.[0] ?? null;
+        {
+          const { params } = chunk as AbortChunk;
+          this._peerAbortCauseCode = params.length > 0 ? params[0][0] : null;
+        }
         this.setState(SCTP_STATE.CLOSED);
-        return;
+        return CHUNK_DONE;
       case ErrorChunk.type:
         // 3.3.10.  Operation Error (ERROR) (9)
         // An Operation Error is not considered fatal in and of itself, but may be
         // used with an ABORT chunk to report a fatal condition.  It has the
         // following parameters:
-        log("ErrorChunk", (chunk as ErrorChunk).descriptions);
-        return;
+        this.log?.("ErrorChunk", (chunk as ErrorChunk).descriptions);
+        return CHUNK_DONE;
       case ShutdownCompleteChunk.type:
-        if (this.associationState != SCTP_STATE.SHUTDOWN_ACK_SENT) return;
+        if (this.associationState != SCTP_STATE.SHUTDOWN_ACK_SENT)
+          return CHUNK_DONE;
         this.timer2Cancel();
         this.setState(SCTP_STATE.CLOSED);
-        return;
+        return CHUNK_DONE;
       default:
-        return this.receiveControlChunk(chunk);
+        return this.receiveControlChunk(chunk) ? CHUNK_YIELD : CHUNK_DISCARD;
     }
   }
 
-  private async receiveControlChunk(chunk: Chunk): Promise<ChunkResult> {
+  /** Returns false when the rest of the packet is to be discarded. */
+  private receiveControlChunk(chunk: Chunk): boolean {
     switch (chunk.type) {
       case InitChunk.type:
         {
@@ -946,11 +1274,11 @@ export class SCTP {
           // with an INIT_ACK. A peer that picks the SCTP initiator by
           // another rule (an older werift used the ICE role, this one the
           // DTLS role) may also send INIT and ignore ours.
-          if (!this.isServer && !this.isInitiating) return;
+          if (!this.isServer && !this.isInitiating) return true;
           const init = chunk as InitChunk;
           this.receivedInit = true;
 
-          log("receive init", init);
+          this.log?.("receive init", init);
           // Take the peer's initial TSN only before the handshake got past
           // it (CLOSED / COOKIE-WAIT). In COOKIE-ECHOED our INIT_ACK handling
           // already took it, and once ESTABLISHED a delayed duplicate INIT
@@ -999,32 +1327,23 @@ export class SCTP {
           this.setExtensions(ack.params);
 
           // cookie timestamp は秒単位の整数 (小数を混入させない)
-          const time = Math.floor(Date.now() / 1000);
+          const time = Math.floor(this.now() / 1000);
           const cookieTime = Buffer.allocUnsafe(4);
           cookieTime.writeUInt32BE(time, 0);
-          let cookie = cookieTime;
-          cookie = Buffer.concat([
-            cookie,
-            createHmac("sha1", this.hmacKey).update(cookie).digest(),
+          const cookie = Buffer.concat([
+            cookieTime,
+            createHmac("sha1", this.hmacKey).update(cookieTime).digest(),
           ]);
           ack.params.push([SCTP_STATE_COOKIE, cookie]);
-          log("send initAck", ack);
-          try {
-            await this.sendChunk(ack);
-          } catch (error) {
-            const err =
-              error instanceof Error ? error : new Error(String(error));
-            log("send initAck failed", err.message);
-            // Without a revoked permission this is packet loss: the peer's
-            // T1 retransmits INIT and a new INIT_ACK is sent then.
-            this.cancelStartIfPermissionRevoked(err);
-            return;
-          }
+          this.log?.("send initAck", ack);
+          // A failed send is packet loss unless the permission was revoked:
+          // the peer's T1 retransmits INIT and a new INIT_ACK is sent then.
+          this.sendDirect([ack], SctpPacketKind.initAck);
         }
         break;
       case InitAckChunk.type:
         {
-          if (this.associationState != SCTP_STATE.COOKIE_WAIT) return;
+          if (this.associationState != SCTP_STATE.COOKIE_WAIT) return true;
 
           const initAck = chunk as InitAckChunk;
           this.timer1Cancel();
@@ -1061,16 +1380,14 @@ export class SCTP {
           // The COOKIE ECHO goes first in one packet with the queued DATA
           // that fits (RFC 9260 §5.1).
           this.cookieEchoData = undefined;
-          await this.transmitCookieEcho();
+          this.transmitCookieEcho();
         }
         break;
       case HeartbeatChunk.type:
         {
           const ack = new HeartbeatAckChunk();
           ack.params = (chunk as HeartbeatChunk).params;
-          await this.sendChunk(ack).catch((err: Error) => {
-            log("send heartbeat ack failed", err.message);
-          });
+          this.sendDirect([ack], SctpPacketKind.heartbeatAck);
         }
         break;
       case ShutdownChunk.type:
@@ -1078,9 +1395,7 @@ export class SCTP {
           this.timer2Cancel();
           this.setState(SCTP_STATE.SHUTDOWN_RECEIVED);
           const ack = new ShutdownAckChunk();
-          await this.sendChunk(ack).catch((err: Error) => {
-            log("send shutdown ack failed", err.message);
-          });
+          this.sendDirect([ack], SctpPacketKind.shutdownAck);
           this.t2Start(ack);
           this.setState(SCTP_STATE.SHUTDOWN_SENT);
         }
@@ -1100,33 +1415,30 @@ export class SCTP {
                 this.associationState === SCTP_STATE.ESTABLISHED)
             )
           ) {
-            return DISCARD_PACKET;
+            return false;
           }
           const data = chunk as CookieEchoChunk;
           const cookie = data.body!;
           const digest = createHmac("sha1", this.hmacKey)
-            .update(cookie.slice(0, 4))
+            .update(cookie.subarray(0, 4))
             .digest();
           if (
-            cookie?.length != COOKIE_LENGTH ||
-            !cookie.slice(4).equals(digest)
+            cookie.length != COOKIE_LENGTH ||
+            Buffer.compare(cookie.subarray(4), digest) !== 0
           ) {
-            log("x State cookie is invalid");
-            return DISCARD_PACKET;
+            this.log?.("x State cookie is invalid");
+            return false;
           }
-          const now = Math.floor(Date.now() / 1000);
+          const now = Math.floor(this.now() / 1000);
           const stamp = cookie.readUInt32BE(0);
           if (stamp < now - COOKIE_LIFETIME || stamp > now) {
             const error = new ErrorChunk(0, undefined);
             error.params.push([
               ErrorChunk.CODE.StaleCookieError,
-              Buffer.concat([...Array(8)].map(() => Buffer.from("\x00"))),
+              Buffer.alloc(8),
             ]);
-            // Not awaited: the packet is discarded even while this send is pending.
-            this.sendChunk(error).catch((err: Error) => {
-              log("send errorChunk failed", err.message);
-            });
-            return DISCARD_PACKET;
+            this.sendDirect([error], SctpPacketKind.error);
+            return false;
           }
           // RFC 9260 §5.1 (D): move to ESTABLISHED when replying. The
           // COOKIE_ACK is the first chunk of the next packet, so it precedes
@@ -1142,63 +1454,42 @@ export class SCTP {
           this.cookieAckPending = true;
           if (this.associationState !== SCTP_STATE.ESTABLISHED) {
             // Hold transmit() over the connected event so its DATA joins the
-            // COOKIE_ACK; release it even when a subscriber throws, send the
-            // COOKIE_ACK, and rethrow the subscriber's error (a transmit
-            // failure must not replace it).
+            // COOKIE_ACK.
             this.transmitHeld = true;
-            let stateError: unknown;
-            try {
-              this.setState(SCTP_STATE.ESTABLISHED);
-            } catch (error) {
-              stateError = error;
-            } finally {
-              this.transmitHeld = false;
-            }
+            this.setState(SCTP_STATE.ESTABLISHED);
+            this.transmitHeld = false;
             // DATA our own COOKIE_ECHO carried (an INIT collision) is still
             // in flight and needs T3-rtx, as after a COOKIE_ACK.
             this.ensureTimer3ForFlight();
-            const sending = this.transmit();
-            if (sending) {
-              await sending.catch((error) => {
-                log(
-                  "transmit after cookie echo failed",
-                  error instanceof Error ? error.message : String(error),
-                );
-              });
-            }
-            if (stateError !== undefined) throw stateError;
-          } else {
-            await this.transmit();
           }
+          this.transmit();
         }
         break;
       case CookieAckChunk.type:
         {
-          if (this.associationState != SCTP_STATE.COOKIE_ECHOED) return;
+          if (this.associationState != SCTP_STATE.COOKIE_ECHOED) return true;
           this.timer1Cancel();
           this.setState(SCTP_STATE.ESTABLISHED);
           this.ensureTimer3ForFlight();
           // DATA held back while COOKIE_ECHOED (only the COOKIE ECHO packet
           // may be outstanding, RFC 9260 §5.1) goes out now.
           if (this.hasPendingTransmission()) {
-            await this.transmit();
+            this.transmit();
           }
         }
         break;
       // extensions
       case ReconfigChunk.type:
         {
-          if (this.associationState != SCTP_STATE.ESTABLISHED) return;
-          const reconfig = chunk as ReConfigChunk;
+          if (this.associationState != SCTP_STATE.ESTABLISHED) return true;
+          const reconfig = chunk as ReconfigChunk;
           for (const [type, body] of reconfig.params) {
-            const target = RECONFIG_PARAM_BY_TYPES[type];
-            if (target) {
-              await this.receiveReconfigParam(target.parse(body));
-            }
+            this.receiveReconfigParam(type, body);
           }
         }
         break;
     }
+    return true;
   }
 
   private getExtensions(params: [number, Buffer][]) {
@@ -1210,7 +1501,9 @@ export class SCTP {
       if (k === SCTP_PRSCTP_SUPPORTED) {
         this.remotePartialReliability = true;
       } else if (k === SCTP_SUPPORTED_CHUNK_EXT) {
-        this.remoteExtensions = [...v];
+        const extensions: number[] = [];
+        for (let i = 0; i < v.length; i++) extensions.push(v[i]);
+        this.remoteExtensions = extensions;
         // Some stacks (e.g. pion/sctp) announce PR-SCTP only by listing
         // FORWARD-TSN here.
         if (this.remoteExtensions.includes(ForwardTsnChunk.type)) {
@@ -1232,19 +1525,18 @@ export class SCTP {
     }
   }
 
-  private async receiveReconfigParam(param: StreamParam) {
-    log("receiveReconfigParam", RECONFIG_PARAM_BY_TYPES[param.type]);
-    switch (param.type) {
+  private receiveReconfigParam(type: number, body: Buffer) {
+    switch (type) {
       case OutgoingSSNResetRequestParam.type:
-        {
-          await this.receiveOutgoingSSNResetRequest(
-            param as OutgoingSSNResetRequestParam,
-          );
-        }
+        this.log?.("receiveReconfigParam", "OutgoingSSNResetRequestParam");
+        this.receiveOutgoingSSNResetRequest(
+          OutgoingSSNResetRequestParam.parse(body),
+        );
         break;
       case ReconfigResponseParam.type:
         {
-          const reset = param as ReconfigResponseParam;
+          this.log?.("receiveReconfigParam", "ReconfigResponseParam");
+          const reset = ReconfigResponseParam.parse(body);
           const isCurrentRequest =
             reset.responseSequence === this.reconfigRequest?.requestSequence;
           if (reset.result === reconfigResult.InProgress) {
@@ -1252,40 +1544,43 @@ export class SCTP {
               // The peer deferred the reset (RFC 6525 §5.2.2). Keep the request so the
               // Re-configuration timer retransmits it; the peer answered, so this is
               // not a reachability failure.
-              log("OutgoingSSNResetRequestParam in progress");
+              this.log?.("OutgoingSSNResetRequestParam in progress");
               this.reconfigRequestInProgress = true;
               // RFC 6525 §5.2.7 H2: restart the timer for this request.
               this.timerReconfigCancel();
-              this.timerReconfigHandleStart();
+              this.timerReconfigStart();
             }
           } else if (
             reset.result !== reconfigResult.ReconfigResultSuccessPerformed
           ) {
-            log(
+            this.log?.(
               "OutgoingSSNResetRequestParam failed",
-              Object.keys(reconfigResult).find(
-                (key) => reconfigResult[key as never] === reset.result,
-              ),
+              reconfigResultName(reset.result),
             );
           } else if (isCurrentRequest) {
-            await this.completeOutgoingReset();
+            this.completeOutgoingReset();
           }
         }
         break;
       case StreamAddOutgoingParam.type:
         {
-          const add = param as StreamAddOutgoingParam;
+          this.log?.("receiveReconfigParam", "StreamAddOutgoingParam");
+          const add = StreamAddOutgoingParam.parse(body);
           this._inboundStreamsCount += add.newStreams;
-          const res = new ReconfigResponseParam(
+          this.reconfigResponseSeq = add.requestSequence;
+          this.lastReconfigResult =
+            reconfigResult.ReconfigResultSuccessPerformed;
+          this.respondToReconfig(
             add.requestSequence,
             reconfigResult.ReconfigResultSuccessPerformed,
           );
-          this.reconfigResponseSeq = add.requestSequence;
-          this.lastReconfigResult = res.result;
-          await this.sendReconfigParam(res);
         }
         break;
     }
+  }
+
+  private respondToReconfig(requestSequence: number, result: ReconfigResult) {
+    this.sendReconfigParam(new ReconfigResponseParam(requestSequence, result));
   }
 
   /**
@@ -1301,13 +1596,11 @@ export class SCTP {
   }
 
   /** The peer answered our outstanding reset request with Success - Performed. */
-  private async completeOutgoingReset() {
-    const streamIds = this.reconfigRequest!.streams.map((streamId) => {
-      delete this.outboundStreamSeq[streamId];
-      return streamId;
-    });
+  private completeOutgoingReset() {
+    const streamIds = this.reconfigRequest!.streams.slice();
+    for (const streamId of streamIds) this.outboundStreamSeq.delete(streamId);
 
-    this.onReconfigStreams.execute(streamIds, "outgoing");
+    this.pushEvent({ type: "streamsReset", streamIds, direction: "outgoing" });
 
     this.reconfigRequest = undefined;
     this.reconfigRequestInProgress = false;
@@ -1316,33 +1609,30 @@ export class SCTP {
     this.rto = SCTP_RTO_INITIAL;
     this.timerReconfigFailures = 0;
     if (this.reconfigQueue.length > 0) {
-      await this.transmitReconfigRequest();
+      this.transmitReconfigRequest();
     }
   }
 
   /** RFC 6525 §4.1: an empty stream list means every stream. */
   private resetTargetStreams(request: OutgoingSSNResetRequestParam) {
     if (request.streams.length > 0) return request.streams;
-    return [
-      ...new Set([
-        ...Object.keys(this.inboundStreams).map(Number),
-        ...Object.keys(this.outboundStreamSeq).map(Number),
-      ]),
-    ];
+    const streams = sortedKeys(this.inboundStreams);
+    for (const streamId of sortedKeys(this.outboundStreamSeq)) {
+      if (!this.inboundStreams.has(streamId)) streams.push(streamId);
+    }
+    return streams;
   }
 
   /** RFC 6525 §5.2.1 sequence check, then §5.2.2 immediate or deferred reset. */
-  private async receiveOutgoingSSNResetRequest(
+  private receiveOutgoingSSNResetRequest(
     request: OutgoingSSNResetRequestParam,
   ) {
-    const respond = (result: ReconfigResult) =>
-      this.sendReconfigParam(
-        new ReconfigResponseParam(request.requestSequence, result),
-      );
+    const sequence = request.requestSequence;
 
     if (request.requestSequence === this.reconfigResponseSeq) {
       // Retransmission of an already processed request: resend the same result.
-      await respond(
+      this.respondToReconfig(
+        sequence,
         this.lastReconfigResult ?? reconfigResult.BadSequenceNumber,
       );
       return;
@@ -1354,7 +1644,7 @@ export class SCTP {
       ? pending.request.requestSequence
       : tsnPlusOne(this.reconfigResponseSeq);
     if (request.requestSequence !== expected) {
-      await respond(reconfigResult.BadSequenceNumber);
+      this.respondToReconfig(sequence, reconfigResult.BadSequenceNumber);
       return;
     }
 
@@ -1369,21 +1659,19 @@ export class SCTP {
     ) {
       this.reconfigRequestInProgress = true;
       this.timerReconfigCancel();
-      this.timerReconfigHandleStart();
+      this.timerReconfigStart();
     }
 
-    const target = pending?.request ?? request;
+    const target = pending ? pending.request : request;
     if (!this.reachedResetBoundary(target)) {
       // Some DATA up to Sender's Last Assigned TSN is still missing. A
       // retransmitted request is evaluated again, so reconfigResponseSeq stays.
-      this.deferredReset ??= { request: target, heldChunks: [] };
-      await respond(reconfigResult.InProgress);
+      if (!pending) this.deferredReset = { request: target, heldChunks: [] };
+      this.respondToReconfig(sequence, reconfigResult.InProgress);
       return;
     }
 
-    const { transmitReverseReset } = this.performIncomingStreamReset(target);
-    await respond(reconfigResult.ReconfigResultSuccessPerformed);
-    await transmitReverseReset();
+    this.finishIncomingReset(target);
   }
 
   private reachedResetBoundary(request: OutgoingSSNResetRequestParam) {
@@ -1393,54 +1681,43 @@ export class SCTP {
     );
   }
 
-  private maybePerformDeferredReset(): void | Promise<void> {
+  private maybePerformDeferredReset(): void {
     const pending = this.deferredReset;
     if (!pending || !this.reachedResetBoundary(pending.request)) return;
-    return this.finishDeferredReset(pending);
+    this.finishIncomingReset(pending.request);
   }
 
-  private async finishDeferredReset(pending: {
-    request: OutgoingSSNResetRequestParam;
-    heldChunks: DataChunk[];
-  }): Promise<void> {
-    // RFC 6525 §5.2.2: answer Success - Performed once the deferred reset is done.
-    const { transmitReverseReset } = this.performIncomingStreamReset(
-      pending.request,
+  private finishIncomingReset(request: OutgoingSSNResetRequestParam) {
+    this.performIncomingStreamReset(request);
+    // RFC 6525 §5.2.2: answer Success - Performed once the reset is done.
+    this.respondToReconfig(
+      request.requestSequence,
+      reconfigResult.ReconfigResultSuccessPerformed,
     );
-    await this.sendReconfigParam(
-      new ReconfigResponseParam(
-        pending.request.requestSequence,
-        reconfigResult.ReconfigResultSuccessPerformed,
-      ),
-    );
-    await transmitReverseReset();
+    // The reset of our own outgoing streams.
+    this.transmitReconfigRequest();
   }
 
-  /**
-   * Resets the inbound streams of `request` synchronously, so no DATA received
-   * while awaiting can reach the old streams. Returns the asynchronous part,
-   * the reset of our own outgoing streams.
-   */
+  /** Resets the inbound streams of `request` and queues ours for a reset. */
   private performIncomingStreamReset(request: OutgoingSSNResetRequestParam) {
+    const pending = this.deferredReset;
     const heldChunks =
-      this.deferredReset?.request === request
-        ? this.deferredReset.heldChunks
-        : [];
+      pending && pending.request === request ? pending.heldChunks : [];
     this.deferredReset = undefined;
     this.reconfigResponseSeq = request.requestSequence;
     this.lastReconfigResult = reconfigResult.ReconfigResultSuccessPerformed;
 
     const resetStreams = this.resetTargetStreams(request);
     for (const streamId of resetStreams) {
-      const inboundStream = this.inboundStreams[streamId];
+      const inboundStream = this.inboundStreams.get(streamId);
       if (inboundStream) {
         // Incomplete messages of the old stream are discarded.
         for (const chunk of inboundStream.reassembly) {
           this.advertisedRwnd += chunk.userData.length;
         }
-        delete this.inboundStreams[streamId];
+        this.inboundStreams.delete(streamId);
       }
-      if (this.outboundStreamSeq[streamId]) {
+      if ((this.outboundStreamSeq.get(streamId) ?? 0) !== 0) {
         // Only add to reconfigQueue if not already present
         if (!this.reconfigQueue.includes(streamId)) {
           this.reconfigQueue.push(streamId);
@@ -1449,7 +1726,11 @@ export class SCTP {
     }
 
     // # close data channel
-    this.onReconfigStreams.execute(resetStreams, "incoming");
+    this.pushEvent({
+      type: "streamsReset",
+      streamIds: resetStreams,
+      direction: "incoming",
+    });
 
     // DATA beyond the boundary belongs to the reset streams (SSN starts at 0).
     const streamIds = new Set<number>();
@@ -1460,14 +1741,16 @@ export class SCTP {
     for (const streamId of streamIds) {
       this.deliverMessages(this.getInboundStream(streamId));
     }
-
-    return { transmitReverseReset: () => this.transmitReconfigRequest() };
   }
 
   private deliverMessages(inboundStream: InboundStream) {
-    for (const message of inboundStream.popMessages()) {
+    // One at a time: the application may act on a message (send, stop) before
+    // the next one is taken out.
+    let message = inboundStream.popMessage();
+    while (message) {
       this.advertisedRwnd += message[2].length;
-      this.receive(...message);
+      this.deliver(message[0], message[1], message[2]);
+      message = inboundStream.popMessage();
     }
   }
 
@@ -1479,15 +1762,14 @@ export class SCTP {
    * Test: tests/sack.test.ts "every packet gets its own SACK at the start of an association, after a pause, a loss and a duplicate"
    */
   private beginDataPacket() {
-    const now = monotonicNow();
+    const now = this.monotonicNow();
     if (now - this.lastDataAt >= SCTP_PACKET_SACK_PAUSE_MS) {
       this.packetSacksLeft = SCTP_PACKET_SACKS;
     }
     this.lastDataAt = now;
     if (this.sackNeeded && !this.sackImmediate && this.packetSacksLeft > 0) {
       this.packetSacksLeft--;
-      // Send failures are handled there; the DATA does not wait for the send.
-      void this.sendSack();
+      this.sendSack();
     }
   }
 
@@ -1561,7 +1843,7 @@ export class SCTP {
       this.advertisedRwnd += chunk.userData.length;
       // A copy that does not share the packet's ArrayBuffer (see
       // ownedPayload), as the reassembly path's Buffer.concat did before.
-      this.receive(
+      this.deliver(
         chunk.streamId,
         chunk.protocol,
         ownedPayload(chunk.userData),
@@ -1572,14 +1854,15 @@ export class SCTP {
     this.deliverMessages(inboundStream);
   }
 
-  private receiveSackChunk(chunk: SackChunk): void | Promise<void> {
+  /** Returns whether it started a transmission. */
+  private receiveSackChunk(chunk: SackChunk): boolean {
     // """
     // Handle a SACK chunk.
     // """
 
-    if (uint32Gt(this.lastSackedTsn, chunk.cumulativeTsn)) return;
+    if (uint32Gt(this.lastSackedTsn, chunk.cumulativeTsn)) return false;
 
-    const receivedTime = monotonicNow() / 1000;
+    const receivedTime = this.monotonicNow() / 1000;
     this.lastSackedTsn = chunk.cumulativeTsn;
     const cwndFullyUtilized = this.flightSize >= this.cwnd;
     let done = 0,
@@ -1614,20 +1897,21 @@ export class SCTP {
     let seen: Set<number> | undefined;
     let highestNewlyAcked = chunk.cumulativeTsn;
     if (chunk.gaps.length > 0) {
-      seen = new Set<number>();
-      let highestSeenTsn: number;
-      chunk.gaps.forEach((gap) => {
-        for (let pos = gap[0]; pos < gap[1] + 1; pos++) {
+      const gapAcked = new Set<number>();
+      seen = gapAcked;
+      let highestSeenTsn = chunk.cumulativeTsn;
+      for (const [first, last] of chunk.gaps) {
+        for (let pos = first; pos < last + 1; pos++) {
           highestSeenTsn = (chunk.cumulativeTsn + pos) % SCTP_TSN_MODULO;
-          seen!.add(highestSeenTsn);
+          gapAcked.add(highestSeenTsn);
         }
-      });
+      }
 
       for (const sChunk of this.sentQueue) {
-        if (uint32Gt(sChunk.tsn, highestSeenTsn!)) {
+        if (uint32Gt(sChunk.tsn, highestSeenTsn)) {
           break;
         }
-        if (seen.has(sChunk.tsn) && !sChunk.acked) {
+        if (gapAcked.has(sChunk.tsn) && !sChunk.acked) {
           if (!sChunk.abandoned && !sChunk.reneged) {
             this.renegingCandidateCount++;
           }
@@ -1718,10 +2002,10 @@ export class SCTP {
     }
 
     if (this.sentQueue.length === 0) {
-      this.timer3Park();
+      this.timer3Cancel();
     } else if (done > 0) {
       this.timer3Restart();
-    } else if (reneged && !this.timer3Handle) {
+    } else if (reneged && this.timer3At === undefined) {
       this.timer3Start();
     }
 
@@ -1730,11 +2014,21 @@ export class SCTP {
 
     this.updateAdvancedPeerAckPoint();
     this.settleForwardTsn(chunk.cumulativeTsn);
-    const sackReceived = this.onSackReceived();
-    if (sackReceived) {
-      return sackReceived.then(() => this.transmitIfNeeded());
+    this.sackTransmissionHeld = false;
+    this.pushEvent(SACK_RECEIVED_EVENT);
+    if (this.sackTransmissionHeld) {
+      this.sackTransmissionHeld = false;
+      return true;
     }
     return this.transmitIfNeeded();
+  }
+
+  /**
+   * On a `sackReceived` event taken out in `onOutput`: the host calls
+   * {@link transmitIfNeeded} itself, later.
+   */
+  holdSackTransmission(): void {
+    this.sackTransmissionHeld = true;
   }
 
   receiveForwardTsnChunk(chunk: ForwardTsnChunk) {
@@ -1745,11 +2039,9 @@ export class SCTP {
       return;
     }
 
-    const isObsolete = (x: number) => uint32Gt(x, this.lastReceivedTsn!);
-
     // # advance cumulative TSN
     this.lastReceivedTsn = chunk.cumulativeTsn;
-    this.sackMisOrdered = new Set([...this.sackMisOrdered].filter(isObsolete));
+    this.sackMisOrdered = tsnsAfter(this.sackMisOrdered, this.lastReceivedTsn);
     for (const tsn of sortTsns(this.sackMisOrdered, this.lastReceivedTsn)) {
       if (tsn === tsnPlusOne(this.lastReceivedTsn)) {
         this.lastReceivedTsn = tsn;
@@ -1759,8 +2051,9 @@ export class SCTP {
     }
 
     // # filter out obsolete entries
-    this.sackDuplicates = this.sackDuplicates.filter(isObsolete);
-    this.sackMisOrdered = new Set([...this.sackMisOrdered].filter(isObsolete));
+    const last = this.lastReceivedTsn;
+    this.sackDuplicates = this.sackDuplicates.filter((x) => uint32Gt(x, last));
+    this.sackMisOrdered = tsnsAfter(this.sackMisOrdered, last);
 
     // # update reassembly (RFC 3758 3.6)
     for (const [streamId, streamSeqNum] of chunk.streams) {
@@ -1770,18 +2063,19 @@ export class SCTP {
       const { messages, prunedSize } =
         inboundStream.forwardSequenceNumber(streamSeqNum);
       this.advertisedRwnd += prunedSize;
-      for (const message of [...messages, ...inboundStream.popMessages()]) {
+      for (const message of inboundStream.popMessages()) messages.push(message);
+      for (const message of messages) {
         this.advertisedRwnd += message[2].length;
-        this.receive(...message);
+        this.deliver(message[0], message[1], message[2]);
       }
     }
 
     // # unordered chunks covered by the cumulative TSN will never complete
-    for (const inboundStream of Object.values(this.inboundStreams)) {
+    this.inboundStreams.forEach((inboundStream) => {
       this.advertisedRwnd += inboundStream.pruneUnorderedChunks(
         chunk.cumulativeTsn,
       );
-    }
+    });
     const pending = this.deferredReset;
     if (pending) {
       pending.heldChunks = pending.heldChunks.filter((held) => {
@@ -1809,19 +2103,21 @@ export class SCTP {
     );
   }
 
-  private receive(streamId: number, ppId: number, data: Buffer) {
+  private deliver(streamId: number, ppId: number, data: Buffer) {
     // A handler may have called stop() while the packet was being processed.
     // Test: tests/sendClock.test.ts "no message is delivered after stop(), also from packets handed over in the same tick"
     if (this.isStopped) return;
-    this.onReceive.execute(streamId, ppId, data);
+    this.pushEvent({ type: "message", streamId, ppId, data });
     this.messageDelivered = true;
   }
 
   private getInboundStream(streamId: number) {
-    if (!this.inboundStreams[streamId]) {
-      this.inboundStreams[streamId] = new InboundStream();
+    let stream = this.inboundStreams.get(streamId);
+    if (!stream) {
+      stream = new InboundStream();
+      this.inboundStreams.set(streamId, stream);
     }
-    return this.inboundStreams[streamId];
+    return stream;
   }
 
   private markReceived(tsn: number) {
@@ -1862,9 +2158,9 @@ export class SCTP {
       );
     }
     if (this.sackMisOrdered.size > 0) {
-      const last = this.lastReceivedTsn!;
-      this.sackMisOrdered = new Set(
-        [...this.sackMisOrdered].filter((x) => uint32Gt(x, last)),
+      this.sackMisOrdered = tsnsAfter(
+        this.sackMisOrdered,
+        this.lastReceivedTsn!,
       );
     }
 
@@ -1872,114 +2168,28 @@ export class SCTP {
   }
 
   /**
-   * Queue a message on `streamId` and transmit what cwnd / rwnd allow.
+   * Queues a message and starts a transmission. Its result comes as a
+   * `sendResult` event with the returned ID ({@link nextSendId}).
+   *
+   * `expiry` is an absolute time of the wall clock and `maxRetransmits` an
+   * upper bound on retransmissions (PR-SCTP, RFC 3758); undefined is no limit.
+   *
+   * Checks every argument before it changes any state: a call that throws uses
+   * no ID, TSN or stream sequence number and queues nothing.
+   * Test: tests/pbt/sendInput/sendInputProperty.test.ts "a sent message arrives byte for byte, a rejected one changes nothing"
    * @see tests/sendResult.test.ts "TSNs are assigned synchronously, before send() first awaits"
    * @see tests/sendResult.test.ts "an empty message creates no chunk, resolves sent and keeps the stream sequence number"
-   * @see {@link SctpSendResult}
    */
-  send = (
-    streamId: number,
-    ppId: number,
-    userData: Buffer,
-    options: {
-      /**
-       * Absolute time in `Date.now()` epoch milliseconds after which the
-       * message is abandoned (PR-SCTP, RFC 3758) if it is still unacknowledged.
-       * Ignored (the message is sent reliably) unless the peer announced
-       * PR-SCTP; see {@link SCTP.remotePartialReliability}.
-       */
-      expiry?: number | undefined;
-      /**
-       * Upper bound on retransmissions after the first send (PR-SCTP, RFC 3758).
-       * `0` sends the message once and never retransmits it; `undefined` (or
-       * `null` from JavaScript) retransmits until acknowledged. Ignored (the
-       * message is sent reliably) unless the peer announced PR-SCTP; see
-       * {@link SCTP.remotePartialReliability}.
-       */
-      maxRetransmits?: number | undefined;
-      ordered?: boolean;
-    } = { expiry: undefined, maxRetransmits: undefined, ordered: true },
-  ): Promise<SctpSendResult> => {
-    if (this.isStopped) return Promise.resolve(SctpSendResult.discarded);
-    // send() was async: an invalid userData (null, undefined, ...) rejects
-    // the returned promise instead of throwing synchronously.
-    // Test: tests/sendResult.test.ts "send() with invalid userData rejects instead of throwing, as before"
-    let empty: boolean;
-    try {
-      empty = userData.length === 0;
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    if (empty) return Promise.resolve(SctpSendResult.sent);
-    return new Promise<SctpSendResult>((resolve, reject) => {
-      this.enqueueMessage(
-        streamId,
-        ppId,
-        userData,
-        options.expiry,
-        options.maxRetransmits,
-        options.ordered,
-        resolve,
-        false,
-        reject,
-      );
-    });
-  };
-
-  /**
-   * Queue a message and report its result through callbacks instead of a
-   * Promise. The success callback runs in a microtask (as a resolved
-   * `send()` promise's reaction does); `onError` receives a transmit error.
-   * @internal
-   */
-  sendWithCallback = (
-    streamId: number,
-    ppId: number,
-    userData: Buffer,
-    expiry: number | undefined,
-    maxRetransmits: number | undefined,
-    ordered: boolean | undefined,
-    onResult: (result: SctpSendResult) => void,
-    onError: (error: unknown) => void,
-  ): void => {
-    if (this.isStopped) {
-      queueMicrotask(() => onResult(SctpSendResult.discarded));
-      return;
-    }
-    if (userData.length === 0) {
-      queueMicrotask(() => onResult(SctpSendResult.sent));
-      return;
-    }
-    this.enqueueMessage(
-      streamId,
-      ppId,
-      userData,
-      expiry,
-      maxRetransmits,
-      ordered,
-      onResult,
-      true,
-      onError,
-    );
-  };
-
-  /**
-   * Checks and converts every argument before it changes any state: a call
-   * that throws uses no TSN or stream sequence number and queues nothing.
-   * Test: tests/pbt/sendInput/sendInputProperty.test.ts "a sent message arrives byte for byte, a rejected one changes nothing"
-   */
-  private enqueueMessage(
+  send(
     streamIdInput: number,
     ppId: number,
-    message: Buffer,
+    userData: Buffer,
     expiryInput: number | undefined,
-    maxRetransmitsInput: number | undefined,
-    ordered: boolean | undefined,
-    resolve: (result: SctpSendResult) => void,
-    deferred: boolean,
-    onTransmitError: (error: unknown) => void,
-  ) {
-    const userData = toPayload(message);
+    maxRetransmits: number | undefined,
+    ordered: boolean,
+  ): number {
+    if (this.isStopped) return this.settledSend(SctpSendResult.discarded);
+    if (userData.length === 0) return this.settledSend(SctpSendResult.sent);
     const streamId = toWireUint(streamIdInput, UINT16_MAX);
     if (streamId === undefined) {
       throw new RangeError("streamId must be in the range 0-65535");
@@ -1989,13 +2199,13 @@ export class SCTP {
       throw new RangeError("ppId must be in the range 0-4294967295");
     }
     // NaN never expires, as `undefined`; a timer must not be armed for it.
-    let expiry = expiryInput === undefined ? undefined : Number(expiryInput);
-    if (Number.isNaN(expiry)) expiry = undefined;
-    const maxRetransmits =
-      maxRetransmitsInput == undefined
+    const expiry =
+      expiryInput === undefined || Number.isNaN(expiryInput)
         ? undefined
-        : Number(maxRetransmitsInput);
-    const streamSeqNum = ordered ? this.outboundStreamSeq[streamId] || 0 : 0;
+        : expiryInput;
+    const streamSeqNum = ordered
+      ? (this.outboundStreamSeq.get(streamId) ?? 0)
+      : 0;
 
     const fragments = Math.ceil(userData.length / this.maxPayloadSize);
     let pos = 0;
@@ -2030,45 +2240,36 @@ export class SCTP {
     if (expiry !== undefined) this.armOutboundExpiry(expiry);
 
     if (ordered) {
-      this.outboundStreamSeq[streamId] = uint16Add(streamSeqNum, 1);
+      this.outboundStreamSeq.set(streamId, uint16Add(streamSeqNum, 1));
     }
 
     // Resolves once this call's last chunk is handed to the network (moved to
     // sentQueue), not when the whole outboundQueue drains, so N queued sends
     // do not wake N waiters on every transmit.
     // Test: tests/sendResult.test.ts "a send() resolves when its own message is handed over, not when a later message's transport send completes"
-    this.sendWaiters.push({
-      chunk: lastChunk!,
-      resolve,
-      deferred,
-    });
-    // A send() rejects only when the transmit() it started fails (an
-    // already-running one belongs to another send); await it otherwise.
-    this.transmit(onTransmitError);
+    const id = this.nextSendId++;
+    this.sendWaiters.push({ chunk: lastChunk!, id, done: false });
+    this.transmit();
+    return id;
+  }
+
+  /** A send() that ends at once. */
+  private settledSend(result: SctpSendResult): number {
+    const id = this.nextSendId++;
+    this.pushEvent({ type: "sendResult", id, result });
+    return id;
   }
 
   /**
    * Settles one send() exactly once: a waiter already settled (out of order,
-   * when its message expired in outboundQueue) is never settled again, so a
-   * callback (sendWithCallback) cannot get a second result such as
-   * `discarded` on close.
+   * when its message expired in outboundQueue) is never settled again, so it
+   * cannot get a second result such as `discarded` on close.
    * Test: tests/sendResult.test.ts "sendWithCallback: a message abandoned in the queue before close gets only abandoned, once"
    */
-  private settleSendWaiter(
-    waiter: {
-      resolve: (result: SctpSendResult) => void;
-      done?: boolean;
-      deferred?: boolean;
-    },
-    result: SctpSendResult,
-  ) {
+  private settleSendWaiter(waiter: SendWaiter, result: SctpSendResult) {
     if (waiter.done) return;
     waiter.done = true;
-    if (waiter.deferred) {
-      queueMicrotask(() => waiter.resolve(result));
-    } else {
-      waiter.resolve(result);
-    }
+    this.pushEvent({ type: "sendResult", id: waiter.id, result });
   }
 
   private resolveSendWaiters(sentChunk: DataChunk, result: SctpSendResult) {
@@ -2104,14 +2305,14 @@ export class SCTP {
   /** Settles every pending send() so no caller is left waiting after close. */
   private releaseSendWaiters() {
     const waiters = this.sendWaiters;
-    this.sendWaiters = new FifoQueue();
+    this.sendWaiters = new FifoQueue<SendWaiter>();
     for (const waiter of waiters) {
       // A waiter settled out of order (done) keeps its result.
       if (!waiter.done) this.settleSendWaiter(waiter, SctpSendResult.discarded);
     }
   }
 
-  /** Whether transmitOnce() has a chunk or control packet to send. */
+  /** Whether a transmission has a chunk or control packet to send. */
   private hasPendingTransmission() {
     if (
       this.associationState === SCTP_STATE.COOKIE_WAIT ||
@@ -2132,68 +2333,44 @@ export class SCTP {
     );
   }
 
-  private transmitIfNeeded(): void | Promise<void> {
+  /** Returns whether it started a transmission. */
+  transmitIfNeeded(): boolean {
     if (!this.hasPendingTransmission()) {
       if (
         this.associationState !== SCTP_STATE.COOKIE_WAIT &&
         this.associationState !== SCTP_STATE.COOKIE_ECHOED
       ) {
         this.outboundExpiryCancel();
-        this.flush.execute();
+        this.pushEvent(FLUSH_EVENT);
       }
-      return;
+      return false;
     }
     return this.transmit();
   }
 
-  private transmit(
-    onTransmitError?: (error: unknown) => void,
-  ): void | Promise<void> {
-    if (this.isStopped) return;
+  /**
+   * Starts a transmission, or asks the running one for another round. Returns
+   * whether it started one. The host takes its packets out with pollPacket().
+   */
+  private transmit(): boolean {
+    if (this.isStopped) return false;
     if (this.transmitting || this.transmitHeld) {
       this.transmitRequested = true;
-      return;
+      return false;
     }
 
     this.transmitting = true;
-    return this.runTransmit(onTransmitError);
-  }
-
-  private async runTransmit(onTransmitError?: (error: unknown) => void) {
-    let failed = false;
-    let failure: unknown;
-    try {
-      do {
-        this.transmitRequested = false;
-        // Assume an asynchronous send until transmitOnce proves it returned
-        // synchronously (an overridden transmitOnce may await without marking).
-        this.transmitSuspended = true;
-        this.transmitSyncFailed = false;
-        const step = this.transmitOnce();
-        if (this.transmitSuspended) {
-          await step;
-        } else if (this.transmitSyncFailed) {
-          // The rejected promise is replaced by the synchronous error below.
-          void step.catch(() => {});
-          throw this.transmitSyncError;
-        }
-      } while (this.transmitRequested);
-    } catch (error) {
-      failed = true;
-      failure = error;
-    } finally {
-      this.transmitting = false;
-    }
-    if (failed) {
-      if (onTransmitError) onTransmitError(failure);
-      else throw failure;
-    }
+    this.roundActive = false;
+    this.roundEnded = false;
+    this.wake();
+    return true;
   }
 
   /**
-   * One transmission: the control chunks owed (COOKIE ACK, SACK, FORWARD-TSN,
-   * a new RE-CONFIG request) and the DATA cwnd / rwnd allow, bundled into as
-   * few packets as the MTU allows (RFC 9260 §6.10).
+   * The next packet of the running transmission. Each of its rounds sends the
+   * control chunks owed (COOKIE ACK, SACK, FORWARD-TSN, a new RE-CONFIG
+   * request) and the DATA cwnd / rwnd allow, bundled into as few packets as the
+   * MTU allows (RFC 9260 §6.10).
    *
    * Packets are built one at a time: the DATA of a packet (retransmissions
    * first, then new DATA, in the order the chunk-per-packet implementation
@@ -2201,160 +2378,188 @@ export class SCTP {
    * results) right before that packet is handed to the transport, and the
    * next packet is chosen only after it. So the lifetime, abandoning and
    * retransmission state is checked against the state at each handoff (a
-   * T3 expiry, SACK or close while a send was awaited applies to the next
-   * packet), and DATA not yet handed over is never in flight or under T3.
+   * T3 expiry, SACK or close before packetSent() applies to the next packet),
+   * and DATA not yet handed over is never in flight or under T3.
    *
    * The control chunks go into the first packet as far as they fit in the
    * MTU next to each other (`selectControlChunks`); one that does not fit
    * stays owed and goes out first in the next round of transmit().
-   * T3-rtx is started or restarted after the packet that carries the chunk
+   * T3-rtx is started or restarted with the packet that carries the chunk
    * which asks for it.
+   *
+   * Undefined when a round ended (its flush event is taken out before the next
+   * round starts) or the transmission did.
    */
-  private async transmitOnce() {
-    try {
-      this.transmitSuspended = false;
-      if (this.isStopped) return;
-      // RFC 9260 §5.1: nothing but the COOKIE ECHO packet goes out before the
-      // COOKIE ACK (transmitCookieEcho), and nothing at all before the INIT ACK.
-      if (
-        this.associationState === SCTP_STATE.COOKIE_WAIT ||
-        this.associationState === SCTP_STATE.COOKIE_ECHOED
-      ) {
-        return;
-      }
-
-      // A SACK or a window update with nothing to send (the common case for an
-      // acknowledgement-only peer) must not build packet objects.
-      if (!this.hasPendingTransmission()) {
-        this.outboundExpiryCancel();
-        this.flush.execute();
-        return;
-      }
-
-      const capacity = this.mtu - SCTP_COMMON_HEADER_SIZE;
-      const burstSize =
-        this.fastRecoveryExit != undefined
-          ? 2 * this.maxPayloadSize
-          : 4 * this.maxPayloadSize;
-      // The burst allowance is fixed when the transmission starts; a cwnd
-      // lowered while a packet send is awaited (T3 expiry) applies at once.
-      const burstLimit = this.flightSize + burstSize;
-      // Set when expired data is abandoned here, so the FORWARD-TSN goes out.
-      let abandoned = false;
-      const scan: RetransmitScan = { earliestOpen: true };
-
-      for (let first = true; ; first = false) {
-        const cwnd = Math.min(burstLimit, this.cwnd);
-        // One time for the whole packet: a lifetime that ran out between two
-        // fragments would abandon the ones already in the packet.
-        // Test: tests/sendClock.test.ts "a fragmented message is never sent with an empty payload (clock crosses after %i reads)"
-        const now = Date.now();
-        const fill: PacketFill = { chunks: [], used: 0 };
-        const controls = first ? this.takeControlChunks(capacity) : undefined;
-        if (controls) {
-          fill.chunks = controls.chunks;
-          fill.used = controls.used;
+  private nextTransmissionPacket(): Buffer | undefined {
+    for (;;) {
+      if (!this.roundActive) {
+        if (!this.beginRound()) return undefined;
+      } else if (!this.roundFirstPacket) {
+        if (this.isStopped) {
+          this.roundActive = false;
+          this.transmitting = false;
+          return undefined;
         }
-
-        let taken = 0;
-        if (this.retransmitCount > 0) {
-          taken = this.takeRetransmissions(cwnd, fill, capacity, scan, now);
-        }
-        // Retransmissions go before any new DATA (RFC 9260 §6.1 C).
-        if ((taken & (TAKE_BLOCKED | TAKE_FULL)) === 0) {
-          taken |= this.takeNewData(cwnd, fill, capacity, now);
-        }
-        if ((taken & TAKE_ABANDONED) !== 0) abandoned = true;
-
-        const chunks = fill.chunks;
-        const removed = removeAbandoned(chunks);
-        if (controls?.sackAt !== undefined) {
-          // SACK last: built from the receive state right before the packet
-          // goes out, and only bundled with something (RFC 9260 §6 "bundle it
-          // with the outbound DATA chunk"); a lone SACK keeps its own
-          // schedule. A control chunk left for the next round, or DATA that the
-          // SACK's room pushed into the next packet, counts as something:
-          // otherwise the same SACK would be in its way again and nothing
-          // would ever be sent.
-          // Test: tests/bundling.test.ts "SACK の分の空きがなく DATA が次のパケットに回るときは、SACK を先に送ってから DATA を送る"
-          if (
-            chunks.length > 1 ||
-            controls.deferred ||
-            (taken & TAKE_FULL) !== 0
-          ) {
-            this.takeSack();
-          } else {
-            chunks.splice(controls.sackAt, 1);
-          }
-        }
-        if (chunks.length === 0) {
-          if (removed) continue;
-          break;
-        }
-
-        // Start the RE-CONFIG timer before awaiting the send: a response
-        // can arrive while the send promise is pending, and cancelling it
-        // must not be undone by a later start.
-        if (controls?.reconfig) this.timerReconfigHandleStart();
-        let sending: Promise<void>;
-        try {
-          sending =
-            chunks.length === 1
-              ? this.sendChunk(chunks[0])
-              : this.sendPacket(chunks);
-        } catch (err) {
-          sending = Promise.reject(err);
-        }
-        // T3-rtx follows the handoff, not the completion of the send: DATA
-        // handed to the transport is in flight even while its send is still
-        // pending (a held lower-layer send must not leave it without T3).
-        for (const chunk of chunks) {
-          if (chunk === scan.earliest) {
-            // RFC 9260 §6.3.2 R3: the earliest outstanding chunk was resent.
-            this.timer3Restart();
-            scan.earliest = undefined;
-          } else if (
-            // RFC 9260 §6.3.2 R1: any DATA sent (a retransmission too) starts
-            // T3-rtx when it is not running.
-            // Test: tests/sctp.test.ts "T3 満了後に先頭以外の DATA だけを再送しても T3 を起動する"
-            (chunk instanceof DataChunk || chunk === controls?.forwardTsn) &&
-            !this.timer3Handle
-          ) {
-            this.timer3Start();
-          }
-        }
-        try {
-          if (!isImmediateUdpSend(sending)) {
-            this.transmitSuspended = true;
-            await sending;
-          }
-        } catch (err) {
-          log("send packet failed", (err as Error).message);
-        }
-        if (this.isStopped) return;
-
-        // The next packet: more DATA than this one could hold, or DATA queued
-        // (or marked for retransmission) while this one was being sent; the
+        // The next packet: more DATA than the last one could hold, or DATA
+        // queued (or marked for retransmission) while it was being sent; the
         // same burst allowance still applies.
-        if ((taken & TAKE_BLOCKED) !== 0) break;
-        if (this.outboundQueue.length === 0 && this.retransmitCount === 0) {
-          break;
+        if (
+          (this.roundTaken & TAKE_BLOCKED) !== 0 ||
+          (this.outboundQueue.length === 0 && this.retransmitCount === 0)
+        ) {
+          this.endRound();
+          return undefined;
         }
       }
+      const chunks = this.buildTransmissionPacket();
+      if (chunks.length === 0) {
+        this.endRound();
+        return undefined;
+      }
+      const packet = this.serialize(chunks, SctpPacketKind.transmission);
+      this.startTimer3For(chunks);
+      if (packet) return packet;
+    }
+  }
 
-      if (abandoned) {
-        this.updateAdvancedPeerAckPoint();
-        // Send the FORWARD-TSN in the next round of transmit().
-        if (this.forwardTsnPending) this.transmitRequested = true;
+  /** Starts a round; false when there is none to start (now). */
+  private beginRound(): boolean {
+    if (this.roundEnded && !this.transmitRequested) {
+      this.roundEnded = false;
+      this.transmitting = false;
+      return false;
+    }
+    this.roundEnded = false;
+    this.transmitRequested = false;
+    // RFC 9260 §5.1: nothing but the COOKIE ECHO packet goes out before the
+    // COOKIE ACK (transmitCookieEcho), and nothing at all before the INIT ACK.
+    if (
+      this.isStopped ||
+      this.associationState === SCTP_STATE.COOKIE_WAIT ||
+      this.associationState === SCTP_STATE.COOKIE_ECHOED
+    ) {
+      this.transmitting = false;
+      return false;
+    }
+    // A SACK or a window update with nothing to send (the common case for an
+    // acknowledgement-only peer) must not build packet objects.
+    if (!this.hasPendingTransmission()) {
+      this.outboundExpiryCancel();
+      this.roundEnded = true;
+      this.pushEvent(FLUSH_EVENT);
+      return false;
+    }
+    this.roundActive = true;
+    this.roundFirstPacket = true;
+    this.roundAbandoned = false;
+    this.roundTaken = 0;
+    // The burst allowance is fixed when the round starts; a cwnd lowered
+    // while a packet is on its way (T3 expiry) applies at once.
+    this.roundBurstLimit =
+      this.flightSize +
+      (this.fastRecoveryExit !== undefined
+        ? 2 * this.maxPayloadSize
+        : 4 * this.maxPayloadSize);
+    this.roundScan.earliestOpen = true;
+    this.roundScan.earliest = undefined;
+    return true;
+  }
+
+  private endRound() {
+    this.roundActive = false;
+    this.roundEnded = true;
+    if (this.roundAbandoned) {
+      this.updateAdvancedPeerAckPoint();
+      // Send the FORWARD-TSN in the next round.
+      if (this.forwardTsnPending) this.transmitRequested = true;
+    }
+    if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
+    this.pushEvent(FLUSH_EVENT);
+  }
+
+  /** The chunks of the round's next packet, committed; empty when nothing is left. */
+  private buildTransmissionPacket(): Chunk[] {
+    const capacity = this.mtu - SCTP_COMMON_HEADER_SIZE;
+    for (;;) {
+      const cwnd = Math.min(this.roundBurstLimit, this.cwnd);
+      // One time for the whole packet: a lifetime that ran out between two
+      // fragments would abandon the ones already in the packet.
+      // Test: tests/sendClock.test.ts "a fragmented message is never sent with an empty payload (clock crosses after %i reads)"
+      const now = this.now();
+      const fill: PacketFill = { chunks: [], used: 0 };
+      const controls = this.roundFirstPacket
+        ? this.takeControlChunks(capacity)
+        : undefined;
+      this.roundFirstPacket = false;
+      if (controls) {
+        fill.chunks = controls.chunks;
+        fill.used = controls.used;
       }
-      if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
-      this.flush.execute();
-    } catch (error) {
-      if (!this.transmitSuspended) {
-        this.transmitSyncFailed = true;
-        this.transmitSyncError = error;
+
+      let taken = 0;
+      if (this.retransmitCount > 0) {
+        taken = this.takeRetransmissions(
+          cwnd,
+          fill,
+          capacity,
+          this.roundScan,
+          now,
+        );
       }
-      throw error;
+      // Retransmissions go before any new DATA (RFC 9260 §6.1 C).
+      if ((taken & (TAKE_BLOCKED | TAKE_FULL)) === 0) {
+        taken |= this.takeNewData(cwnd, fill, capacity, now);
+      }
+      if ((taken & TAKE_ABANDONED) !== 0) this.roundAbandoned = true;
+      this.roundTaken = taken;
+
+      const chunks = fill.chunks;
+      const removed = removeAbandoned(chunks);
+      if (controls && controls.sackAt !== undefined) {
+        // SACK last: built from the receive state right before the packet
+        // goes out, and only bundled with something (RFC 9260 §6 "bundle it
+        // with the outbound DATA chunk"); a lone SACK keeps its own
+        // schedule. A control chunk left for the next round, or DATA that the
+        // SACK's room pushed into the next packet, counts as something:
+        // otherwise the same SACK would be in its way again and nothing
+        // would ever be sent.
+        // Test: tests/bundling.test.ts "SACK の分の空きがなく DATA が次のパケットに回るときは、SACK を先に送ってから DATA を送る"
+        if (
+          chunks.length > 1 ||
+          controls.deferred ||
+          (taken & TAKE_FULL) !== 0
+        ) {
+          this.takeSack();
+        } else {
+          chunks.splice(controls.sackAt, 1);
+        }
+      }
+      if (chunks.length === 0 && removed) continue;
+      // The RE-CONFIG timer starts with the packet: a response can arrive
+      // while the send is pending, and cancelling the timer must not be undone
+      // by a later start.
+      if (controls && controls.reconfig) this.timerReconfigStart();
+      return chunks;
+    }
+  }
+
+  /** T3-rtx for a packet of a transmission that is being handed over. */
+  private startTimer3For(chunks: readonly Chunk[]) {
+    const scan = this.roundScan;
+    for (const chunk of chunks) {
+      if (chunk === scan.earliest) {
+        // RFC 9260 §6.3.2 R3: the earliest outstanding chunk was resent.
+        this.timer3Restart();
+        scan.earliest = undefined;
+      } else if (
+        // RFC 9260 §6.3.2 R1: any DATA sent (a retransmission too) starts
+        // T3-rtx when it is not running.
+        // Test: tests/sctp.test.ts "T3 満了後に先頭以外の DATA だけを再送しても T3 を起動する"
+        (chunk instanceof DataChunk || chunk instanceof ForwardTsnChunk) &&
+        this.timer3At === undefined
+      ) {
+        this.timer3Start();
+      }
     }
   }
 
@@ -2363,7 +2568,7 @@ export class SCTP {
    * transmission, in packet order, committed (no longer owed) as they are
    * taken. One that does not fit next to the earlier ones stays owed and a
    * next round of transmit() is requested for it. The SACK's place is only
-   * reserved (`sackAt`): transmitOnce() builds it once the packet's DATA is
+   * reserved (`sackAt`): buildTransmissionPacket() builds it once the packet's DATA is
    * known, or drops the reservation.
    */
   private takeControlChunks(capacity: number) {
@@ -2387,21 +2592,20 @@ export class SCTP {
 
     const selected = selectControlChunks(
       {
-        cookie: cookie && bundleItem(cookie),
+        cookie: cookie ? bundleItem(cookie) : undefined,
         // The shared SACK object takeSack() fills in.
         sack:
           sackSize > 0
             ? { type: SackChunk.type, size: sackSize, chunk: this.outboundSack }
             : undefined,
-        forwardTsn: forwardTsn && bundleItem(forwardTsn),
-        reconfig: reconfigPlan && bundleItem(reconfigPlan.chunk),
+        forwardTsn: forwardTsn ? bundleItem(forwardTsn) : undefined,
+        reconfig: reconfigPlan ? bundleItem(reconfigPlan.chunk) : undefined,
       },
       capacity,
     );
     const chunks: Chunk[] = [];
     let sackAt: number | undefined;
-    let takenForwardTsn: Chunk | undefined;
-    let takenReconfig: Chunk | undefined;
+    let reconfig = false;
     for (const item of selected.chunks) {
       const chunk = item.chunk;
       if (chunk === cookie) {
@@ -2410,11 +2614,10 @@ export class SCTP {
         sackAt = chunks.length;
       } else if (chunk === forwardTsn) {
         this.forwardTsnPending = false;
-        takenForwardTsn = chunk;
       } else if (reconfigPlan && chunk === reconfigPlan.chunk) {
         this.reconfigRequestWanted = false;
-        reconfigPlan.commit();
-        takenReconfig = chunk;
+        this.commitReconfigRequest(reconfigPlan);
+        reconfig = true;
       }
       chunks.push(chunk);
     }
@@ -2430,8 +2633,7 @@ export class SCTP {
       used: selected.used,
       sackAt,
       deferred,
-      forwardTsn: takenForwardTsn,
-      reconfig: takenReconfig,
+      reconfig,
     };
   }
 
@@ -2544,7 +2746,7 @@ export class SCTP {
 
       // # update counters
       chunk.sentCount++;
-      chunk.sentTime = monotonicNow() / 1000;
+      chunk.sentTime = this.monotonicNow() / 1000;
 
       fill.chunks.push(chunk);
       fill.used += size;
@@ -2562,7 +2764,7 @@ export class SCTP {
    * COOKIE ACK, the DATA.
    * Test: tests/receiveTurn.test.ts "T1 resends the COOKIE ECHO while the send of the first one is still pending"
    */
-  private async transmitCookieEcho() {
+  private transmitCookieEcho() {
     const echo = this.timer1Chunk;
     if (!(echo instanceof CookieEchoChunk)) return;
 
@@ -2572,8 +2774,8 @@ export class SCTP {
     const data: DataChunk[] = [];
     let abandoned = false;
     let sack: SackChunk | undefined;
-    // One time for the whole packet, as in transmitOnce().
-    const now = Date.now();
+    // One time for the whole packet, as in buildTransmissionPacket().
+    const now = this.now();
     if (!retransmission) {
       // Take the SACK before taking new DATA so the data capacity already
       // reserves room for it: every chunk taken (sentCount, flightSize) must
@@ -2595,7 +2797,7 @@ export class SCTP {
         (this.takeNewData(cwnd, fill, packetCapacity, now) & TAKE_ABANDONED) !==
         0;
       removeAbandoned(data);
-      this.cookieEchoData = [...data];
+      this.cookieEchoData = data.slice();
     } else {
       for (const chunk of this.cookieEchoData!) {
         if (chunk.acked || chunk.abandoned) continue;
@@ -2610,10 +2812,8 @@ export class SCTP {
       removeAbandoned(data);
       // A SACK can wait for the COOKIE ACK when bundling it would push some
       // of the resent DATA out of this one packet.
-      const dataSize = data.reduce(
-        (sum, chunk) => sum + chunkWireSize(chunk),
-        0,
-      );
+      let dataSize = 0;
+      for (const chunk of data) dataSize += chunkWireSize(chunk);
       if (echoSize + dataSize + this.pendingSackWireSize() <= packetCapacity) {
         sack = this.takeSack();
       }
@@ -2621,8 +2821,11 @@ export class SCTP {
 
     const { packets } = bundleChunks({
       capacity: packetCapacity,
-      control: bundleControl({ cookie: echo, sack }),
-      data: data.map(bundleItem),
+      control: {
+        cookie: bundleItem(echo),
+        sack: sack ? bundleItem(sack) : undefined,
+      },
+      data: data.map((chunk) => bundleItem(chunk)),
       firstPacketOnly: true,
     });
     const chunks = packets[0].map((item) => item.chunk);
@@ -2642,11 +2845,8 @@ export class SCTP {
         resentData = true;
       }
     }
-    // Before the send is awaited: the COOKIE ACK may arrive meanwhile, and its
-    // transmit() sends the FORWARD-TSN.
+    // The transmit() of the COOKIE ACK sends the FORWARD-TSN.
     if (abandoned) this.updateAdvancedPeerAckPoint();
-    const sending = this.sendPacket(chunks);
-    // T3-rtx follows the handoff, as in transmitOnce().
     if (resentData) {
       // Resent DATA restarts T3-rtx like any other retransmission (RFC 9260
       // §6.3.2 R3): T3 may have expired while COOKIE_ECHOED, and this resend
@@ -2654,23 +2854,15 @@ export class SCTP {
       // Test: tests/bundling.test.ts "T3 が COOKIE_ECHOED 中に満了し T1 で DATA を再送しても、COOKIE ACK 後に T3 が動き、SACK がなければ再送する"
       this.timer3Restart();
     } else if (
-      !this.timer3Handle &&
+      this.timer3At === undefined &&
       chunks.some((chunk) => chunk instanceof DataChunk)
     ) {
       this.timer3Start();
     }
-    try {
-      if (!isImmediateUdpSend(sending)) await sending;
-    } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      log("send echo failed; T1 retransmits", err.message);
-      // After COOKIE_ECHO the start is handed off, so this cancels nothing:
-      // T1 keeps retransmitting (see timer1Expired).
-      this.cancelStartIfPermissionRevoked(err);
-    }
+    this.sendDirect(chunks, SctpPacketKind.cookieEcho);
     if (this.isStopped) return;
     if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
-    this.flush.execute();
+    this.pushEvent(FLUSH_EVENT);
   }
 
   /** Wire size of the SACK `takeSack()` would build from the current receive state. */
@@ -2694,23 +2886,32 @@ export class SCTP {
    * it; the Re-configuration timer starts once that packet is sent. A request
    * asked for while a transmission runs goes in its next round.
    */
-  async transmitReconfigRequest() {
+  transmitReconfigRequest() {
     if (
       this.reconfigQueue.length > 0 &&
       this.associationState === SCTP_STATE.ESTABLISHED &&
       !this.reconfigRequest
     ) {
       this.reconfigRequestWanted = true;
-      await this.transmit();
+      this.transmit();
     }
   }
 
+  /** Resets our outgoing streams `streamIds` (RFC 6525). */
+  resetStreams(streamIds: readonly number[]): void {
+    for (const streamId of streamIds) {
+      if (!this.reconfigQueue.includes(streamId)) {
+        this.reconfigQueue.push(streamId);
+      }
+    }
+    this.transmitReconfigRequest();
+  }
+
   /**
-   * The RE-CONFIG chunk of a new request, built without recording it, and
-   * `commit()` to record it as the outstanding request. transmitOnce() calls
-   * both in the same synchronous step the packet is built in, so Sender's
-   * Last Assigned TSN is the last TSN assigned when the request is sent
-   * (RFC 6525 §4.1); a request that does not fit in the packet is not
+   * The RE-CONFIG chunk of a new request, built without recording it
+   * (`commitReconfigRequest` does). Both happen while the packet is built, so
+   * Sender's Last Assigned TSN is the last TSN assigned when the request is
+   * sent (RFC 6525 §4.1); a request that does not fit in the packet is not
    * committed and is built again for the next one. Undefined when no request
    * may be made now.
    */
@@ -2725,13 +2926,12 @@ export class SCTP {
     // reconfigQueue is public: an ID that no stream can have is dropped here,
     // as the request could not be written and would fail every transmission.
     // Test: tests/bundling.test.ts "範囲外のストリーム ID がリセットのキューに入っても、DATA とほかのストリームのリセットは送られる"
-    const uniqueStreams = [
-      ...new Set(
-        this.reconfigQueue
-          .map((streamId) => toWireUint(streamId, UINT16_MAX))
-          .filter((streamId) => streamId !== undefined),
-      ),
-    ];
+    const uniqueStreams: number[] = [];
+    for (const queued of this.reconfigQueue) {
+      const streamId = toWireUint(queued, UINT16_MAX);
+      if (streamId === undefined || uniqueStreams.includes(streamId)) continue;
+      uniqueStreams.push(streamId);
+    }
     if (uniqueStreams.length === 0) {
       this.reconfigQueue = [];
       return;
@@ -2745,32 +2945,23 @@ export class SCTP {
     );
     return {
       chunk: reconfigChunkOf(param),
-      commit: () => {
-        this.reconfigQueue = uniqueStreams.slice(RECONFIG_MAX_STREAMS);
-        this.reconfigRequestSeq = tsnPlusOne(this.reconfigRequestSeq);
-        this.reconfigRequest = param;
-        this.reconfigRequestInProgress = false;
-        log("sendReconfigParam", param);
-      },
+      param,
+      rest: uniqueStreams.slice(RECONFIG_MAX_STREAMS),
     };
   }
 
-  async sendReconfigParam(param: StreamParam) {
-    log("sendReconfigParam", param);
-    await this.sendChunk(reconfigChunkOf(param)).catch((err: Error) => {
-      log("send reconfig failed", err.message);
-    });
+  /** Records `plan` as the outstanding request. */
+  private commitReconfigRequest(plan: ReconfigRequestPlan) {
+    this.reconfigQueue = plan.rest;
+    this.reconfigRequestSeq = tsnPlusOne(this.reconfigRequestSeq);
+    this.reconfigRequest = plan.param;
+    this.reconfigRequestInProgress = false;
+    this.log?.("sendReconfigParam", plan.param);
   }
 
-  // https://github.com/pion/sctp/pull/44/files
-  private async sendResetRequest(streamId: number) {
-    log("sendResetRequest", streamId);
-    const chunk = new DataChunk(0, undefined);
-    chunk.streamId = streamId;
-    this.outboundQueue.push(chunk);
-    if (!this.timer3Handle) {
-      await this.transmit();
-    }
+  sendReconfigParam(param: StreamParam) {
+    this.log?.("sendReconfigParam", param);
+    this.sendDirect([reconfigChunkOf(param)], SctpPacketKind.reconfig);
   }
 
   // flightSize always equals the bookSize sum of inFlight chunks in sentQueue,
@@ -2801,61 +2992,52 @@ export class SCTP {
 
   // # timers
 
-  /**t1 is wait for initAck or cookieAck */
-  private timer1Start(chunk: Chunk) {
-    if (this.timer1Handle) throw new Error();
-    this.timer1Chunk = chunk;
-    this.timer1Failures = 0;
-    this.timer1Handle = setTimeout(this.timer1Expired, this.rto * 1000);
+  /**
+   * When a timer of the current RTO (in seconds) started now is due. Whole
+   * milliseconds, as a Node timer counts them.
+   */
+  private rtoFromNow(): number {
+    return this.monotonicNow() + Math.floor(this.rto * 1000);
   }
 
-  private timer1Expired = () => {
+  /**t1 is wait for initAck or cookieAck */
+  private timer1Start(chunk: Chunk) {
+    if (this.timer1At !== undefined) throw new Error("T1 is running");
+    this.timer1Chunk = chunk;
+    this.timer1Failures = 0;
+    this.timer1At = this.rtoFromNow();
+  }
+
+  private timer1Expired() {
     if (this.isStopped) return;
     this.timer1Failures++;
-    this.timer1Handle = undefined;
+    this.timer1At = undefined;
     if (this.timer1Failures > SCTP_MAX_INIT_RETRANS) {
       this.setState(SCTP_STATE.CLOSED);
-    } else {
-      setImmediate(() => {
-        if (this.isStopped) return;
-        const chunk = this.timer1Chunk;
-        // A response (or cancel) between the Timer1 expiry and this immediate
-        // already ended the wait: do not send an already-cancelled chunk.
-        if (!chunk) return;
-        this.resendTimer1Chunk(chunk);
-      });
-      if (this.isStopped) return;
-      this.timer1Handle = setTimeout(this.timer1Expired, this.rto * 1000);
+      return;
     }
-  };
+    this.timer1At = this.rtoFromNow();
+    this.resendTimer1Chunk();
+  }
 
   /** Resends the INIT, or the COOKIE ECHO, that T1 is running for. */
-  private resendTimer1Chunk(chunk: Chunk) {
+  private resendTimer1Chunk() {
+    const chunk = this.timer1Chunk;
+    if (!chunk) return;
     if (
       chunk instanceof CookieEchoChunk &&
       this.associationState === SCTP_STATE.COOKIE_ECHOED
     ) {
       // Resent in a packet with the DATA bundled with the first one.
-      this.transmitCookieEcho().catch((err: Error) => {
-        log("send timer1 chunk failed", err.message);
-      });
+      this.transmitCookieEcho();
       return;
     }
-    this.sendChunk(chunk).catch((error) => {
-      const err = error instanceof Error ? error : new Error(String(error));
-      log("send timer1 chunk failed", err.message);
-      // After COOKIE_ECHO the peer may already be ESTABLISHED: keep T1
-      // running (cancelStart refuses committed starts) so a later
-      // retransmission or the max-retrans limit decides. Other send
-      // failures are loss and T1 keeps retransmitting.
-      this.cancelStartIfPermissionRevoked(err);
-    });
+    this.sendDirect([chunk], SctpPacketKind.timer1);
   }
 
   private timer1Cancel() {
-    if (this.timer1Handle) {
-      clearTimeout(this.timer1Handle);
-      this.timer1Handle = undefined;
+    if (this.timer1At !== undefined) {
+      this.timer1At = undefined;
       this.timer1Chunk = undefined;
     }
     this.cookieEchoData = undefined;
@@ -2863,82 +3045,30 @@ export class SCTP {
 
   /**t2 is wait for shutdown */
   private t2Start(chunk: Chunk) {
-    if (this.timer2Handle) throw new Error();
+    if (this.timer2At !== undefined) throw new Error("T2 is running");
     this.timer2Chunk = chunk;
     this.timer2Failures = 0;
-    this.timer2Handle = setTimeout(this.timer2Expired, this.rto * 1000);
+    this.timer2At = this.rtoFromNow();
   }
 
-  private timer2Expired = () => {
+  private timer2Expired() {
     if (this.isStopped) return;
     this.timer2Failures++;
-    this.timer2Handle = undefined;
+    this.timer2At = undefined;
     if (this.timer2Failures > SCTP_MAX_ASSOCIATION_RETRANS) {
       this.setState(SCTP_STATE.CLOSED);
-    } else {
-      setImmediate(() => {
-        if (this.isStopped) return;
-        this.sendChunk(this.timer2Chunk!).catch((err: Error) => {
-          log("send timer2Chunk failed", err.message);
-        });
-      });
-      if (this.isStopped) return;
-      this.timer2Handle = setTimeout(this.timer2Expired, this.rto * 1000);
-    }
-  };
-
-  private timer2Cancel() {
-    if (this.timer2Handle) {
-      clearTimeout(this.timer2Handle);
-      this.timer2Handle = undefined;
-      this.timer2Chunk = undefined;
-    }
-  }
-
-  private createTimer3(delayMs: number) {
-    let handle: any;
-    handle = setTimeout(() => {
-      // A parked (logically cancelled) timer that expired naturally does
-      // nothing; a new send either reused it or created another handle.
-      if (this.timer3Handle !== handle) {
-        if (this.timer3Idle === handle) {
-          this.timer3Idle = undefined;
-          this.timer3IdleTimeoutMs = undefined;
-        }
-        return;
-      }
-      // The Timeout may have been scheduled for an earlier logical T3 expiry
-      // (reused after a cancel); finish waiting for the current deadline.
-      const remaining = this.timer3Deadline - monotonicNow();
-      if (remaining > 0) {
-        this.timer3Handle = this.createTimer3(remaining);
-        return;
-      }
-      this.timer3Expired();
-    }, delayMs);
-    return handle;
-  }
-
-  private clearTimer3Idle() {
-    if (this.timer3Idle) {
-      clearTimeout(this.timer3Idle);
-      this.timer3Idle = undefined;
-      this.timer3IdleTimeoutMs = undefined;
-    }
-  }
-
-  private armTimer3(timeoutMs: number) {
-    this.timer3TimeoutMs = timeoutMs;
-    this.timer3Deadline = monotonicNow() + timeoutMs;
-    const idle = this.timer3Idle;
-    if (idle && this.timer3IdleTimeoutMs === timeoutMs) {
-      this.timer3Idle = undefined;
-      this.timer3IdleTimeoutMs = undefined;
-      this.timer3Handle = idle;
       return;
     }
-    this.clearTimer3Idle();
-    this.timer3Handle = this.createTimer3(timeoutMs);
+    this.timer2At = this.rtoFromNow();
+    const chunk = this.timer2Chunk;
+    if (chunk) this.sendDirect([chunk], SctpPacketKind.timer2);
+  }
+
+  private timer2Cancel() {
+    if (this.timer2At !== undefined) {
+      this.timer2At = undefined;
+      this.timer2Chunk = undefined;
+    }
   }
 
   /**
@@ -2948,53 +3078,30 @@ export class SCTP {
    * Test: tests/bundling.test.ts "T3 が COOKIE_ECHOED 中に満了し T1 で DATA を再送しても、COOKIE ACK 後に T3 が動き、SACK がなければ再送する"
    */
   private ensureTimer3ForFlight() {
-    if (this.isStopped || this.timer3Handle) return;
+    if (this.isStopped || this.timer3At !== undefined) return;
     if (this.flightSize > 0) this.timer3Start();
   }
 
   /**t3 is wait for data sack */
   private timer3Start() {
     if (this.isStopped) return;
-    if (this.timer3Handle) throw new Error();
-    // RFC 9260 T3-rtx runs on current RTO; rto is stored in seconds.
-    this.armTimer3(this.rto * 1000);
+    if (this.timer3At !== undefined) throw new Error("T3 is running");
+    this.timer3Restart();
   }
 
   private timer3Restart() {
     if (this.isStopped) return;
-    // RFC 9260 requires restarting T3-rtx with current RTO (seconds -> JS ms).
-    const timeoutMs = this.rto * 1000;
-    if (this.timer3Handle && this.timer3TimeoutMs === timeoutMs) {
-      // Re-arm logically without touching the Node Timeout; it fires no
-      // later than the old deadline (<= the new one) and reschedules itself.
-      this.timer3Deadline = monotonicNow() + timeoutMs;
-      return;
-    }
-    if (this.timer3Handle) {
-      clearTimeout(this.timer3Handle);
-      this.timer3Handle = undefined;
-      this.timer3TimeoutMs = undefined;
-    }
-    this.armTimer3(timeoutMs);
+    // RFC 9260 requires restarting T3-rtx with the current RTO.
+    this.timer3At = this.rtoFromNow();
   }
 
-  /**
-   * Logically cancel T3 while keeping its Node Timeout parked for reuse by
-   * the next chunk (high-rate traffic sends another packet before the RTO).
-   */
-  private timer3Park() {
-    if (!this.timer3Handle) return;
-    this.clearTimer3Idle();
-    this.timer3Idle = this.timer3Handle;
-    this.timer3IdleTimeoutMs = this.timer3TimeoutMs;
-    this.timer3Handle = undefined;
-    this.timer3TimeoutMs = undefined;
+  private timer3Cancel() {
+    this.timer3At = undefined;
   }
 
-  private timer3Expired = () => {
+  private timer3Expired() {
     if (this.isStopped) return;
-    this.timer3Handle = undefined;
-    this.timer3TimeoutMs = undefined;
+    this.timer3At = undefined;
 
     // # mark retransmit or abandoned chunks
     // RFC 9260 §6.3.3 (E3): only outstanding chunks; gap-acked ones are kept
@@ -3004,7 +3111,7 @@ export class SCTP {
       // Resent by this timer: Fast Retransmit may resend it once more.
       chunk.fastRetransmitted = false;
       chunk.misses = 0;
-      if (!this.maybeAbandon(chunk)) {
+      if (!this.maybeAbandon(chunk, this.now())) {
         this.setRetransmitPending(chunk, true);
       }
       this.flightSizeDecrease(chunk);
@@ -3026,36 +3133,25 @@ export class SCTP {
     this.cwnd = this.maxPayloadSize;
     this.slowStartAfterTimeout = true;
 
-    // Lower-layer send failures are already caught per packet in
-    // transmitOnce(); this catches an unexpected exception so it does not
-    // become an unhandled rejection. The chunks stay in sentQueue marked for
-    // retransmission, so T3 is armed again to retry them.
-    // Test: tests/receiveListenerError.test.ts "a transmit failure after T3 expiry is not an unhandled rejection and T3 is armed again"
-    const sending = this.transmit();
-    if (sending) {
-      sending.catch((err: unknown) => {
-        log(
-          "transmit on T3 expiry failed",
-          err instanceof Error ? err.message : String(err),
-        );
-        if (!this.timer3Handle && this.sentQueue.length > 0) {
-          this.timer3Start();
-        }
-      });
-    }
-  };
+    this.transmit();
+  }
 
   /** Arms the outbound expiry timer for `expiry` unless an earlier one is armed. */
   private armOutboundExpiry(expiry: number) {
     if (this.isStopped) return;
-    if (this.outboundExpiryHandle && this.outboundExpiryAt! <= expiry) return;
-    this.outboundExpiryCancel();
+    if (
+      this.outboundExpiryAt !== undefined &&
+      this.outboundExpiryAt <= expiry
+    ) {
+      return;
+    }
     this.outboundExpiryAt = expiry;
-    this.outboundExpiryHandle = setTimeout(
-      this.outboundExpiryExpired,
-      // setTimeout overflows above 2^31 - 1 ms; a later expiry re-arms on fire.
-      Math.min(Math.max(0, expiry - Date.now()), 0x7fffffff),
-    );
+    // The rest of the lifetime, measured on the wall clock, runs on the clock
+    // of the timers. Clamped for setTimeout, which overflows above
+    // 2^31 - 1 ms; a later expiry re-arms on fire.
+    this.outboundExpiryTimerAt =
+      this.monotonicNow() +
+      Math.floor(Math.min(Math.max(0, expiry - this.now()), 0x7fffffff));
   }
 
   /**
@@ -3064,9 +3160,8 @@ export class SCTP {
    * sentQueue unsent when they reach the head, and FORWARD-TSN skips them.
    * Their send() resolves now, without waiting for earlier messages.
    */
-  private outboundExpiryExpired = () => {
-    this.outboundExpiryHandle = undefined;
-    this.outboundExpiryAt = undefined;
+  private outboundExpiryExpired() {
+    this.outboundExpiryCancel();
     if (this.isStopped) return;
     // Without PR-SCTP on the peer nothing expires (see isExpired); re-arming
     // for an already passed expiry would only spin the timer.
@@ -3074,7 +3169,7 @@ export class SCTP {
     let nextExpiry: number | undefined;
     // One time for all: the fragments of a message are abandoned together.
     // Test: tests/sendClock.test.ts "the expiry timer abandons all queued fragments of a message or none, also when the wall clock steps back"
-    const now = Date.now();
+    const now = this.now();
     for (const chunk of this.outboundQueue) {
       if (chunk.abandoned || chunk.expiry === undefined) continue;
       if (this.isExpired(chunk, now)) {
@@ -3092,56 +3187,32 @@ export class SCTP {
       }
     }
     if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
-    const sending = this.transmit();
-    if (sending) {
-      sending.catch((err: Error) => {
-        log("transmit on outbound expiry failed", err.message);
-      });
-    }
-  };
+    this.transmit();
+  }
 
   private outboundExpiryCancel() {
-    if (this.outboundExpiryHandle) {
-      clearTimeout(this.outboundExpiryHandle);
-      this.outboundExpiryHandle = undefined;
-    }
+    this.outboundExpiryTimerAt = undefined;
     this.outboundExpiryAt = undefined;
   }
 
-  private timer3Cancel() {
-    this.clearTimer3Idle();
-    if (this.timer3Handle) {
-      clearTimeout(this.timer3Handle);
-      this.timer3Handle = undefined;
-      this.timer3TimeoutMs = undefined;
-    }
-  }
-
   /**Re-configuration Timer */
-  private timerReconfigHandleStart() {
+  private timerReconfigStart() {
     if (this.isStopped) return;
-    if (this.timerReconfigHandle) return;
+    if (this.timerReconfigAt !== undefined) return;
     // A completed request has no timer to run; never leave a stale one behind
     // that would bump the RTO or block the next request's timer.
     if (!this.reconfigRequest) return;
-    log("timerReconfigHandleStart", { rto: this.rto });
+    this.log?.("timerReconfigHandleStart", { rto: this.rto });
     this.timerReconfigFailures = 0;
-    this.timerReconfigHandle = setTimeout(
-      this.timerReconfigHandleExpired,
-      this.rto * 1000,
-    );
+    this.timerReconfigAt = this.rtoFromNow();
   }
 
-  private timerReconfigHandleExpired = async () => {
-    if (this.isStopped) {
-      this.timerReconfigHandle = undefined;
-      return;
-    }
-    if (!this.reconfigRequest) {
-      // The request completed while the timeout was pending.
-      this.timerReconfigHandle = undefined;
-      return;
-    }
+  private timerReconfigExpired() {
+    this.timerReconfigAt = undefined;
+    if (this.isStopped) return;
+    const request = this.reconfigRequest;
+    // The request completed while the timeout was pending.
+    if (!request) return;
     // RFC 6525 §5.2.7: no error count while the peer reports In progress.
     if (this.reconfigRequestInProgress) this.timerReconfigFailures = 0;
     else this.timerReconfigFailures++;
@@ -3149,27 +3220,23 @@ export class SCTP {
     this.rto = Math.min(Math.ceil(this.rto * 1.5), SCTP_RTO_MAX);
 
     if (this.timerReconfigFailures > SCTP_MAX_ASSOCIATION_RETRANS) {
-      log("timerReconfigFailures", this.timerReconfigFailures);
+      this.log?.("timerReconfigFailures", this.timerReconfigFailures);
       this.setState(SCTP_STATE.CLOSED);
-
-      this.timerReconfigHandle = undefined;
-    } else if (this.reconfigRequest) {
-      log("timerReconfigHandleExpired", this.timerReconfigFailures, this.rto);
-      await this.sendReconfigParam(this.reconfigRequest);
-      if (this.isStopped) return;
-
-      this.timerReconfigHandle = setTimeout(
-        this.timerReconfigHandleExpired,
-        this.rto * 1000,
-      );
+      return;
     }
-  };
+    this.log?.(
+      "timerReconfigHandleExpired",
+      this.timerReconfigFailures,
+      this.rto,
+    );
+    this.timerReconfigAt = this.rtoFromNow();
+    this.sendReconfigParam(request);
+  }
 
   private timerReconfigCancel() {
-    if (this.timerReconfigHandle) {
-      log("timerReconfigCancel");
-      clearTimeout(this.timerReconfigHandle);
-      this.timerReconfigHandle = undefined;
+    if (this.timerReconfigAt !== undefined) {
+      this.log?.("timerReconfigCancel");
+      this.timerReconfigAt = undefined;
       // Reset failures counter when timer is successfully cancelled
       this.timerReconfigFailures = 0;
     }
@@ -3177,52 +3244,42 @@ export class SCTP {
 
   private heartbeatStart() {
     if (
-      this.timerHeartbeatHandle ||
+      this.timerHeartbeatAt !== undefined ||
       this.associationState !== SCTP_STATE.ESTABLISHED
     ) {
       return;
     }
     // RFC 9260 heartbeat timer is based on RTO + HB.interval for idle paths.
-    this.timerHeartbeatHandle = setTimeout(
-      this.timerHeartbeatExpired,
-      (this.rto + this.heartbeatInterval) * 1000,
-    );
-  }
-
-  private heartbeatRestart() {
-    this.heartbeatCancel();
-    this.heartbeatStart();
+    this.timerHeartbeatAt =
+      this.monotonicNow() +
+      Math.floor((this.rto + this.heartbeatInterval) * 1000);
   }
 
   private heartbeatCancel() {
-    if (this.timerHeartbeatHandle) {
-      clearTimeout(this.timerHeartbeatHandle);
-      this.timerHeartbeatHandle = undefined;
-    }
+    this.timerHeartbeatAt = undefined;
   }
 
-  private timerHeartbeatExpired = async () => {
-    this.timerHeartbeatHandle = undefined;
+  private timerHeartbeatExpired() {
+    this.timerHeartbeatAt = undefined;
     if (this.associationState !== SCTP_STATE.ESTABLISHED) return;
 
     if (this.flightSize === 0 && this.outboundQueue.length === 0) {
       const heartbeat = new HeartbeatChunk();
       const heartbeatTime = Buffer.allocUnsafe(4);
-      heartbeatTime.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+      heartbeatTime.writeUInt32BE(Math.floor(this.now() / 1000), 0);
       heartbeat.params.push([1, heartbeatTime]);
-      await this.sendChunk(heartbeat).catch((err: Error) => {
-        log("send heartbeat failed", err.message);
-      });
+      this.sendDirect([heartbeat], SctpPacketKind.heartbeat);
     }
     this.heartbeatStart();
-  };
+  }
 
   setHeartbeatInterval(interval: number) {
     if (interval <= 0) {
       throw new Error("heartbeat interval must be > 0");
     }
     this.heartbeatInterval = interval;
-    this.heartbeatRestart();
+    this.heartbeatCancel();
+    this.heartbeatStart();
   }
 
   /** Drops the FORWARD-TSN once acknowledged; otherwise keeps T3 running to resend it. */
@@ -3231,8 +3288,8 @@ export class SCTP {
     if (uint32Gte(sackedTsn, this.forwardTsnChunk.cumulativeTsn)) {
       this.forwardTsnChunk = undefined;
       this.forwardTsnPending = false;
-      if (this.sentQueue.length === 0) this.timer3Park();
-    } else if (!this.timer3Handle) {
+      if (this.sentQueue.length === 0) this.timer3Cancel();
+    } else if (this.timer3At === undefined) {
       this.timer3Start();
     }
   }
@@ -3244,30 +3301,33 @@ export class SCTP {
 
     let done = 0;
     // Carry over streams of an unacknowledged FORWARD-TSN that this one replaces.
-    let streams: { [key: number]: number } | undefined = this.forwardTsnChunk
-      ? Object.fromEntries(this.forwardTsnChunk.streams)
-      : undefined;
+    const streams = new Map<number, number>();
+    if (this.forwardTsnChunk && this.sentQueue.peek()?.abandoned) {
+      for (const [streamId, seq] of this.forwardTsnChunk.streams) {
+        streams.set(streamId, seq);
+      }
+    }
     while (this.sentQueue.length > 0 && this.sentQueue.peek()!.abandoned) {
       const chunk = this.sentQueue.shift()!;
       this.flightSizeDecrease(chunk);
       this.advancedPeerAckTsn = chunk.tsn;
       done++;
       if (!(chunk.flags & SCTP_DATA_UNORDERED)) {
-        streams ??= {};
-        streams[chunk.streamId] = chunk.streamSeqNum;
+        streams.set(chunk.streamId, chunk.streamSeqNum);
       }
     }
     if (done) {
       this.forwardTsnPending = true;
-      this.forwardTsnChunk = new ForwardTsnChunk(0, undefined);
-      this.forwardTsnChunk.cumulativeTsn = this.advancedPeerAckTsn;
-      this.forwardTsnChunk.streams = Object.entries(streams ?? {}).map(
-        ([k, v]) => [Number(k), v],
-      );
+      const forwardTsn = new ForwardTsnChunk(0, undefined);
+      forwardTsn.cumulativeTsn = this.advancedPeerAckTsn;
+      for (const streamId of sortedKeys(streams)) {
+        forwardTsn.streams.push([streamId, streams.get(streamId) ?? 0]);
+      }
+      this.forwardTsnChunk = forwardTsn;
     }
   }
 
-  private maybeAbandon(chunk: DataChunk, now = Date.now()): boolean {
+  private maybeAbandon(chunk: DataChunk, now: number): boolean {
     if (chunk.abandoned) return true;
     // The peer already holds an acked chunk (gap SACK); abandoning it would
     // make the FORWARD-TSN discard data the receiver could deliver.
@@ -3305,7 +3365,7 @@ export class SCTP {
     if (chunk.misses < 3) return false;
     chunk.misses = 0;
     chunk.fastRetransmitted = true;
-    if (!this.maybeAbandon(chunk)) {
+    if (!this.maybeAbandon(chunk, this.now())) {
       this.setRetransmitPending(chunk, true);
     }
     chunk.acked = false;
@@ -3314,7 +3374,7 @@ export class SCTP {
   }
 
   /** True when `chunk`'s lifetime ran out and PR-SCTP may abandon it (the peer announced PR-SCTP). */
-  private isExpired(chunk: DataChunk, now = Date.now()) {
+  private isExpired(chunk: DataChunk, now: number) {
     return (
       this.remotePartialReliability &&
       chunk.expiry !== undefined &&
@@ -3376,15 +3436,15 @@ export class SCTP {
     }
   }
 
-  static getCapabilities() {
-    return new RTCSctpCapabilities(65536);
-  }
-
   setRemotePort(port: number) {
     this.remotePort = port;
   }
 
-  async start(remotePort?: number) {
+  /**
+   * Starts the association: an initiator sends INIT, a responder waits for it.
+   * Only the first call does anything.
+   */
+  start(remotePort?: number): void {
     if (!this.started) {
       this.started = true;
       // Keep "connected" when the peer's INIT already established it.
@@ -3399,13 +3459,13 @@ export class SCTP {
       // The peer's INIT may already have established the association
       // before start(); a new INIT would reset it.
       if (!this.isServer && this.associationState === SCTP_STATE.CLOSED) {
-        await this.init();
+        this.init();
       }
     }
   }
 
   /** Waiting for INIT_ACK / COOKIE_ACK of our own INIT. */
-  private get isInitiating() {
+  private get isInitiating(): boolean {
     return (
       this.associationState === SCTP_STATE.COOKIE_WAIT ||
       this.associationState === SCTP_STATE.COOKIE_ECHOED
@@ -3420,7 +3480,7 @@ export class SCTP {
    * §5.2.1.
    * @returns whether an INIT was sent.
    */
-  async startPassiveFallbackInit() {
+  startPassiveFallbackInit(): boolean {
     if (
       !this.isServer ||
       !this.started ||
@@ -3430,12 +3490,12 @@ export class SCTP {
     ) {
       return false;
     }
-    log("passive side sends fallback INIT");
-    await this.init();
+    this.log?.("passive side sends fallback INIT");
+    this.init();
     return true;
   }
 
-  private async init() {
+  private init() {
     const init = new InitChunk();
     init.initiateTag = this.localVerificationTag;
     init.advertisedRwnd = this.advertisedRwnd;
@@ -3443,7 +3503,7 @@ export class SCTP {
     init.inboundStreams = this._inboundStreamsMax;
     init.initialTsn = this.localTsn;
     this.setExtensions(init.params);
-    log("send init", init);
+    this.log?.("send init", init);
 
     // # start T1 timer and enter COOKIE-WAIT state
     // Before handing INIT off, so an INIT_ACK that arrives while the send is
@@ -3451,24 +3511,8 @@ export class SCTP {
     // send is packet loss that T1 retransmits (or closes after max retries).
     this.timer1Start(init);
     this.setState(SCTP_STATE.COOKIE_WAIT);
-    try {
-      await this.sendChunk(init);
-    } catch (error: any) {
-      // The INIT_ACK may already have committed the start; then this is only
-      // a late send error and T1 / the peer recover it.
-      if (this.startHandedOff) return;
-      // An ordinary send failure is packet loss: T1 is already running and
-      // retransmits INIT (or closes the association after the max retries).
-      if (!(error instanceof SCTPSendPermissionRevokedError)) {
-        log("send init failed; T1 retransmits", error?.message);
-        return;
-      }
-      // A revoked send permission cannot make progress. Surface it to the
-      // owner and publish CLOSED so waiters cannot remain pending until an
-      // unrelated timeout.
-      this.setState(SCTP_STATE.CLOSED);
-      throw error;
-    }
+    // Except when its permission was revoked (packetFailed).
+    this.sendDirect([init], SctpPacketKind.init);
   }
 
   private setExtensions(params: [number, Buffer][]) {
@@ -3480,50 +3524,6 @@ export class SCTP {
 
     extensions.push(ReConfigChunk.type);
     params.push([SCTP_SUPPORTED_CHUNK_EXT, Buffer.from(extensions)]);
-  }
-
-  sendChunk(chunk: Chunk): Promise<void> {
-    try {
-      if (this.state === "closed") return Promise.resolve();
-      if (this.remotePort === undefined) {
-        return Promise.reject(new Error("invalid remote port"));
-      }
-
-      const packet = serializePacket(
-        this.localPort,
-        this.remotePort,
-        // RFC 9260 §8.5.1: INIT is always sent with verification tag 0, also
-        // when an INIT answered before start() taught us the peer's tag.
-        chunk.type === InitChunk.type ? 0 : this.remoteVerificationTag,
-        chunk,
-      );
-      const sending = this.transport.send(packet);
-      return sending ?? Promise.resolve();
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
-
-  /** Sends `chunks` (no INIT among them) as one packet. */
-  private sendPacket(chunks: readonly Chunk[]): Promise<void> {
-    try {
-      if (chunks.length === 1) return this.sendChunk(chunks[0]);
-      if (this.state === "closed") return Promise.resolve();
-      if (this.remotePort === undefined) {
-        return Promise.reject(new Error("invalid remote port"));
-      }
-      const sending = this.transport.send(
-        serializePacket(
-          this.localPort,
-          this.remotePort,
-          this.remoteVerificationTag,
-          chunks,
-        ),
-      );
-      return sending ?? Promise.resolve();
-    } catch (error) {
-      return Promise.reject(error);
-    }
   }
 
   setState(state: SCTP_STATE) {
@@ -3548,43 +3548,37 @@ export class SCTP {
       // Drop a deferred incoming stream reset and the DATA held for it.
       this.deferredReset = undefined;
       this.setConnectionState("closed");
-      this.removeAllListeners();
       this.releaseSendWaiters();
     }
   }
 
   setConnectionState(state: SCTPConnectionState) {
     this.state = state;
-    log("setConnectionState", state);
-    this.stateChanged[state].execute();
+    this.log?.("setConnectionState", state);
+    this.pushEvent({ type: "state", state });
   }
 
-  async stop() {
-    if (this.isStopped) {
-      this.setState(SCTP_STATE.CLOSED);
-      return;
-    }
+  /**
+   * First half of a stop: nothing is received or sent any more, except the
+   * ABORT it queues unless the association is CLOSED. {@link setState} with
+   * CLOSED, once the ABORT was handed over, is the second half.
+   * @returns whether it queued an ABORT.
+   */
+  beginStop(): boolean {
     this.isStopping = true;
-    this.transport.onData = undefined;
     this.cancelSackAtTurnEnd();
-    if (this.associationState !== SCTP_STATE.CLOSED) {
-      await this.abort();
-    }
-    this.setState(SCTP_STATE.CLOSED);
-    clearTimeout(this.timer1Handle);
-    clearTimeout(this.timer2Handle);
-    clearTimeout(this.timer3Handle);
-    this.outboundExpiryCancel();
-    clearTimeout(this.timerReconfigHandle);
-    clearTimeout(this.timerHeartbeatHandle);
-    this.cancelSackAtTurnEnd();
+    if (this.associationState === SCTP_STATE.CLOSED) return false;
+    this.abort();
+    return true;
   }
 
-  /** Cancel the start only when the send failed for a revoked permission. */
-  private cancelStartIfPermissionRevoked(error: Error) {
-    if (error instanceof SCTPSendPermissionRevokedError) {
-      this.cancelStart(error);
-    }
+  /**
+   * Ends the association at once: queues an ABORT for the peer, reports
+   * `closed` and settles every pending send() as `discarded`.
+   */
+  close(): void {
+    if (!this.isStopped) this.beginStop();
+    this.setState(SCTP_STATE.CLOSED);
   }
 
   /**
@@ -3602,7 +3596,7 @@ export class SCTP {
     // still release fingerprint-gated application data after this association
     // is cancelled; assigning undefined here would make that delivery throw
     // before the authenticated retry installs its new SCTP handler.  The old
-    // handler is harmless because handleData() drops packets while stopped.
+    // handler is harmless because receive() drops packets while stopped.
     this.setState(SCTP_STATE.CLOSED);
     return true;
   }
@@ -3614,29 +3608,31 @@ export class SCTP {
    * Test: tests/bundling.test.ts "retransmitStartNow resends the DATA bundled with the first COOKIE ECHO"
    */
   retransmitStartNow() {
-    if (this.isStopped || !this.timer1Handle || !this.timer1Chunk) return;
+    if (this.isStopped || this.timer1At === undefined) return;
     if (
       this.associationState !== SCTP_STATE.COOKIE_WAIT &&
       this.associationState !== SCTP_STATE.COOKIE_ECHOED
     ) {
       return;
     }
-    clearTimeout(this.timer1Handle);
-    this.timer1Handle = setTimeout(this.timer1Expired, this.rto * 1000);
-    this.resendTimer1Chunk(this.timer1Chunk);
+    this.timer1At = this.rtoFromNow();
+    this.resendTimer1Chunk();
   }
 
-  async abort() {
-    const abort = new AbortChunk();
-    await this.sendChunk(abort).catch((err: Error) => {
-      log("send abort failed", err.message);
-    });
-  }
-
-  private removeAllListeners() {
-    Object.values(this.stateChanged).forEach((v) => v.allUnsubscribe());
+  /** Sends an ABORT; the state of the association does not change. */
+  abort() {
+    this.sendDirect([new AbortChunk()], SctpPacketKind.abort);
   }
 }
+
+/** A packet that waits for no other one. */
+interface DirectPacket {
+  readonly data: Buffer;
+  readonly kind: number;
+}
+
+/** A message out of a stream: stream ID, PPID and payload. */
+type StreamMessage = [number, number, Buffer];
 
 export class InboundStream {
   reassembly: DataChunk[] = [];
@@ -3653,7 +3649,8 @@ export class InboundStream {
       return;
     }
 
-    for (const [i, v] of enumerate(this.reassembly)) {
+    for (let i = 0; i < this.reassembly.length; i++) {
+      const v = this.reassembly[i];
       if (v.tsn === chunk.tsn) throw new Error("duplicate chunk in reassembly");
 
       if (uint32Gt(v.tsn, chunk.tsn)) {
@@ -3663,14 +3660,26 @@ export class InboundStream {
     }
   }
 
-  *popMessages(): Generator<[number, number, Buffer]> {
+  /** Takes out every message that can be delivered now. */
+  popMessages(): StreamMessage[] {
+    const messages: StreamMessage[] = [];
+    let message = this.popMessage();
+    while (message) {
+      messages.push(message);
+      message = this.popMessage();
+    }
+    return messages;
+  }
+
+  /** Takes out the next message that can be delivered now. */
+  popMessage(): StreamMessage | undefined {
     let pos = 0;
-    let startPos: number | undefined;
-    let expectedTsn: number;
-    let ordered: boolean | undefined;
+    let startPos = -1;
+    let expectedTsn = 0;
+    let ordered = false;
     while (pos < this.reassembly.length) {
       const chunk = this.reassembly[pos];
-      if (startPos === undefined) {
+      if (startPos < 0) {
         ordered = !(chunk.flags & SCTP_DATA_UNORDERED);
         if (!(chunk.flags & SCTP_DATA_FIRST_FRAG)) {
           if (ordered) {
@@ -3688,12 +3697,12 @@ export class InboundStream {
         }
         expectedTsn = chunk.tsn;
         startPos = pos;
-      } else if (chunk.tsn !== expectedTsn!) {
-        if (ordered!) {
+      } else if (chunk.tsn !== expectedTsn) {
+        if (ordered) {
           break;
         } else {
           // The partial message is broken; this chunk may start the next one.
-          startPos = undefined;
+          startPos = -1;
           continue;
         }
       }
@@ -3720,17 +3729,12 @@ export class InboundStream {
         if (ordered && chunk.streamSeqNum === this.streamSequenceNumber) {
           this.streamSequenceNumber = uint16Add(this.streamSequenceNumber, 1);
         }
-        // The next message starts at the removed one's position and need not
-        // be TSN-contiguous with it, so restart the search there.
-        pos = startPos;
-        startPos = undefined;
-        yield [chunk.streamId, chunk.protocol, userData];
-        continue;
-      } else {
-        pos++;
+        return [chunk.streamId, chunk.protocol, userData];
       }
+      pos++;
       expectedTsn = tsnPlusOne(expectedTsn);
     }
+    return undefined;
   }
 
   /**
@@ -3740,7 +3744,7 @@ export class InboundStream {
    * (never backwards, so a stale/duplicated entry is harmless).
    */
   forwardSequenceNumber(ssn: number) {
-    const messages: [number, number, Buffer][] = [];
+    const messages: StreamMessage[] = [];
     let prunedSize = 0;
     let fragments: DataChunk[] = [];
     const dropFragments = () => {
@@ -3808,7 +3812,8 @@ export class InboundStream {
     let pos = -1,
       size = 0;
 
-    for (const [i, chunk] of this.reassembly.entries()) {
+    for (let i = 0; i < this.reassembly.length; i++) {
+      const chunk = this.reassembly[i];
       if (uint32Gte(tsn, chunk.tsn)) {
         pos = i;
         size += chunk.userData.length;
@@ -3822,14 +3827,6 @@ export class InboundStream {
   }
 }
 
-export class RTCSctpCapabilities {
-  public maxMessageSize: number;
-
-  constructor(maxMessageSize: number) {
-    this.maxMessageSize = maxMessageSize;
-  }
-}
-
 function tsnMinusOne(a: number) {
   return (a - 1 + SCTP_TSN_MODULO) % SCTP_TSN_MODULO;
 }
@@ -3840,8 +3837,45 @@ function tsnDistance(base: number, tsn: number) {
 }
 
 /** Sorts TSNs in serial-number order after `base`, so the order holds across a wrap. */
-function sortTsns(tsns: Iterable<number>, base: number) {
-  return [...tsns].sort((a, b) => tsnDistance(base, a) - tsnDistance(base, b));
+function sortTsns(tsns: Set<number>, base: number): number[] {
+  const sorted: number[] = [];
+  for (const tsn of tsns) sorted.push(tsn);
+  return sorted.sort((a, b) => tsnDistance(base, a) - tsnDistance(base, b));
+}
+
+/** The TSNs of `tsns` after `last`. */
+function tsnsAfter(tsns: Set<number>, last: number): Set<number> {
+  const after = new Set<number>();
+  for (const tsn of tsns) {
+    if (uint32Gt(tsn, last)) after.add(tsn);
+  }
+  return after;
+}
+
+/** The keys of a map by stream ID, in ascending order. */
+function sortedKeys<T>(map: Map<number, T>): number[] {
+  const keys: number[] = [];
+  map.forEach((_, key) => {
+    keys.push(key);
+  });
+  return keys.sort((a, b) => a - b);
+}
+
+function reconfigResultName(result: number): string | undefined {
+  switch (result) {
+    case reconfigResult.SuccessNothingToDo:
+      return "SuccessNothingToDo";
+    case reconfigResult.Denied:
+      return "Denied";
+    case reconfigResult.ErrorWrongSSN:
+      return "ErrorWrongSSN";
+    case reconfigResult.ErrorRequestAlreadyInProgress:
+      return "ErrorRequestAlreadyInProgress";
+    case reconfigResult.BadSequenceNumber:
+      return "BadSequenceNumber";
+    default:
+      return undefined;
+  }
 }
 
 function tsnPlusOne(a: number) {
@@ -3860,20 +3894,6 @@ function chunkWireSize(chunk: Chunk): number {
 
 function bundleItem(chunk: Chunk): BundleItem {
   return { type: chunk.type, size: chunkWireSize(chunk), chunk };
-}
-
-function bundleControl(control: {
-  cookie?: Chunk;
-  sack?: Chunk;
-  forwardTsn?: Chunk;
-  reconfig?: Chunk;
-}) {
-  return {
-    cookie: control.cookie && bundleItem(control.cookie),
-    sack: control.sack && bundleItem(control.sack),
-    forwardTsn: control.forwardTsn && bundleItem(control.forwardTsn),
-    reconfig: control.reconfig && bundleItem(control.reconfig),
-  };
 }
 
 function reconfigChunkOf(param: StreamParam) {

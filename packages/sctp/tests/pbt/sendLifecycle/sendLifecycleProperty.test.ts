@@ -17,6 +17,7 @@ import {
 import {
   buildSack,
   createHoldableTransport,
+  internalsOf,
   receiveSack,
   settle,
 } from "../../utils";
@@ -213,7 +214,7 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
       const mtu = random.chance(0.3) ? random.int(48, 160) : undefined;
       const sctp = SCTP.client(wire.transport, 5000, { mtu });
       sctp.setRemotePort(5001);
-      internal = sctp as any;
+      internal = internalsOf(sctp);
       internal.associationState = SCTP_STATE.ESTABLISHED;
       internal.lastReceivedTsn = 100;
       sctp.remotePartialReliability = random.chance(0.8);
@@ -315,7 +316,7 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
         }
         // Assert: DATA が飛行中なら T3 が動いている（送信の保留中も）
         if (internal.flightSize > 0) {
-          expect(internal.timer3Handle, at(`${label} T3`)).toBeDefined();
+          expect(internal.timer3At, at(`${label} T3`)).toBeDefined();
         }
       };
 
@@ -405,7 +406,7 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
             }
           } else if (op === "t3") {
             // Act: T3 が満了する
-            if (internal.timer3Handle) {
+            if (internal.timer3At) {
               if (heldBefore > 0) coverage.t3WhileHeld++;
               internal.timer3Cancel();
               internal.timer3Expired();
@@ -431,7 +432,7 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
             );
           } else if (op === "rto") {
             // Act: DATA が飛行中なら、単調時計で RTO を少し超えるまで時間を進める
-            if (internal.flightSize > 0 && internal.timer3Handle) {
+            if (internal.flightSize > 0 && internal.timer3At) {
               const before = t3Expiries;
               await vi.advanceTimersByTimeAsync(internal.rto * 1000 + 1);
               // Assert: 壁時計がどう動いていても、RTO が過ぎれば T3 は満了している
@@ -497,7 +498,7 @@ describe("SCTP send lifecycle (property)", propertyOptions(), () => {
             void sack(true);
             await settle();
             await vi.advanceTimersByTimeAsync(20);
-            if (internal.flightSize > 0 && internal.timer3Handle) {
+            if (internal.flightSize > 0 && internal.timer3At) {
               internal.timer3Cancel();
               internal.timer3Expired();
             }

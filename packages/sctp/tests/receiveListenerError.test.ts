@@ -6,6 +6,7 @@ import {
   createMockSctp,
   disposeMockSctp,
   fireT3,
+  internalsOf,
   sentChunks,
   sentDataTsns,
   settle,
@@ -15,7 +16,7 @@ import {
 const receivePacketOfTwo = async (throwOnFirst: boolean) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { sctp, transport } = createMockSctp({ established: true });
-  const internal = sctp as any;
+  const internal = internalsOf(sctp);
   internal.lastReceivedTsn = 100;
   const packet = serializePacket(
     5001,
@@ -83,7 +84,7 @@ describe("SCTP receive / T3 error handling", () => {
   test("a transmit failure after T3 expiry is not an unhandled rejection and T3 is armed again", async () => {
     // Arrange: 確立済みで DATA を 1 件送り、未処理の rejection を記録する
     const { sctp, transport } = createMockSctp({ established: true });
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
     process.on("unhandledRejection", onUnhandled);
@@ -94,15 +95,22 @@ describe("SCTP receive / T3 error handling", () => {
       const [tsn] = sentDataTsns(transport);
 
       // Act: T3 満了時の送信処理で、想定外の例外を 1 回だけ起こす
-      vi.spyOn(internal, "transmitOnce").mockImplementationOnce(() =>
-        Promise.reject(new Error("internal bug")),
-      );
-      await fireT3(sctp);
+      // Node のタイマーから満了させ、実際の経路を通す
+      const build = vi
+        .spyOn(internal, "buildTransmissionPacket")
+        .mockImplementationOnce(() => {
+          throw new Error("internal bug");
+        });
+      internal.rto = 0.02;
+      internal.timer3Restart();
+      await vi.waitFor(() => expect(build).toHaveBeenCalled());
+      internal.rto = 1;
+      internal.timer3Restart();
       await new Promise((r) => setTimeout(r, 20));
 
       // Assert: 未処理の rejection にならず、未確認の DATA のために T3 が再び動いている
       expect(unhandled).toEqual([]);
-      expect(internal.timer3Handle).toBeDefined();
+      expect(internal.timer3At).toBeDefined();
 
       // Act: 次の T3 を満了させる
       const before = transport.send.mock.calls.length;

@@ -1,6 +1,6 @@
 import { DataChunk } from "../src/chunk";
-import { enumerate } from "../src/helper";
 import { InboundStream } from "../src/sctp";
+import { enumerate } from "./baseline/sctp";
 
 describe("SctpStreamTest", () => {
   test("test_duplicate", (done) =>

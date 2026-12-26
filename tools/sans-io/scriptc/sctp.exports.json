@@ -48,5 +48,47 @@
       "f64"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "checkChunks",
+    "symbol": "werift_sctp_check_chunks",
+    "params": [],
+    "returns": "string",
+    "run": true
+  },
+  {
+    "export": "checkChunkErrors",
+    "symbol": "werift_sctp_check_chunk_errors",
+    "params": [],
+    "returns": "string",
+    "run": true
+  },
+  {
+    "export": "checkAssociation",
+    "symbol": "werift_sctp_check_association",
+    "params": [],
+    "returns": "string",
+    "run": true
+  },
+  {
+    "export": "checkAssociationLoss",
+    "symbol": "werift_sctp_check_association_loss",
+    "params": [],
+    "returns": "string",
+    "run": true
+  },
+  {
+    "export": "checkAssociationErrors",
+    "symbol": "werift_sctp_check_association_errors",
+    "params": [],
+    "returns": "string",
+    "run": true
+  },
+  {
+    "export": "checkInboundStream",
+    "symbol": "werift_sctp_check_inbound_stream",
+    "params": [],
+    "returns": "string",
+    "run": true
   }
 ]

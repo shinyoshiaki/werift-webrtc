@@ -17,6 +17,7 @@ import {
 
 import { createConnectedVideoPeers } from "../negotiation/harness/negotiationTransactionUtils";
 import { createDataChannelPair } from "../utils";
+import { internalsOf } from "../../../sctp/tests/internals";
 
 export type ChannelOptions = Parameters<typeof createDataChannelPair>[0];
 
@@ -607,7 +608,7 @@ export function sendStateOf(pc: RTCPeerConnection, channel: RTCDataChannel) {
     bytesSent: channel.bytesSent,
     queued: transport.dataChannelQueue.length,
     outbound: transport.sctp.outboundQueue.length,
-    localTsn: transport.sctp.localTsn,
+    localTsn: internalsOf(transport.sctp).localTsn,
   };
 }
 

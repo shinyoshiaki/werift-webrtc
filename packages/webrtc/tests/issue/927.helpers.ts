@@ -19,6 +19,8 @@ import {
   waitUntil,
   withoutCandidates,
 } from "../negotiation/harness/negotiationTransactionUtils";
+import type { SCTP } from "../../../sctp/src";
+import { internalsOf } from "../../../sctp/tests/internals";
 
 export type HandoverDirection = "caller" | "callee";
 
@@ -218,13 +220,10 @@ export async function prepareNewPeerMedia(
   sctpPort?: number,
 ) {
   if (sctpPort && b.sctp) {
-    const sctp = b.sctp as unknown as {
-      port: number;
-      sctp: { port: number; localPort: number };
-    };
+    const sctp = b.sctp as unknown as { port: number; sctp: SCTP };
     sctp.port = sctpPort;
     sctp.sctp.port = sctpPort;
-    sctp.sctp.localPort = sctpPort;
+    internalsOf(sctp.sctp).localPort = sctpPort;
   }
   const transceiver = b.getTransceivers()[0];
   const bAudio = new MediaStreamTrack({ kind: "audio" });
@@ -303,7 +302,7 @@ export async function newPeerAnswer(
 }
 
 export const sctpRemotePortOf = (pc: RTCPeerConnection) =>
-  (pc.sctp!.sctp as unknown as { remotePort: number }).remotePort;
+  internalsOf(pc.sctp!.sctp).remotePort;
 
 export const deferredRemoteSctpOf = (pc: RTCPeerConnection) =>
   (pc as unknown as { sctpManager: { deferredRemoteSctp?: unknown } })

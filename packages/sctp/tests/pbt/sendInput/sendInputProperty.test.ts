@@ -7,7 +7,11 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import { SctpSendResult } from "../../../src";
-import { createConnectedSctpPair, createDataChunk } from "../../utils";
+import {
+  createConnectedSctpPair,
+  createDataChunk,
+  internalsOf,
+} from "../../utils";
 
 /**
  * SCTP send input property: on a loss-free path, for random sequences of
@@ -125,7 +129,7 @@ type BadArgument = (typeof BAD_ARGUMENTS)[number];
 /** 送信が変える状態。 */
 const sendState = (sctp: any) => ({
   localTsn: sctp.localTsn,
-  streamSeq: { ...sctp.outboundStreamSeq },
+  streamSeq: Object.fromEntries(sctp.outboundStreamSeq),
   queued: sctp.outboundQueue.length,
   sent: sctp.sentQueue.length,
   waiters: sctp.sendWaiters.length,
@@ -188,7 +192,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
           ordered: boolean;
         }[] = [];
         const results: Promise<void>[] = [];
-        const internal = client as any;
+        const internal = internalsOf(client);
         const rejectedOn = new Set<number>();
 
         for (let id = 0; id < steps; id++) {
@@ -243,7 +247,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
             results.push(client.transmitReconfigRequest());
             coverage.badReset++;
           }
-          const before = sendState(client);
+          const before = sendState(internalsOf(client));
 
           // Act: Promise 版かコールバック版で送る
           const sending = random.chance(0.5)
@@ -269,7 +273,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
             // Assert: 失敗し、TSN・SSN・キュー・flightSize を変えない
             const error = kind === "unsupported" ? TypeError : Error;
             results.push(expect(sending, at).rejects.toBeInstanceOf(error));
-            expect(sendState(client), at).toEqual(before);
+            expect(sendState(internalsOf(client)), at).toEqual(before);
             if (kind !== "unsupported") coverage.badArguments.add(bad!);
             rejectedOn.add(stream);
           } else {

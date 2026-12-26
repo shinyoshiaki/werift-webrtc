@@ -28,7 +28,7 @@ describe("incoming stream reset (RFC 6525 deferred reset)", () => {
   test("最後のフラグメントより先に reset が届くと保留し、メッセージ配信後に reset する", async () => {
     // Arrange
     const { inject, events, responses, resetRequests, internal } = setup();
-    internal.outboundStreamSeq[1] = 1;
+    internal.outboundStreamSeq.set(1, 1);
     await inject(
       createDataChunk({ tsn: 101, data: "a", fragment: "first" }),
       createDataChunk({ tsn: 102, data: "b", fragment: "middle" }),
@@ -65,7 +65,7 @@ describe("incoming stream reset (RFC 6525 deferred reset)", () => {
       { type: "reset", streamIds: [1] },
     ]);
     expect(resetRequests().map((r) => r.streams)).toEqual([[1]]);
-    expect(internal.inboundStreams[1]).toBeUndefined();
+    expect(internal.inboundStreams.get(1)).toBeUndefined();
   });
 
   test("lastTsn までの DATA が揃っていればすぐに reset する", async () => {
@@ -235,7 +235,7 @@ describe("incoming stream reset (RFC 6525 deferred reset)", () => {
   test("同じ seq の再送は保留中なら In progress、実行後なら Success - Performed を返し状態は二重に変わらない", async () => {
     // Arrange
     const { inject, events, responses, resetRequests, internal } = setup();
-    internal.outboundStreamSeq[1] = 1;
+    internal.outboundStreamSeq.set(1, 1);
     const request = () =>
       createResetRequestChunk({
         requestSequence: 1001,
@@ -407,7 +407,7 @@ describe("outgoing stream reset answered with In progress", () => {
     // Arrange
     const { sctp, inject, internal, resetRequests } =
       createEstablishedMockSctp();
-    internal.outboundStreamSeq[1] = 1;
+    internal.outboundStreamSeq.set(1, 1);
     sctp.reconfigQueue.push(1);
     await sctp.transmitReconfigRequest();
     const request = sctp.reconfigRequest!;
@@ -426,7 +426,7 @@ describe("outgoing stream reset answered with In progress", () => {
     // Assert: request は残り、失敗回数はリセットされ、association は閉じない
     expect(sctp.reconfigRequest).toBe(request);
     expect(internal.timerReconfigFailures).toBe(0);
-    expect(internal.timerReconfigHandle).toBeDefined();
+    expect(internal.timerReconfigAt).toBeDefined();
     expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
 
     // Act: 再送した request に Success - Performed が返る
@@ -448,7 +448,7 @@ describe("outgoing stream reset answered with In progress", () => {
     // Arrange
     const { sctp, inject, internal, resetRequests } =
       createEstablishedMockSctp();
-    internal.outboundStreamSeq[1] = 1;
+    internal.outboundStreamSeq.set(1, 1);
     sctp.reconfigQueue.push(1);
     await sctp.transmitReconfigRequest();
     const request = sctp.reconfigRequest!;
@@ -462,7 +462,7 @@ describe("outgoing stream reset answered with In progress", () => {
 
     // Act: 応答がないままタイマーが何度も満了する
     for (let i = 0; i < 20; i++) {
-      await internal.timerReconfigHandleExpired();
+      await internal.timerReconfigExpired();
     }
 
     // Assert: 失敗回数は加算されず、association は閉じず、request は再送され続ける
@@ -478,11 +478,11 @@ describe("incoming reset request acknowledging our outstanding request", () => {
   test("responseSequence が自分の request と一致しても成功応答までは完了にせず、失敗扱いせずに再送を続ける", async () => {
     // Arrange: 自分の reset request が未応答のまま残っている
     const { sctp, inject, internal } = createEstablishedMockSctp();
-    internal.outboundStreamSeq[1] = 1;
+    internal.outboundStreamSeq.set(1, 1);
     sctp.reconfigQueue.push(1);
     await sctp.transmitReconfigRequest();
     const request = sctp.reconfigRequest!;
-    expect(internal.timerReconfigHandle).toBeDefined();
+    expect(internal.timerReconfigAt).toBeDefined();
 
     // Act: 相手が自分の request を受信済みとして responseSequence に載せた request を送る
     await inject(
@@ -495,10 +495,10 @@ describe("incoming reset request acknowledging our outstanding request", () => {
     );
 
     // Assert: request と stream の状態は維持され、応答の損失に備えて再送タイマーは動き続ける
-    expect(internal.timerReconfigHandle).toBeDefined();
+    expect(internal.timerReconfigAt).toBeDefined();
     expect(internal.reconfigRequestInProgress).toBe(true);
     expect(sctp.reconfigRequest).toBe(request);
-    expect(internal.outboundStreamSeq[1]).toBe(1);
+    expect(internal.outboundStreamSeq.get(1)).toBe(1);
 
     // Act: 相手から成功応答が届く
     await inject(
@@ -510,7 +510,7 @@ describe("incoming reset request acknowledging our outstanding request", () => {
 
     // Assert: ここで reset が完了する
     expect(sctp.reconfigRequest).toBeUndefined();
-    expect(internal.outboundStreamSeq[1]).toBeUndefined();
+    expect(internal.outboundStreamSeq.get(1)).toBeUndefined();
 
     await sctp.stop();
   });

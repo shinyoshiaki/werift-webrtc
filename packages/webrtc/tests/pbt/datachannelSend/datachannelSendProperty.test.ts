@@ -22,6 +22,7 @@ import {
   SEND_MESSAGE_KINDS,
   type SendMessage,
 } from "./generator";
+import { internalsOf } from "../../../../sctp/tests/internals";
 
 /**
  * DataChannel send property: for random sends (string, Buffer, Uint8Array,
@@ -213,7 +214,7 @@ describe("DataChannel send property: input kinds, timing and accounting", () => 
             0,
           );
           // Act: 落としたパケットを T3 で再送させる
-          const sctp = pc1.sctpTransport!.sctp as any;
+          const sctp = internalsOf(pc1.sctpTransport!.sctp);
           sctp.timer3Cancel();
           sctp.timer3Expired();
           coverage.retransmitted++;

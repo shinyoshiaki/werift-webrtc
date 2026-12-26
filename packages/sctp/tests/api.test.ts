@@ -9,6 +9,7 @@ import {
   WEBRTC_PPID,
 } from "../src";
 import { createUdpTransport as createUdpTransportDirect } from "../src/transport";
+import { internalsOf } from "./utils";
 
 describe("public api", () => {
   test("exports createUdpTransport from index", () => {
@@ -49,17 +50,17 @@ describe("public api", () => {
 
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     const before = setTimeoutSpy.mock.calls.length;
-    (sctp as any).timer1Expired();
-    (sctp as any).timer2Expired();
-    (sctp as any).timer3Expired();
-    await (sctp as any).timerReconfigHandleExpired();
+    internalsOf(sctp).timer1Expired();
+    internalsOf(sctp).timer2Expired();
+    internalsOf(sctp).timer3Expired();
+    await internalsOf(sctp).timerReconfigExpired();
     expect(setTimeoutSpy.mock.calls.length).toBe(before);
 
-    expect((sctp as any).timer1Handle).toBeUndefined();
-    expect((sctp as any).timer2Handle).toBeUndefined();
-    expect((sctp as any).timer3Handle).toBeUndefined();
-    expect((sctp as any).timerReconfigHandle).toBeUndefined();
-    expect((sctp as any).sackAtTurnEnd).toBeUndefined();
+    expect(internalsOf(sctp).timer1At).toBeUndefined();
+    expect(internalsOf(sctp).timer2At).toBeUndefined();
+    expect(internalsOf(sctp).timer3At).toBeUndefined();
+    expect(internalsOf(sctp).timerReconfigAt).toBeUndefined();
+    expect(internalsOf(sctp).sackAtTurnEnd).toBe(false);
     expect(sctp.transport.onData).toBeUndefined();
     expect(transport.close).toHaveBeenCalledTimes(1);
     vi.useRealTimers();

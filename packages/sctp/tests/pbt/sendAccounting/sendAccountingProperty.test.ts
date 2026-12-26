@@ -20,6 +20,7 @@ import {
   buildSack,
   createMockSctp,
   disposeMockSctp,
+  internalsOf,
   type MockSctpTransport,
   receiveCookieAck,
   receiveSack,
@@ -180,14 +181,14 @@ function prepareSack(random: SeededRandom, internal: any) {
 
 function createEstablished(random: SeededRandom) {
   const { sctp, transport } = createMockSctp({ established: true });
-  const internal = sctp as any;
+  const internal = internalsOf(sctp);
   internal.lastReceivedTsn = 100;
   return { sctp, transport, internal, cookie: false };
 }
 
 function createCookieEchoed(random: SeededRandom) {
   const { sctp, transport } = createMockSctp();
-  const internal = sctp as any;
+  const internal = internalsOf(sctp);
   internal.associationState = SCTP_STATE.COOKIE_ECHOED;
   internal.remotePartialReliability = true;
   internal.remoteVerificationTag = 0x5678;
@@ -270,7 +271,7 @@ describe("SCTP send accounting invariant (property)", propertyOptions(), () => {
         // Assert: DATA が飛行中なら T3 が論理的に動いている
         if (internal.flightSize > 0) {
           expect(
-            internal.timer3Handle,
+            internal.timer3At,
             `${replay(seed)} ${label} T3 while ${internal.flightSize} bytes in flight (${internal.associationState})`,
           ).toBeDefined();
         }

@@ -9,6 +9,7 @@ import {
   createConnectedSctpPair,
   createMockSctp,
   disposeMockSctp,
+  internalsOf,
 } from "./utils";
 
 /** `Buffer` 型の引数に、型を外した JavaScript と同じ値を渡す。 */
@@ -59,7 +60,7 @@ const STILL_DELIVERED: [string, string, unknown, unknown, number, number][] = [
 /** 送信が変える状態。拒否された送信の前後で比べる。 */
 const sendState = (sctp: any) => ({
   localTsn: sctp.localTsn,
-  streamSeq: { ...sctp.outboundStreamSeq },
+  streamSeq: Object.fromEntries(sctp.outboundStreamSeq),
   queued: sctp.outboundQueue.length,
   sent: sctp.sentQueue.length,
   waiters: sctp.sendWaiters.length,
@@ -102,9 +103,9 @@ describe("SCTP.send() input", () => {
     async (_name, value) => {
       // Arrange: 接続済みのペアと、送信前の TSN・ストリームの番号
       const { client, server, stop } = await createConnectedSctpPair();
-      const internal = client as any;
+      const internal = internalsOf(client);
       try {
-        const before = [internal.localTsn, internal.outboundStreamSeq[1]];
+        const before = [internal.localTsn, internal.outboundStreamSeq.get(1)];
         const { done } = collectMessages(server, 1);
 
         // Act: 送れない値を渡す
@@ -112,7 +113,7 @@ describe("SCTP.send() input", () => {
 
         // Assert: TypeError で reject し、TSN・番号・キューは変わらない
         await expect(sending).rejects.toBeInstanceOf(TypeError);
-        expect([internal.localTsn, internal.outboundStreamSeq[1]]).toEqual(
+        expect([internal.localTsn, internal.outboundStreamSeq.get(1)]).toEqual(
           before,
         );
         expect(internal.outboundQueue.length).toBe(0);
@@ -138,13 +139,13 @@ describe("SCTP.send() input", () => {
 
         // Act: 同じ tick で、正常な送信の間に不正な送信を挟む
         const valid = [send("v0"), send("v1")];
-        const before = sendState(client);
+        const before = sendState(internalsOf(client));
         const invalid = client.send(
           streamId as number,
           ppId as number,
           Buffer.from("bad"),
         );
-        const after = sendState(client);
+        const after = sendState(internalsOf(client));
         valid.push(send("v2"), send("v3"));
 
         // Assert: 不正な送信だけが RangeError で reject し、状態を変えない
@@ -201,7 +202,7 @@ describe("SCTP.send() input", () => {
       await sctp.send(0, WEBRTC_PPID.BINARY, data);
 
       // Assert: 送信済みチャンクは渡した Buffer をそのまま持つ
-      expect((sctp as any).sentQueue.peek().userData).toBe(data);
+      expect(internalsOf(sctp).sentQueue.peek().userData).toBe(data);
     } finally {
       await disposeMockSctp(sctp);
     }
