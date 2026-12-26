@@ -1,0 +1,209 @@
+# sansio化とネイティブ対応の計画を適切にアップデートし実装進める（第 7 段階: SCTP の縦切り）
+
+表記: **[確認]** はコード・資料・実行で確かめた事実、**[提案]** はこの詳細化で選んだ設計、**[未確認]** は確かめていないこと。
+
+調査: 2026-12-26、revision `2d2307895`（コードは `a05d1807e` と同じ。`develop` は `b37da4f70`）。
+
+## 要点
+
+1. 計画書（`docs/design/sans-io-followup-plan.md`）の古い記述を直し、次の順番を **ICE → DTLS → SCTP から SCTP → ICE → DTLS に変える** **[提案]**。
+2. 実装は SCTP の縦切り（計画の 7d と 7-N6）を行う。`packages/sctp` の処理を Sans-I/O の状態機械にし、JS の `SCTP` はそれを包む薄い I/O 層にする。同じ状態機械をネイティブライブラリに入れ、Rust から使えるようにする。
+3. 元の依頼は「計画の更新と実装」だけで、どの段階を実装するかの指定はない。SCTP を選んだのはこの詳細化の判断なので、変えたい場合は着手前に指定する（6 章）。
+
+## 1. 目的と背景
+
+### 目的
+
+最終目標は、`--lib` でビルドしたプロトコルの処理を、Rust・Kotlin・Swift から最少の個別実装で使えるようにすることである（計画書 8.1）。このチケットでは、計画書を現状に合わせ、WebRTC の主線（ICE・DTLS・SCTP）で最初の状態機械を作る。
+
+### 現状
+
+- **[確認]** マーカー付きは 225 件、製品コードの未マーカーは 250 件（A 22、B 7、C 69、D 146、ほかに full barrel 6。`npm run sans-io:inventory`）。計画書 2.2 の件数と一致する。
+- **[確認]** ネイティブライブラリにあるのは TURN / STUN server と SRTP / SRTCP だけ。土台（93a5c1ff）と CPU 削減（1bf45505、1567fd23）は `develop` にマージ済み。ワーカープール（c0308a14）は承認済みだが未マージで、このブランチに含まれる。
+- **[確認]** scriptc の npm の最新は 0.6.0 で、固定版と同じ。版は上げない。
+- **[確認]** 土台は正常。`native:check`（475 件）、`sans-io:check`（225 件）、`packages/sctp` の型検査とテスト（2,500 件）が通った。Rust・Kotlin・Swift の smoke は今回は実行していない。
+
+### SCTP を先にする理由
+
+| | SCTP | ICE | DTLS |
+| --- | --- | --- | --- |
+| 対象 | `sctp.ts`（3,883 行）と `chunk.ts`（721 行） | `ice.ts`（4,570 行）と周辺の 10 ファイル以上 | 未マーカー 51 件、約 18,000 行 |
+| `await` を含む行 **[確認]** | 46 | 約 135（主な 12 ファイル） | 107 |
+| scriptc で通らない外部機能 | なし（乱数・HMAC・CRC は通る） | DNS、socket、`AbortController` | cipher・署名・鍵交換。provider（計画 4）が先に要る |
+| 単独で試験できるか | できる（任意の datagram の上で動く） | できる | できる |
+| `src` を変える未マージの承認済みチケット **[確認]** | 38fc865c（`sctp.ts` に +273 行）、e4c2b9ad（27 行。レビュー完了、未承認） | 90d66aa4、4ad768e8、cc1c2142、b2466b88 | fe858420、0c7fe61c |
+
+加えて、DataChannel の大量転送は libdatachannel の約 2.8 倍の CPU がかかり（1567fd23）、ネイティブでどこまで下がるかを早く知る価値がある。
+
+### 試作で分かったこと（一時 worktree で実施、削除済み）
+
+- **[確認]** `chunk.ts` は小さな修正（3.1）で static-only coverage の error が 0 になり、`--lib` でビルドして C から呼べた。
+- **[確認]** `InboundStream`（generator を配列に変更）、送受信の queue、SACK の処理、HMAC、イベントの union を持つ小さな association も、coverage と `--lib` を通り、動いた。
+- **[確認]** **マーカーの条件を満たしていても、実行時に trap するものがある。** `FifoQueue` は `shift()` と iterator の終わりで `undefined as T` を使うため、要素がクラスだと `SC4013`（`undefined is not representable in a … slot`）で止まる。今の検査は `--lib` のビルドまでで、実行しないので見つからない。
+- **[確認]** CPU 時間（µs、x64 Linux、load average 約 30、各 5〜10 回の範囲。初回の暖機は除く）:
+
+| 処理 | Node.js 24.18 | ネイティブ |
+| --- | --- | --- |
+| DATA 1160 バイトの組み立てと解析 | 2.75〜2.88 | 1.04〜1.13 |
+| DATA 100 バイトの組み立てと解析 | 0.75〜0.89 | 0.28〜0.32 |
+| SACK の組み立てと解析 | 0.51〜0.58 | 0.25〜0.27 |
+| 16 KiB のメッセージの転送（試作の association、1 パケットあたり） | 3.7〜4.8 | 1.82〜1.92 |
+
+試作の association は輻輳制御・再送・期限を含まない。製品の値はこれより大きくなる。
+
+## 2. 実装する内容
+
+### 2.1 計画書の更新（最初に行う）
+
+| 箇所 | 直すこと |
+| --- | --- |
+| 6.2 の表題と順番 | 日付を更新し、SCTP → ICE → DTLS の順と理由（1 章の表）を書く |
+| 6.2「ICE のテストのメモリ枯渇」 | **[確認]** 製品の無限ループが原因で、cc6cd63c（PR #990）で修正・マージ済み。候補から外す |
+| 6.2「TURN server の堅牢化」 | 9c8684d4 として起票済み（実装の差分はまだない）。参照に変える |
+| 6.1 の計画 2 | 「5.1 の 16 件」は古い。5.1 の 22 件から対象外の 2 件を除くと 20 件 |
+| 5.1 の `sctp/chunk.ts` | 「公開のクラス階層」とあるが、**[確認]** chunk のクラスは `werift-sctp` の入口から export されていない。影響は `lib/` の deep import に限られる |
+| 5.1 の `connectivityCheck.ts`、`rtpHeaderExtensionMode.ts` | coverage の error 0 を再確認した。2.2 でマーカーを付ける |
+| 4 章 | 実行時の trap（`SC4013`）の節を足し、`undefined as T`、アクセサーの型を変える override、generator の置き換えを書く |
+| 1 章・7 章 | 「`--lib` が通ること」と「ネイティブで動くこと」は別だと明記し、実行の検査（2.2）を加える |
+| 2.1・2.2・5 章・8.2・8.3 | 実装後の段階の行、件数、SCTP の計測、縦切りの一覧 |
+
+### 2.2 前提の修正
+
+- `packages/common/src/queue.ts`: `FifoQueue` がクラスの要素でもネイティブで動くようにする。公開の型と動作（反復中の `shift()` を含む）は変えない。
+- `npm run sans-io:scriptc` に、ビルドした archive を C から動かす段を足す **[提案]**。範囲は、facade の中で実行用に指定した export（`FifoQueue` のクラス要素、`chunk.ts`、association）とする。`cc` がなければ理由を出して飛ばし、CI では必ず動かす。
+- `ice/src/connectivityCheck.ts` と `webrtc/src/media/rtpHeaderExtensionMode.ts`: facade から呼び、`--lib` が通ればマーカーを付ける。通らなければ診断を 5.1 に書いて終える。
+
+### 2.3 SCTP の状態機械（JS）
+
+- `chunk.ts` にマーカーを付ける（7d）。
+- `sctp.ts` を `SctpAssociation`（マーカー付きの状態機械）と、`SCTP`（I/O 層）に分ける。
+- `SCTP` の公開 API、イベント、ワイヤ上のバイト列、`packages/webrtc` からの使い方は変えない。
+
+### 2.4 ネイティブの縦切り
+
+| ファイル | 内容 |
+| --- | --- |
+| `native/slices/sctp.mts`（新規）、`entry.mts` | 製品 facade |
+| `native/profile.json`、`schema.json` | `sctp_*` の export、`SctpConfig`、`SctpOutput`。生成物は `npm run native:generate` で作る |
+| `native/rust/src/sctp.rs`（新規）、`lib.rs`、`error.rs` | `SctpSession`。`TurnServer` / `SrtpSession` と同じく呼び出し側の thread に固定する |
+| `native/tests/pbt/sctp*`、`native/rust/tests/sctp.rs`、`native/smoke/c` | テスト |
+| `native/rust/examples/bench_sctp.rs`、`tools/native/smoke.mjs` | 計測 |
+| `native/README.md`、`native/AGENTS.md` | 使い方と契約 |
+
+### 2.5 範囲外
+
+- DCEP と DataChannel の状態管理。`packages/webrtc/src/transport/sctp.ts` で W3C の API と結びついているため、次のチケットに分け、計画書に候補として書く。
+- SCTP の Kotlin / Swift の API、ワーカー上の driver、UDP の I/O。SCTP は DTLS の上で動くので、DTLS の縦切りと一緒に決める **[提案]**。
+- 輻輳制御・SACK の頻度・ペーシングの変更（e4c2b9ad、c013dc82）、SNAP（38fc865c）、SCTP のセキュリティの修正（SEC-02・07・09・11）。
+- ICE と DTLS の状態機械、scriptc の版の更新。
+
+## 3. 実装アプローチ
+
+### 3.1 `chunk.ts`
+
+試作で通った直し方:
+
+- 派生クラスの `public flags: number;` の再宣言と代入を消す（基底が持つ）。
+- `CHUNK_BY_TYPE` などのクラスの表を、種類の番号で分岐して生成する関数に替える。`tests/pbt/parser` がこの表を使うので、テストは生成関数に合わせる。
+- `ForwardTsnChunk` の `set body` の引数を `Buffer | undefined` に揃える。
+- `encodeParams` の `[...Array(n)]` を `Buffer.alloc(n)` にする。
+- `ErrorChunk.descriptions` の `Object.entries(...).find(...)` をやめる。ログだけに使うが、`{ name, body }` の形は保つ（試作は `code` を返す形に省略した）。
+
+### 3.2 `SctpAssociation` の形 **[提案]**
+
+- **置き場所**: 状態機械を `sctp.ts` に残し、`SCTP` を新しいファイル（`socket.ts`）に移す。未マージのチケットは `sctp.ts` の状態機械の部分を変えるので、取り込みの衝突を減らせる。`sctp.ts` はマーカー付きになり `socket.ts` を re-export できない。`packages/webrtc` が `sctp/src/sctp` から読む `SCTPStartCancelledError` などは `sctp.ts` に残す。
+- **入力**: `receive(packet)`、`send(...)`（番号を返す）、`start()`、`resetStreams(ids)`、`handleTimeout()`、`abort()`、`close()`。
+- **出力**: `pollEvent()`、`pollPacket()`、`nextTimeoutAt`。
+- **時計**: 今は `Date.now()`（期限・cookie）と単調な時計（RTT・T3）を使い分けている。`TurnServerProtocol` の `now` と同じ形の optional の callback を 2 つ受け取り、読む位置と回数を保つ（`tests/sendClock.test.ts` が検査している）。ネイティブは両方に host の時刻を渡す。
+- **timer**: T1・T2・T3・送信期限・RE-CONFIG・heartbeat の handle を期限の時刻に替え、同時に満了したときの処理順を固定する。
+
+I/O 層が守る順序は 1 つにまとめる。
+
+> `receive` / `handleTimeout` / `send` の後は、イベントをすべて配ってから、パケットを 1 つ取り出して送る。送信が終わったら、次のパケットを取り出す。
+
+これで次の既存の動作を保つ。
+
+| 今の動作 | 保ち方 |
+| --- | --- |
+| 次のパケットの内容は、前の送信が終わった後の状態で決める | `pollPacket()` が 1 つずつ組み立てる |
+| `connected` の購読者が送った DATA を COOKIE ACK と同じパケットに入れる | イベントを先に配る |
+| 1 つのパケットの複数メッセージの間で microtask を回す | `receive` をメッセージの配信で中断・再開できるようにし、待つのは I/O 層が行う |
+| 端数の SACK をイベントループの周回の終わりに返す | 期限を「今」とし、I/O 層は `setImmediate` で、ネイティブは受信の batch の後に処理する |
+| T3 は送信の完了ではなく、渡した時点で始まる | `pollPacket()` の中で始める |
+| 送信許可の取り消し（`SCTPSendPermissionRevokedError`）で開始をやめる | I/O 層が送信の失敗を見て `cancelStart` を呼ぶ |
+
+ログは optional の callback で渡し、`DEBUG=werift*` の出力を変えない（計画書 3.3）。
+
+### 3.3 ネイティブの facade
+
+- export は計画書 8.3 の poll 型にする: `sctpNew` / `sctpStart` / `sctpPacket` / `sctpSend` / `sctpResetStreams` / `sctpTimer` / `sctpPollOutput` / `sctpPollTimeout` / `sctpAbort` / `sctpFree`。
+- `SctpOutput` は、送るパケット、受信メッセージ、状態の変化、送信の結果（番号と sent / abandoned / discarded）、stream のリセット、エラー。
+- 例外はすべて結果のコードに変え、セッション表には理由のコメントを付ける。
+- 受信データは「復号した本文は SCTP の入力として TS に渡す」（計画書 8.5 の D2）に沿う。暗号のためにデータを往復させるものではない。
+
+### 3.4 実装順
+
+原因を分けられるように、段階ごとに commit する。
+
+1. 計画書の更新と、比較用の計測（変更前の revision）。
+2. 2.2 の前提の修正。
+3. `chunk.ts`。
+4. `sctp.ts` の分割。まず `npm test` を通し、次に 5 章の比較をする。
+5. ネイティブの縦切り。
+6. 計測、文書、全体の確認。
+
+4 が 5 章の条件を満たせない場合は、3 までを成果として残し、結果を書いて方針を相談する。
+
+## 4. 制約と注意点
+
+- **速さ**: `sctp.ts` は 1bf45505 と 1567fd23 で細かく調整されている。受信用配列と SACK の再利用、T3 の `Timeout` の再利用、割り当ての少ない送信経路を失わない。
+- **テスト**: 内部のフィールド（`timer3Handle`、`rto`、`cwnd` など）に触れるテストが `packages/sctp` と `packages/webrtc` にある。参照先を状態機械に付け替えるのはよいが、検査の内容は弱めない。timer の handle を直接見るテストは、期限の検査に書き換える。
+- **`packages/webrtc` が使う内部の値**: `reconfigQueue`（代入もある）、`reconfigRequest`、`associationState`、`onSackReceived`、`cancelStart`、`retransmitStartNow`、`startPassiveFallbackInit`、`sendWithCallback` などを `SCTP` に残す。
+- **未マージのチケット**: 38fc865c と e4c2b9ad を先にマージできれば、それを取り込んでから 3.4 の 4 に入る。
+- **メモリ**: CRC32c の表（約 17 KiB）が archive に入るので、instance 1 つの残留は約 51 KiB から約 68 KiB に増える見込み（計算値）。`examples/leak.rs` で測り、`native/README.md` の「約 51 KiB」を直す。
+- **[未確認]** RTCP の feedback だけの試験用 entry は、`--lib` は成功したが、リンクで未定義の symbol（`scr_promise_*`）が出た。原因は調べていない。7-N7 の着手前に調べることとして計画書に書く。
+- `packages/common/src` を変えるので、rtp の `test:browser` が要る（ルートの `AGENTS.md`）。Rust などが要る検査を `test:small` や `npm run ci` に入れない。
+
+## 5. 完了条件と確認方法
+
+### 計画書
+
+- [ ] 2.1 の全項目が反映され、件数が `npm run sans-io:inventory` の出力と一致する。
+
+### Sans-I/O
+
+- [ ] `chunk.ts` と `sctp.ts` にマーカーが付き、`npm run sans-io:scriptc` が通る。
+- [ ] クラスを要素にした `FifoQueue` の `shift()` と反復が、ネイティブで動く。修正前の `queue.ts` では、追加した実行の検査が失敗する。
+
+### JS の動作
+
+- [ ] `packages/sctp` と `packages/webrtc` の `npm test`、sctp の `pbt:deep` が通る。
+- [ ] 変更前の実装との比較（property test）: 同じ入力（送信、損失、順序の入れ替え、重複、timer、リセット、停止）と同じ乱数・時刻で、送るパケットのバイト列、イベントの順序、送信の結果が一致する。変更前の実装は、テスト用に固定した複製を使う。
+- [ ] `npm run test:interop-develop`（packages/webrtc）と `npm run e2e` が通る。
+- [ ] `benchmark/compare.ts`（交互 5 回以上の中央値）で、dc-small と dc-bulk の CPU の悪化が 5% 以内（**[提案]**）。超えたら原因を調べる。
+
+### ネイティブ
+
+- [ ] Rust の 2 つの `SctpSession` が、損失・入れ替え・重複のある経路で、順序あり / なし、再送制限、期限、stream のリセット、中断を正しく扱う。
+- [ ] ネイティブの facade と、JS の `SCTP`（変更前の複製を含む）が接続し、双方向に送れる（Node.js 上の property test）。
+- [ ] 壊れたパケット、不正な引数、未知のセッションで、例外が ABI の外に出ない。
+- [ ] セッションを 1,000 回作成・破棄しても、100 回後からの RSS の増加が 4 MiB 以下（**[提案]**。ワーカープールと同じ目安）。
+- [ ] 1 パケットあたりの時間とスループットを `bench_sctp` で測り、同じ条件の Node.js の値と並べて計画書 8.2 に載せる。目標値は置かず、次の段階の判断材料にする。
+
+### 実行する検証
+
+- [ ] `npm run type`、`npm run test:small`、`npm run sans-io:scriptc`、`npm run test:browser --workspace packages/rtp`
+- [ ] `npm run doc:check`、`packages/webrtc` の `npm run build` の後に `npm run test:types --workspace import-test`
+- [ ] `npm run native:check`、`npm run native:smoke`（C・Rust・Kotlin）、`-- swift`、`npm run native:package -- android`
+- [ ] `native/rust` で `cargo fmt --all --check` と `cargo clippy --workspace --all-targets`
+- [ ] `npm run native:bench` の前後比較（TURN と SRTP が遅くなっていないこと）
+- [ ] `changelog.md`、`packages/sctp/README.md`、`native/README.md`、`native/AGENTS.md` が実装と一致し、結果をこのチケットに書いている
+
+## 6. 着手前に判断が分かれうる点
+
+どれも **[提案]** のまま進められる。変えたい場合だけ指定する。
+
+1. **実装する段階**: SCTP。ほかの候補は、ICE の状態機械（7-N4。規模が大きく、承認済みの 4 件と重なる）と、RTP / RTCP のメディアの縦切り（7-N7。JS の変更は少ないが、主線は進まない）。
+2. **JS も同じ状態機械に載せ替えること**: 載せ替えずにネイティブ専用に作ると JS の危険は減るが、SCTP の実装が 2 つになり、「ロジックを書き直さない」方針（計画書 8.1）に反する。
+3. **DCEP と Kotlin / Swift を次に回すこと**。
+4. **未マージの 38fc865c・e4c2b9ad を待つか**: 待たずに始められるが、後から入る側の取り込みに手間がかかる。
