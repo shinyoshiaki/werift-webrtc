@@ -22,6 +22,8 @@
 
 マーカーの条件は、固定版の scriptc（`tools/sans-io/scriptc.mjs` の `SCRIPTC_VERSION`、現在 0.6.0）の `--lib` でビルドできることである。合否は `npm run sans-io:scriptc` で決まる。静的検査（`sans-io:check`）は、CI で速く回すための前段のガードにあたる。
 
+**`--lib` が通ることと、ネイティブで動くことは別である。** ビルドを通っても、実行した時点で trap する書き方がある（4.6）。マーカーは「ビルドできる」ことだけを示す。動くことは、facade の実行の検査（下の表の 5 段目）か、製品 facade のテスト（8 章）で確かめる。
+
 | 条件 | 内容 | 判定する検査 |
 | --- | --- | --- |
 | scriptc `--lib` でビルドできる（マーカーの条件） | `scriptc coverage --tier static-only --fail-on blockers` で reached / unreached / deferred のどこにも error がない。かつ、パッケージの facade（`tools/sans-io/scriptc/<pkg>.entry.mts`）経由の `scriptc build --lib` で `.lib.a` を生成できる | `npm run sans-io:scriptc`（ローカル + CI の `sans-io-scriptc.yml`） |
@@ -38,7 +40,7 @@
 | --- | --- | --- |
 | `npm run sans-io:check` | マーカーの位置、実行時 import の閉包、禁止 API の静的検査（`tools/sans-io/check.mjs`、Node 22.18+） | `test:small`（ローカル + CI） |
 | `npm run test:sans-io` | 静的検査のテスト（例示 + property） | `test:small`（ローカル + CI） |
-| `npm run sans-io:scriptc` | 次の 4 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（マーカー付きファイルの実行時 export を facade が参照しているか。呼べないものは `tools/sans-io/scriptc/<pkg>.allow.json` に理由付きで許可）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド<br>`-- --bisect <pkg>` で、落ちる facade export の最小の組と診断を出力する | ローカル（Node 24+。初回は約 550 MB のダウンロード）と、CI の `.github/workflows/sans-io-scriptc.yml`（`packages/*/src/**`・`packages/*/package.json`・`packages/*/tsconfig*.json`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身が変わった PR と push。必須の check ではない） |
+| `npm run sans-io:scriptc` | 次の 5 段を順に行う。<br>1. 静的検査<br>2. facade の網羅（マーカー付きファイルの実行時 export を facade が参照しているか。呼べないものは `tools/sans-io/scriptc/<pkg>.allow.json` に理由付きで許可）<br>3. 全マーカー付きファイルと facade の static-only coverage<br>4. パッケージごとの `--lib` ビルド<br>5. 実行の検査。`<pkg>.exports.json` で `"run": true` を付けた export（引数なし。JS と同じに動けば空文字列を返す）を、できた archive とリンクした C のプログラムから 1 つずつ呼ぶ。メモリは 2 GiB、時間は 30 秒まで。`cc` がなければ理由を出して飛ばし、CI では失敗にする<br>`-- --bisect <pkg>` で、落ちる facade export の最小の組と診断を出力する | ローカル（Node 24+。初回は約 550 MB のダウンロード）と、CI の `.github/workflows/sans-io-scriptc.yml`（`packages/*/src/**`・`packages/*/package.json`・`packages/*/tsconfig*.json`・`tools/sans-io/**`・`package-lock.json`・ワークフロー自身が変わった PR と push。必須の check ではない） |
 | `npm run sans-io:inventory` | 未マーカーのファイルの棚卸し（2.3）。区分 A〜D の件数とファイル、根ごとの経由件数を出す。`--coverage` で区分 A・B の static-only coverage の診断を足す（Node 24+）。`--json`、`--top <n>` | 手動（計画の着手時） |
 
 ## 2. 経緯と現状
@@ -243,6 +245,25 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 
 1 回のビルドは 5〜50 秒で終わる。facade の profile は `scriptc.mjs` が `<pkg>.exports.json` から作るので、同じ形の profile を一時ディレクトリに置いて試す。
 
+### 4.6 ビルドは通るが、実行時に止まる書き方
+
+coverage と `--lib` を通っても、その行を実行した時点で trap する。TypeScript の型では正しくても、scriptc が決めた値の置き場所（slot）に入らない値を書いたときに起きる。`--lib` の archive では、trap は sink に届いた後にプロセスを止める（8.2）。
+
+| 書き方 | 実行時の結果 | 対応 |
+| --- | --- | --- |
+| 要素がクラスの配列や field に `undefined as T` を入れる。`FifoQueue` の `shift()` と iterator の終わりがこれだった | SC4013（`undefined is not representable in a '…' slot`）。要素が数値なら動くので、数値だけの facade では見つからない | 置き場所の型を `T \| undefined` にする |
+| 継承したアクセサーの型を override で変える（基底は `Buffer \| undefined`、派生の `set body` は `Buffer`） | 基底の型で書くと SC4013 | 引数と戻り値の型を基底に揃える |
+| 同じ形の別のクラスに `as` で cast する（`ReconfigChunk` の値を `ReConfigChunk` として扱う） | フィールドを読むところで trap | 実際のクラスに `instanceof` で絞るか、そのクラスの型で受ける |
+
+次の 2 つは、ビルドで落ちるので見つかるが、ここで一緒に直した。
+
+| 書き方 | 結果 | 対応 |
+| --- | --- | --- |
+| 入れ子の tuple の要素への代入（`gaps[i][1] = x`） | SC9001（コンパイラの内部エラー） | 値を変数に持ち、tuple は最後に 1 回で作る |
+| generator（`function*`）でメッセージを順に取り出す | SC4005 / SC2009（4.1） | 1 件ずつ返すメソッドを、`undefined` が返るまで呼ぶ |
+
+新しいクラスを縦切りに入れるときは、そのクラスを要素にした queue や union を含む流れを、実行の検査（1 章）に加える。
+
 ## 5. 残りのファイル
 
 ### 5.1 scriptc だけが障害のもの（区分 A、22 件）
@@ -298,32 +319,47 @@ dtls の provider は、flight（`async`）から使う `CipherContext` を経�
 
 | 計画 | 対象 | 方法 | 見込み | 公開 API への影響 | ネイティブの目標への寄与 |
 | --- | --- | --- | --- | --- | --- |
-| 2: 構造の変更（旧称の波 5） | 5.1 の 16 件（対象外の 2 件を除く） | 原因ごとにまとめて直す。チケットへの割り当ては 6.2。<br>・ice の例外 2 件<br>・processor の mixin 4 件<br>・`stats` の 2 件<br>・webrtc の routing・negotiation の 5 件<br>・rtp `transport.ts`<br>・`objectSummary.ts`<br>`sctp/chunk.ts` は別チケットにする | 最大 16 件 | `sctp/chunk.ts`、processor の公開クラス（コンストラクタの型）、`RTCStatsReport` に影響しうる。チケットごとに判断する | 件による。sctp `chunk.ts` は、SCTP の状態機械（計画 5）の部品なので高い。processor の callback クラス・stats・routing・negotiation は、JS の公開 API（`pipe`、`RTCRtpTransceiver`、`RTCStatsReport`）に結びついているので低い |
+| 2: 構造の変更（旧称の波 5） | 5.1 の 17 件（対象外の 2 件を除く） | 原因ごとにまとめて直す。チケットへの割り当ては 6.2。<br>・ice の例外 2 件<br>・processor の mixin 4 件<br>・`stats` の 2 件<br>・webrtc の routing・negotiation の 6 件<br>・rtp `transport.ts`<br>・`objectSummary.ts` | 最大 17 件 | processor の公開クラス（コンストラクタの型）、`RTCStatsReport` に影響しうる。チケットごとに判断する | 低い。processor の callback クラス・stats・routing・negotiation は、JS の公開 API（`pipe`、`RTCRtpTransceiver`、`RTCStatsReport`）に結びついている。ice の例外は、ICE の状態機械（7-N4）とあわせて直す |
 | 3: `Event` と hub の分離 | 5.2 の `Event` を使う 6 件と、区分 C の hub（webrtc `utils.ts`、`sdp.ts`、`media/codecCompatibility.ts`） | `Event` を使うクラスは、状態と計算をマーカー付きのクラスに分け、`Event` での通知はマーカーなしの薄いクラスに残す。hub は、I/O を持たない関数をマーカー付きのファイルに移し、元のファイルから re-export して import 先を保つ | 6 件と、hub を経由する区分 C の一部。件数は着手時に `npm run sans-io:inventory` で hub ごとに測ってから決める | 公開クラスの `Event` の field は残す | 中。SDP の parse / 生成（`sdp.ts`）は、ネイティブで offer / answer を扱うなら必要になる |
 | 4: 暗号（波 4b の残り） | 5.3 の 10 件 | 3.2 の provider | 約 10 件 | DTLS の公開クラスの引数は変えない | 高い。ただし ABI の制約（8.2: callback は buffer を返せない）があるので、ネイティブでは 8.5 の D2 に従い、handshake の暗号は同期の callback、パケットの暗号は「計画」と「実行」の分離で実装する |
 | 5: I/O 本体の状態機械化 | 区分 D の `async` / timer を持つもの（ICE の checklist、DTLS の flight・engine、SCTP の association など） | ice-server の `StunServerProtocol` / `TurnServerProtocol` と同じ形にする。入力（datagram・timer の発火・現在時刻）を受け取り、送信や次の timer を戻り値で返す状態機械を作り、I/O の側をその呼び出しに置き換える | 1 モジュールで数十件。全体の根が `async` なので、いちばん大きい | 大きい。モジュールごとに設計して起票する | **最も高い**。WebRTC の transport（ICE → DTLS → SCTP / SRTP）は、ここを抜けないとネイティブで動かない。以前は「需要が出たとき」としていたが、主線に上げる（6.2） |
 
 各計画では、着手時に `npm run sans-io:inventory` で件数を取り直し、facade 経由の `--lib` で判定し、通らないものは診断の code・位置・到達区分を 5 章に記録する。`--lib` で落ちる原因の特定には `npm run sans-io:scriptc -- --bisect <pkg>` を使う。
 
-### 6.2 ロードマップ（2026-12-22 時点）
+### 6.2 ロードマップ（2026-12-26 時点）
 
 第 6 段階（N1・W1・7-N2・7-N3）は完了した（2.1）。当初にそこへ入れていた次の 2 つは、ネイティブの目標への寄与が低いので後に回す（6.1 の右端の列）。
 
 - W2: processor の mixin（rtp `extra/processor/{interface,dtxCallback,jitterBufferCallback,ntpTimeCallback}.ts`）。ネイティブから使うのは、すでにマーカー付きの `DtxBase` / `JitterBufferBase` / `NtpTimeBase`（`processInput` が出力の配列を返す）で、`pipe` の callback クラスは JS 向けの API である。直し方は試作で確かめた（`muteCallback.ts` と同じ明示的なクラスにする。coverage の error 0）。
 - W3: ice の例外（`exceptions.ts`、`candidateError.ts`）。ICE の状態機械（7-N4）で、例外を投げる代わりに結果の値を返す形にするときに、あわせて直す。調べた案（(a) 必要な値だけを field に持つ、(b) 継承したフィールドを再宣言しない、(c) `any` を含まない構造的な interface）は 4.1 と 5.1 にある。
 
-#### 次のチケットの候補（第 7 段階以降）
+#### 主線の順番: SCTP → ICE → DTLS
+
+以前は ICE → DTLS → SCTP の順としていたが、SCTP を先にした（2026-12-26、ユーザーが決定）。その後の ICE → DTLS は従来どおりである。理由は次のとおり。
+
+| | SCTP | ICE | DTLS |
+| --- | --- | --- | --- |
+| 対象（着手前） | `sctp.ts`（3,883 行）と `chunk.ts`（721 行） | `ice.ts`（4,570 行）と周辺の 10 ファイル以上 | 未マーカー 51 件、約 18,000 行 |
+| `await` を含む行 | 46 | 約 135（主な 12 ファイル） | 107 |
+| scriptc で通らない外部機能 | なし（乱数・HMAC・CRC は通る） | DNS、socket、`AbortController` | cipher・署名・鍵交換。計画 4 の provider が先に要る |
+| 単独で試験できるか | できる（任意の datagram の上で動く） | できる | できる |
+
+加えて、DataChannel の大量転送は CPU がかかる（1567fd23 の時点で libdatachannel の約 2.8 倍）ので、ネイティブでどこまで下がるかを早く知る価値がある（結果は 8.2）。
+
+JS とネイティブの実装は、可能な限り共通化する（同日、ユーザーが決定）。プロトコルの判断は 1 つの状態機械だけに書き、JS と Rust にはそれぞれの I/O だけを置く。ICE と DTLS も同じ方針で行う。
+
+#### 次のチケットの候補（第 7 段階の後）
 
 | 候補 | 内容 | 着手前に決めること |
 | --- | --- | --- |
 | 7-N2 の残り: iOS と実機 | 第 6 段階で作った script とコードを、macOS と実機で確かめる（未確認の一覧は 8.4）。<br>・iOS の XCFramework のビルドと、Swift の薄い層の動作<br>・iOS の BSD socket と Network framework の比較（8.4）<br>・Android（arm64）の実機での動作と、パケットごとの時間 | macOS のホストと arm64 の実機の用意。ほかの候補とは独立に行える |
 | 7-N4: ICE の状態機械（計画 5） | ICE の connectivity check（`checklist` など）を、`TurnServerProtocol` と同じ入力 → actions の形にする。STUN の message・`internal/checkMessages.ts`・`candidate.ts` はマーカー付き。W3（例外）もここで直す | 状態機械の API（入力・出力の型）の設計。JS の `Connection` は、その状態機械の上の薄い I/O 層にする |
 | 7-N5: DTLS の状態機械（計画 4・5） | DTLS 1.2 / 1.3 の handshake を状態機械にする。計画 4（暗号の provider）が前提。record の組み立てと parse は、第 6 段階の W1 でマーカー付きになっている | `flight` / `engine` の `async` をどう解くか。handshake の暗号は同期の callback（D2）なので、暗号の完了を待つ状態は要らない。アプリのデータの record は、本文を TS に読み戻さない形にする（D2） |
-| 7-N6: SCTP / DataChannel の状態機械（計画 5） | SCTP の association と DCEP を状態機械にする。7d（`chunk.ts`）が前提 | SCTP の速度の目標。chunk の処理と CRC32c は TS の中で動き、まだ測っていない。DataChannel ではここが次の上限になりうるので、着手時に 1 パケットあたりの時間を測る |
-| 7-N7: RTP / RTCP のメディアの縦切り | packet・codec の depacketizer・jitter buffer・NACK・TWCC など、すでにマーカー付きのものを、セッション単位の製品 facade にまとめる | セッションの単位（SSRC ごと、transceiver ごと） |
-| 7d: sctp `chunk.ts` | 継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type` を直す | 公開のクラス階層の変更範囲。7-N6 の前に行う |
-| TURN server の堅牢化（develop からある挙動） | ・nonce の Map に上限がなく、期限切れを探すときに全件を調べる<br>・peer のアドレス種別を、relay ではなく client と比べている（`hasSameAddressFamily`）<br>・dual-stack の `NodeTurnServer` に IPv4 で来た client は、IPv4-mapped の表記のままなので、IPv4 の peer への CreatePermission が 443 になる（ネイティブの facade は IPv4 に直している） | nonce に上限を付けるか、HMAC で検証する stateless な nonce にするか |
-| ICE のテストのメモリ枯渇（develop からある不具合、優先） | `packages/ice/tests/ice/turn-restart.test.ts` が、まれに CPU を使い続けてヒープの上限に達し、worker が SIGABRT で終わる（develop の複製で 120 回中 3 回）。30 秒の test timeout も働かないので、timer に戻らない繰り返しがあると見られる。原因の行は未特定で、製品コードなら relay だけの接続の ICE restart でプロセスが止まりうる。<br>・再現: `NODE_OPTIONS=--max-old-space-size=600` を付け、`--retry=0` で並列に 100 回以上実行する（1〜3%）<br>・PBT の案: restart・allocation の完了・end-of-candidates・候補の到着・close の順序と間隔を変え、「`connect()` は必ず決着する」「一定時間内に timer が動く」「検査の回数に上限がある」を確かめる | 原因がテストの補助コードか製品コードか。7-N4 とは独立に着手できる |
+| 7-N6 の続き: DCEP と DataChannel の状態管理 | SCTP の association は第 7 段階で状態機械にした。残りは DCEP（DATA_CHANNEL_OPEN / ACK）、stream ID の割り当て、close の手順である。今は `packages/webrtc/src/transport/sctp.ts` にあり、W3C の API と結びついている。SCTP と同じ共通化の方針で、JS とネイティブが同じ状態機械を使うようにする | W3C の `RTCDataChannel` の状態とイベントを、どこで状態機械から分けるか |
+| 7-N6 の続き: SCTP の Kotlin / Swift の API | Rust の `SctpSession` を、8.4 の経路（データは JNI と C ABI）で公開する | DTLS の縦切りより先に出すか。SCTP は DTLS の上で動くので、単独では利用者が DTLS を用意する必要がある。ワーカー上の driver と UDP の I/O は、DTLS の縦切りと一緒に決める |
+| 7-N7: RTP / RTCP のメディアの縦切り | packet・codec の depacketizer・jitter buffer・NACK・TWCC など、すでにマーカー付きのものを、セッション単位の製品 facade にまとめる | ・セッションの単位（SSRC ごと、transceiver ごと）<br>・RTCP の feedback だけの試験用の entry は、`--lib` は成功したが、リンクで未定義の symbol（`scr_promise_*`）が出た（2026-12-26）。原因は調べていない。着手前に調べる |
+| TURN server の堅牢化 | チケット 9c8684d4 で扱う（nonce の上限、peer のアドレス種別、IPv4-mapped の client） | 9c8684d4 を参照 |
+| SCTP の長さ 0 のパラメータ | `decodeParams` は、長さが 0 のパラメータを読むと先へ進まない。JS にもネイティブにも同じ処理が入っている。SCTP のセキュリティの修正として別に扱う | 直すまでは、信頼できない相手のパケットを native の `SctpSession` に渡さない（DTLS で認証した相手に限る） |
 | 後回し（JS の API 側の整理） | W2、7a（webrtc の routing・negotiation）、7b（stats。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が変わる）、7c（rtp `transport.ts`・dtls `objectSummary.ts`）、計画 3 の `Event` の 6 件 | 縦切りで必要になったときに起票する |
 
 ## 7. 見直し条件
