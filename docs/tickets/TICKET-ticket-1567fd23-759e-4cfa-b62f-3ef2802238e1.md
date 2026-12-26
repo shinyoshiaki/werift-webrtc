@@ -108,8 +108,12 @@
   STUN のバイト列: `packages/ice-server/tests/wire-order.test.ts`。
 - 成功: `npm run type`、`npm run test:small`、`npm run sans-io:scriptc`、`npm run test:browser --workspace packages/rtp`、
   `npm run e2e`（137 件）、`pbt:deep`（rtp・ice・dtls・sctp・webrtc。確定した失敗 0）、`npm run doc` の再生成が一致。
-- `npm run test:interop-develop`: 161 件中 1 件だけ失敗。`warp SPED + DTLS 1.3/1.2 … first client-hello-1 lost` で、
-  **変更前どうしの組み合わせでも 8 回中 8 回失敗する**（変更後も 8/8）。本チケットの範囲外の既存の失敗として残す。
+- `npm run test:interop-develop`（相手は変更前 `70dafb4ab`）: 161 件すべて成功。DTLS の損失テスト 48 件は再試行なし（`--retry=0`）でも成功。
+  - 当初は `warp SPED + DTLS 1.3/1.2 … first client-hello-1 lost` の 1 件が、変更前どうしの組み合わせでも 8 回中 8 回失敗していた。
+  - 原因はテスト補助の不備で、製品の不具合ではない。SPED では最初の ClientHello が `Connection.send` を通らず `protocol.sendData` で直接送られるので、
+    `Connection.send` を監視する `dropFirstDtlsFlight` は何も落とせなかった。以前は 400 ms 後の再送を落として通っていたが、
+    早く届いた ClientHello を保持する改善で再送が不要になり、失敗するようになった。
+  - `packages/webrtc/tests/interop/develop/harness.ts` の監視場所を各 ICE protocol の `sendData` に移して直した。
 
 ### メモリの確認（変更前 `067d43418` との比較）［事実］
 
@@ -142,7 +146,10 @@ Chrome 159 → werift の所要時間。変更前と同じ乱数の組で比べ�
 
 - pion v4.2.30 → werift（1 MB、75 ms、40 組）: 1412 → 1424 ms（−6〜+13 %）。
 - werift → Chrome（1 MB、25 ms、39 組）: 所要時間の平均の変化は −25〜+7 % で差は見えない。ただし再送の中央値は 約 57 → 97（一律に削減）・118（対策後）パケットに増えた
-  （送信側のコードは両者で同じで、スロースタートを L = 2 にしたためと考えられる［推測］）。
+  （送信側のコードは両者で同じ）。
+  - 原因［事実］: 2 つの変更を別々に入れ替えて 40 回ずつ比べると、増やしているのはスロースタートの L = 2 だけだった（再送の平均 11 → 23、SACK の削減だけなら 15）。
+    Chrome の UDP 受信バッファーのあふれによる実際の損失で（再送 3368 個に対し破棄 3360 個）、所要時間は 693 → 530 ms に短くなっている。
+  - 対応: 送信間隔をならす仕組み（ペーシング）は、サブタスク `c013dc82-56f7-41ce-8244-0d711625e4dc` で扱う。
 - CPU（変更前 `70dafb4ab`、交互 5 回の中央値）: dc-bulk 48.33 → 37.39 ms/MB（**−22.6 %**）、dc-small 93.9 → 92.2 µs/往復（−1.8 %）。
 - 成功: `npm run type`、`npm run test:small`、`npm run e2e`、`pbt:deep`（sctp・webrtc。確定した失敗 0）。
   テスト: `packages/sctp/tests/sack.test.ts`。
