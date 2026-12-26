@@ -12,16 +12,24 @@ export function estimateOutgoingBytes(rtp: Buffer | RtpPacket): number {
  * for the ICE-enqueue time. Tests that stub {@link RTCDtlsTransport.sendRtp}
  * keep a number (or object) return.
  */
-export async function sendDtlsRtp(
+export function sendDtlsRtp(
   dtls: RTCDtlsTransport,
   payload: Buffer,
   header: RtpHeader,
   fallbackSendingAtMs: number,
 ): Promise<{ size: number; sendingAtMs: number }> {
   const mocked = dtls.sendRtp !== RTCDtlsTransport.prototype.sendRtp;
-  if (!mocked) {
-    return dtls.sendRtpWithMeta(payload, header);
-  }
+  return mocked
+    ? sendMockedRtp(dtls, payload, header, fallbackSendingAtMs)
+    : dtls.sendRtpWithMeta(payload, header);
+}
+
+async function sendMockedRtp(
+  dtls: RTCDtlsTransport,
+  payload: Buffer,
+  header: RtpHeader,
+  fallbackSendingAtMs: number,
+): Promise<{ size: number; sendingAtMs: number }> {
   const sent: unknown = await dtls.sendRtp(payload, header);
   if (
     typeof sent === "object" &&

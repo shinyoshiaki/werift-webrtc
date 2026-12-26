@@ -31,16 +31,17 @@ describe("SRTP RTP header padding validation", () => {
     );
 
     // Act: 認証後は平文の末尾オクテットで padding を検証する
-    const invalidPlaintext = Buffer.concat([headerBytes, cipher]);
-    const validPlaintext = Buffer.concat([
-      headerBytes,
-      Buffer.from([0xaa, 0xbb, 0xcc, 0x02]),
-    ]);
+    const invalidPayload = cipher;
+    const validPayload = Buffer.from([0xaa, 0xbb, 0xcc, 0x02]);
 
-    // Assert: 0 は拒否され、残量以内の 2 は paddingSize として読む
-    expect(() => finalizeSrtpRtpHeader(parsed, invalidPlaintext)).toThrow(
+    // Assert: 0 と残量を超える値は拒否され、残量以内の 2 は paddingSize として読む
+    expect(() => finalizeSrtpRtpHeader(parsed, invalidPayload)).toThrow(
       SrtpAuthenticationError,
     );
-    expect(finalizeSrtpRtpHeader(parsed, validPlaintext).paddingSize).toBe(2);
+    expect(() =>
+      finalizeSrtpRtpHeader(parsed, Buffer.from([0xaa, 0x03])),
+    ).toThrow(SrtpAuthenticationError);
+    finalizeSrtpRtpHeader(parsed, validPayload);
+    expect(parsed.paddingSize).toBe(2);
   });
 });

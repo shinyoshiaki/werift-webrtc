@@ -112,17 +112,31 @@ export class SrtpContext extends Context {
     return enc;
   }
 
+  /** The decrypted packet (header, payload, padding) and its header. */
   decryptRtp(cipherText: Buffer): [Buffer, RtpHeader] {
+    const [payload, header] = this.openRtp(cipherText);
+    const headerBuffer = cipherText.subarray(0, header.payloadOffset);
+    return [Buffer.concat([headerBuffer, payload]), header];
+  }
+
+  /**
+   * Authenticate and decrypt a packet without rebuilding it: the payload
+   * (padding included) and the header, whose extensions are views of
+   * `cipherText`.
+   * @internal
+   */
+  openRtp(cipherText: Buffer): [Buffer, RtpHeader] {
     const { header, rolloverCounter, index } =
       this.planRtpUnprotection(cipherText);
     // Narrowed per cipher class for scriptc --lib (see encryptRtp).
     const cipher = this.cipher;
-    const dec =
+    const payload =
       cipher instanceof CipherAesGcm
-        ? cipher.decryptRtp(cipherText, rolloverCounter, header)
-        : cipher.decryptRtp(cipherText, rolloverCounter, header);
+        ? cipher.openRtp(cipherText, rolloverCounter, header)
+        : cipher.openRtp(cipherText, rolloverCounter, header);
+    // Recheck after authentication: another plan may have accepted this index.
     this.commitRtpUnprotection(header.ssrc, index);
-    return dec;
+    return [payload, header];
   }
 
   private get rtpAuthTagLength() {

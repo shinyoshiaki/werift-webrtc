@@ -595,7 +595,7 @@ export class FailoverMonitor {
 
   /** Stop the checks and timers; the liveness of the pairs stays (a role change). */
   halt() {
-    this.abort.abort();
+    this.abort.abort("stopped");
     this.abort = new AbortController();
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.timer = undefined;

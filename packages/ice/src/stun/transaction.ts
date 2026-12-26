@@ -370,7 +370,8 @@ export class Transaction {
    * instead of waiting forever on a closed protocol.
    */
   cancel() {
-    this.fail(new TransactionCancelled());
+    // Most transactions have settled: no error (with its stack) for them.
+    if (!this.ended) this.fail(new TransactionCancelled());
     this.ended = true;
     this.clearWait();
     if (this.signal && this.onAbort) {

@@ -56,9 +56,9 @@ describe("SCTP bundling of control chunks", () => {
   });
 
   describe("SACK", () => {
-    // werift answers every DATA with an immediate SACK at the end of the
-    // packet (receiveDataChunk sets sackImmediate). A reply sent while the
-    // packet is processed (an echo from onReceive) carries that SACK instead.
+    // A lone DATA packet is acknowledged at the end of the event-loop turn
+    // (scheduleSack). A reply sent while the packet is processed (an echo
+    // from onReceive) carries that SACK instead.
 
     test("受信処理中に送る DATA は SACK を先頭に同梱し、同じ SACK を単独で重ねて送らない", async () => {
       // Arrange: 受け取ったメッセージにその場で返信する送信側
@@ -78,7 +78,7 @@ describe("SCTP bundling of control chunks", () => {
         expect((packets()[0][0] as SackChunk).cumulativeTsn).toBe(101);
         // Assert: SACK の要求は消化済みで、遅延タイマーも残らない
         expect(internal.sackNeeded).toBe(false);
-        expect(internal.sackTimeout).toBeUndefined();
+        expect(internal.sackAtTurnEnd).toBeUndefined();
       } finally {
         await dispose();
       }
@@ -116,19 +116,16 @@ describe("SCTP bundling of control chunks", () => {
       }
     });
 
-    test("DATA を送らないときの SACK は、遅延タイマーの満了でも即時 SACK でも単独で送る", async () => {
+    test("DATA を送らないときの SACK は、周回の終わりでも即時 SACK でも単独で送る", async () => {
       // Arrange: 送るデータのない送信側
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const { internal, inject, packets, dispose } = createBundlingSctp();
       try {
-        // Act: DATA を受けて即時 SACK を送る
+        // Act: DATA を受け、周回の終わりの SACK を送る
         await inject(createDataChunk({ tsn: 101 }));
         await settle();
-        // Act: 遅延 SACK の経路（即時でない SACK 要求）を満了させる
-        internal.sackNeeded = true;
-        internal.sackImmediate = false;
-        await internal.scheduleSack();
-        await vi.advanceTimersByTimeAsync(250);
+        // Act: 即時 SACK の経路（重複した DATA）を通す
+        await inject(createDataChunk({ tsn: 101 }));
 
         // Assert: どちらの SACK も単独のパケット
         expect(typesOf(packets())).toEqual([[SACK], [SACK]]);

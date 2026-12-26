@@ -162,7 +162,7 @@ export class ProvisionalChecklist {
    */
   end() {
     if (this.generation) {
-      this.generation.checks.abort();
+      this.generation.checks.abort("ended");
       this.generation.nomination.reset();
     }
     this.generation = undefined;
@@ -264,7 +264,7 @@ export class ProvisionalChecklist {
     generation.remoteCandidatesEndRequested = false;
     generation.resolutions.clear();
     generation.revision++;
-    generation.checks.abort();
+    generation.checks.abort("ended");
     generation.checks = new AbortController();
     generation.pairs = [];
     generation.nominated = undefined;

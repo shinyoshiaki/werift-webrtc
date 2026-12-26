@@ -127,47 +127,49 @@ export function buildSendHeaderExtensions(
   negotiated: NegotiatedHeaderExtension[],
   ids: SendStreamIds,
 ): Extension[] {
-  const extensions = negotiated
-    .map((extension) => {
-      const extPayload = (() => {
-        switch (extension.uri) {
-          case RTP_EXTENSION_URI.sdesMid:
-            if (ids.mid) {
-              return serializeSdesMid(ids.mid);
-            }
-            return;
-          case RTP_EXTENSION_URI.sdesRTPStreamID:
-            if (ids.rtpStreamId) {
-              return serializeSdesRTPStreamID(ids.rtpStreamId);
-            }
-            return;
-          case RTP_EXTENSION_URI.repairedRtpStreamId:
-            if (ids.repairedRtpStreamId) {
-              return serializeRepairedRtpStreamId(ids.repairedRtpStreamId);
-            }
-            return;
-          case RTP_EXTENSION_URI.transportWideCC:
-            return serializeTransportWideCC(0);
-          case RTP_EXTENSION_URI.absSendTime:
-            return serializeAbsSendTime(0n);
-        }
-      })();
-
-      if (extPayload) return { id: extension.id, payload: extPayload };
-    })
-    .filter((v) => v) as Extension[];
+  const extensions: Extension[] = [];
+  for (const { id, uri } of negotiated) {
+    const payload = ownExtensionPayload(uri, ids);
+    if (payload) extensions.push({ id, payload });
+  }
   // Written by this sender: its own values, and the hop-by-hop placeholders.
-  const ownIds = new Set(extensions.map((e) => e.id));
+  const ownCount = extensions.length;
   for (const ext of original) {
-    if (ownIds.has(ext.id)) continue;
-    const exist = extensions.find((v) => v.id === ext.id);
-    if (exist) {
-      exist.payload = ext.payload;
-    } else {
+    const at = extensions.findIndex((v) => v.id === ext.id);
+    if (at < 0) {
       extensions.push(ext);
+    } else if (at >= ownCount) {
+      extensions[at].payload = ext.payload;
     }
   }
-  return extensions.sort((a, b) => a.id - b.id);
+  return extensions.length > 1
+    ? extensions.sort((a, b) => a.id - b.id)
+    : extensions;
+}
+
+/** What a sender writes itself for the extension `uri`, if anything. */
+function ownExtensionPayload(
+  uri: string,
+  ids: SendStreamIds,
+): Buffer | undefined {
+  switch (uri) {
+    case RTP_EXTENSION_URI.sdesMid:
+      return ids.mid ? serializeSdesMid(ids.mid) : undefined;
+    case RTP_EXTENSION_URI.sdesRTPStreamID:
+      return ids.rtpStreamId
+        ? serializeSdesRTPStreamID(ids.rtpStreamId)
+        : undefined;
+    case RTP_EXTENSION_URI.repairedRtpStreamId:
+      return ids.repairedRtpStreamId
+        ? serializeRepairedRtpStreamId(ids.repairedRtpStreamId)
+        : undefined;
+    case RTP_EXTENSION_URI.transportWideCC:
+      return serializeTransportWideCC(0);
+    case RTP_EXTENSION_URI.absSendTime:
+      return serializeAbsSendTime(0n);
+    default:
+      return undefined;
+  }
 }
 
 /**

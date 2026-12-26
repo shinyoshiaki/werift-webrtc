@@ -202,34 +202,6 @@ describe("sctp timers and ack policy", () => {
     expect((sctp as any).peerRwnd).toBe(50);
   });
 
-  test("single-packet DATA is acked immediately and delayed fallback stays within 200ms", async () => {
-    vi.useFakeTimers();
-    const { sctp, transport } = createMockSctp();
-    (sctp as any).lastReceivedTsn = 0;
-
-    await receiveDataPacket(sctp, 1);
-    expect((transport.send as any).mock.calls.length).toBe(1);
-
-    (sctp as any).sackNeeded = true;
-    (sctp as any).sackImmediate = false;
-    await (sctp as any).scheduleSack();
-    expect((transport.send as any).mock.calls.length).toBe(1);
-    await vi.advanceTimersByTimeAsync(200);
-    expect((transport.send as any).mock.calls.length).toBe(2);
-    vi.useRealTimers();
-  });
-
-  test("fragmented data chunk triggers immediate sack", async () => {
-    const { sctp, transport } = createMockSctp();
-    (sctp as any).lastReceivedTsn = 0;
-    const fragment = createDataChunk(1);
-    fragment.flags = 0x02;
-
-    (sctp as any).receiveDataChunk(fragment);
-    await (sctp as any).scheduleSack();
-    expect((transport.send as any).mock.calls.length).toBe(1);
-  });
-
   test("gap/loss-signaled data triggers immediate sack", async () => {
     const { sctp, transport } = createMockSctp();
     (sctp as any).lastReceivedTsn = 0;

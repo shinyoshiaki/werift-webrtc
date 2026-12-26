@@ -173,7 +173,7 @@ export class ConsentFreshness {
   private abortRequests() {
     const controllers = [...this.outstanding];
     this.outstanding.clear();
-    for (const controller of controllers) controller.abort();
+    for (const controller of controllers) controller.abort("consent ended");
   }
 
   /**
@@ -271,7 +271,7 @@ export class ConsentFreshness {
             this.handle = undefined;
           }
           canceled = true;
-          cancelEvent.abort();
+          cancelEvent.abort("consent ended");
           // Failover: the agent takes over when a writable backup may still
           // take the selection (see Connection.updateLinkState).
           if (this.host.failover?.enabled() && this.host.failover.expired()) {
@@ -289,7 +289,7 @@ export class ConsentFreshness {
           clearConsentExpiry();
           this.abortRequests();
         }
-        cancelEvent.abort();
+        cancelEvent.abort("consent ended");
         if (this.handle === handle) {
           this.handle = undefined;
         }
@@ -362,7 +362,9 @@ export class ConsentFreshness {
         }
         return due;
       };
-      const wake = () => wakeup?.abort();
+      // A reason given to abort() saves the DOMException (and its stack) it
+      // creates otherwise; nothing reads the reason of these signals.
+      const wake = () => wakeup?.abort("wake");
       // When the request that gave the pair's current RTT was sent: a
       // response to an older request (responses out of order) counts in the
       // RTT totals but does not replace a newer estimate.
@@ -434,7 +436,7 @@ export class ConsentFreshness {
           if (this.outstanding.size > CONSENT_MAX_OUTSTANDING_REQUESTS) {
             const [oldest] = this.outstanding;
             this.outstanding.delete(oldest!);
-            oldest!.abort();
+            oldest!.abort("superseded");
           }
 
           nominated.consentRequestsSent++;

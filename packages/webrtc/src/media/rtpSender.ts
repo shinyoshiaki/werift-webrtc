@@ -139,6 +139,55 @@ export type SendRtpOptions = {
   sourceHeaderExtensions?: readonly { id: number; uri: string }[];
 };
 
+/** How {@link RTCRtpSender} sends one packet (internal). */
+type SendRtpInternalOptions = {
+  injectProbePadding?: boolean;
+  forceProbeTag?: boolean;
+  /**
+   * Padding-only packet on the RTX SSRC. Takes the next RTX sequence at
+   * send time and never touches the media sequence / timestamp mapping.
+   */
+  isProbePadding?: boolean;
+  /**
+   * RTX / same-SSRC retransmission. Keep wrapRtx identity (ssrc / PT /
+   * RTX sequence). Still allocate a **new** transport-wide seq.
+   */
+  isRetransmission?: boolean;
+  /** Source epoch at sendRtp acceptance; stale media is dropped. */
+  sourceEpoch?: number;
+  /** See {@link SendRtpOptions.sourceHeaderExtensions}. */
+  sourceHeaderExtensions?: SendRtpOptions["sourceHeaderExtensions"];
+  /** Called once the packet was written to the DTLS transport. */
+  onWritten?: () => void;
+  /**
+   * Retransmission only: the send format epoch it was taken from the
+   * history under; dropped when a negotiation changed it meanwhile.
+   */
+  sendFormatEpoch?: number;
+};
+
+/** One packet on its way through the send path. */
+type OutgoingRtp = {
+  readonly rtp: RtpPacket;
+  readonly opts: SendRtpInternalOptions;
+  readonly sendClockRate: number;
+  /** BWE generation and estimator at the send start. */
+  readonly generation: number;
+  readonly estimator: BandwidthEstimator;
+  readonly twccOn: boolean;
+  readonly paced: boolean;
+  /** Of the packet as given, before the rewrite. */
+  readonly inputSequenceNumber: number;
+  readonly inputTimestamp: number;
+  reservedClusterId: number | undefined;
+  /** The payload type and the RED decision belong to this epoch. */
+  sendFormatEpoch: number;
+  useRed: boolean;
+  passesGenericBlock: boolean;
+  constructedBytes: number;
+  packetWideSeq: number | undefined;
+};
+
 export type RTCRtpSenderOptions = {
   /**
    * Initial send-side bandwidth estimator. When omitted, the default is
@@ -806,11 +855,10 @@ export class RTCRtpSender {
     }
 
     const { unSubscribe: unSubscribeRtp } = track.onReceiveRtp.subscribe(
-      async (rtp, _extensions, info) => {
-        await this.sendRtp(rtp, {
+      (rtp, _extensions, info) =>
+        this.sendRtp(rtp, {
           sourceHeaderExtensions: info?.headerExtensions,
-        });
-      },
+        }),
     );
     const { unSubscribe: unSubscribeSourceChanged } =
       track.onSourceChanged.subscribe((header, options) => {
@@ -1072,16 +1120,18 @@ export class RTCRtpSender {
     packet: RtpPacket,
     sourceEpoch: number,
     { sourceHeaderExtensions }: SendRtpOptions,
-  ) {
-    return this.dispatchOutgoing(
-      () =>
-        this.sendRtpInternal(packet, {
-          injectProbePadding: true,
-          sourceEpoch,
-          sourceHeaderExtensions,
-        }),
-      { kind: "media", bytes: estimateOutgoingBytes(packet), sourceEpoch },
-    );
+  ): Promise<void> {
+    const options: SendRtpInternalOptions = {
+      injectProbePadding: true,
+      sourceEpoch,
+      sourceHeaderExtensions,
+    };
+    if (this.writesDirectly()) return this.sendRtpInternal(packet, options);
+    return this.outgoing.enqueue(() => this.sendRtpInternal(packet, options), {
+      kind: "media",
+      bytes: estimateOutgoingBytes(packet),
+      sourceEpoch,
+    });
   }
 
   /**
@@ -1095,17 +1145,36 @@ export class RTCRtpSender {
     task: () => Promise<void>,
     meta: OutgoingMeta,
   ): Promise<void | undefined> {
-    if (!this.outgoing.running && !needsPacedSendPath(this.bwe.estimator)) {
-      return task();
-    }
+    if (this.writesDirectly()) return task();
     return this.outgoing.enqueue(task, meta);
+  }
+
+  /** No FIFO now (see {@link dispatchOutgoing}). */
+  private writesDirectly() {
+    return !this.outgoing.running && !needsPacedSendPath(this.bwe.estimator);
   }
 
   /**
    * Send immediately by default or queue until DTLS is ready when pending RTP
    * is enabled. Each call settles only after its own packet is sent or dropped.
    */
-  async sendRtp(rtp: Buffer | RtpPacket, options: SendRtpOptions = {}) {
+  sendRtp(
+    rtp: Buffer | RtpPacket,
+    options: SendRtpOptions = {},
+  ): Promise<void> {
+    // Not an async function: its frame would be allocated for every packet.
+    try {
+      return this.acceptRtp(rtp, options) ?? Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  /** {@link sendRtp}; undefined when the packet was dropped. */
+  private acceptRtp(
+    rtp: Buffer | RtpPacket,
+    options: SendRtpOptions,
+  ): Promise<void> | undefined {
     if (this.stopped) {
       return;
     }
@@ -1130,13 +1199,19 @@ export class RTCRtpSender {
       const packet = Buffer.isBuffer(rtp)
         ? RtpPacket.deSerialize(rtp)
         : rtp.clone();
-      await this.dispatchMedia(packet, this.sourceEpoch, options);
-      return;
+      return this.dispatchMedia(packet, this.sourceEpoch, options);
     }
-    await new Promise<void>((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       this.pendingRtp.enqueue(rtp, this.sourceEpoch, options, resolve, reject);
       void this.drainPendingRtp();
     });
+  }
+
+  /** True when the abs-send-time header extension is negotiated. */
+  private sendsAbsSendTime(): boolean {
+    return this.headerExtensions.some(
+      (e) => e.uri === RTP_EXTENSION_URI.absSendTime,
+    );
   }
 
   /** True when transport-wide CC header extension is negotiated. */
@@ -1238,102 +1313,126 @@ export class RTCRtpSender {
     });
   }
 
+  /**
+   * The send path of one packet. The steps are synchronous methods that share
+   * an {@link OutgoingRtp}, and only this short function is async: the frame
+   * of an async function, with all its variables, is allocated per packet.
+   * A step that waits (GCC only) returns a promise; without one the packet is
+   * written in the turn of the call.
+   */
   private async sendRtpInternal(
     rtp: Buffer | RtpPacket,
-    opts: {
-      injectProbePadding?: boolean;
-      forceProbeTag?: boolean;
-      /**
-       * Padding-only packet on the RTX SSRC. Takes the next RTX sequence at
-       * send time and never touches the media sequence / timestamp mapping.
-       */
-      isProbePadding?: boolean;
-      /**
-       * RTX / same-SSRC retransmission. Keep wrapRtx identity (ssrc / PT /
-       * RTX sequence). Still allocate a **new** transport-wide seq.
-       */
-      isRetransmission?: boolean;
-      /** Source epoch at sendRtp acceptance; stale media is dropped. */
-      sourceEpoch?: number;
-      /** See {@link SendRtpOptions.sourceHeaderExtensions}. */
-      sourceHeaderExtensions?: SendRtpOptions["sourceHeaderExtensions"];
-      /** Called once the packet was written to the DTLS transport. */
-      onWritten?: () => void;
-      /**
-       * Retransmission only: the send format epoch it was taken from the
-       * history under; dropped when a negotiation changed it meanwhile.
-       */
-      sendFormatEpoch?: number;
-    } = {},
-  ) {
-    if (this.stopped) return;
+    opts: SendRtpInternalOptions = {},
+  ): Promise<void> {
+    const out = this.beginSend(rtp, opts);
+    if (!out) return;
+    const probe = this.reserveProbe(out);
+    if (probe !== true && !(await probe)) return;
+    if (!this.rewriteHeader(out)) return;
+    const budget = this.reservePacingBudget(out);
+    if (budget !== true && !(await budget)) return;
+    const writing = this.writeOutgoing(out);
+    if (!writing) return;
+    this.recordWritten(out, await writing);
+
+    if (
+      opts.injectProbePadding &&
+      out.twccOn &&
+      isProbePacingController(out.estimator) &&
+      out.generation === this.bwe.generation
+    ) {
+      this.nestOutgoingPadding = true;
+      try {
+        await this.maybeInjectProbePadding();
+      } finally {
+        this.nestOutgoingPadding = false;
+      }
+    }
+  }
+
+  /** The state of a packet at its send start; undefined drops it. */
+  private beginSend(
+    rtp: Buffer | RtpPacket,
+    opts: SendRtpInternalOptions,
+  ): OutgoingRtp | undefined {
+    if (this.stopped) return undefined;
     // Not sending in the negotiated direction: drop media and padding.
     // NACK retransmissions keep develop's behavior.
-    if (this.sendSuppressed && !opts.isRetransmission) return;
+    if (this.sendSuppressed && !opts.isRetransmission) return undefined;
     // Same gate as sendRtp: connected, or an early server write WARP allows.
     if (!this.canSendRtp() || !this.codec) {
-      return;
+      return undefined;
     }
     const sendClockRate = (this.sendPrimaryCodec ?? this.codec).clockRate;
-
-    rtp = Buffer.isBuffer(rtp) ? RtpPacket.deSerialize(rtp) : rtp;
-
-    const { header, payload } = rtp;
+    const packet = Buffer.isBuffer(rtp) ? RtpPacket.deSerialize(rtp) : rtp;
 
     // Capture BWE generation at send start. After await sendRtp, only deliver
     // SentInfo when the generation is unchanged — mid-send setBandwidthEstimator
     // must not pollute the new clean estimator with packets planned under the old one.
-    const sendGeneration = this.bwe.generation;
-    const estimatorAtStart = this.bwe.estimator;
-
-    const twccOn = this.isTransportCcNegotiated();
-    // Lightweight / disabled: no probe reservation or pacing wait (direct path).
-    const paced = needsPacedSendPath(estimatorAtStart);
+    const { generation, estimator } = this.bwe;
 
     // Stale source: drop before touching probe reservation or pacing budget.
     if (this.isStaleSource(opts.sourceEpoch)) {
-      return;
+      return undefined;
     }
 
+    return {
+      rtp: packet,
+      opts,
+      sendClockRate,
+      generation,
+      estimator,
+      twccOn: this.isTransportCcNegotiated(),
+      // Lightweight / disabled: no probe reservation or pacing wait (direct path).
+      paced: needsPacedSendPath(estimator),
+      inputSequenceNumber: packet.header.sequenceNumber,
+      inputTimestamp: packet.header.timestamp,
+      reservedClusterId: undefined,
+      sendFormatEpoch: this.sendFormatEpoch,
+      useRed: false,
+      passesGenericBlock: false,
+      constructedBytes: 0,
+      packetWideSeq: undefined,
+    };
+  }
+
+  /** Reserve a probe cluster slot and wait for its send time; false drops the packet. */
+  private reserveProbe(out: OutgoingRtp): boolean | Promise<boolean> {
+    const { estimator, opts } = out;
     // pin CurrentCluster: reserve probe id **before** the async send so a
     // concurrent completion cannot re-attribute this packet to the next cluster.
-    let reservedClusterId: number | undefined;
     const wantsProbe =
-      opts.forceProbeTag === true || estimatorAtStart.shouldTagProbePacket();
-    if (paced && twccOn && wantsProbe) {
-      const reservation = estimatorAtStart.reserveOutgoingProbe(milliTime());
-      if (reservation) {
-        reservedClusterId = reservation.clusterId;
-        if (
-          !(await this.awaitProbeSendTime(
-            reservation.nextSendTimeMs,
-            sendGeneration,
-            opts.sourceEpoch,
-          ))
-        ) {
-          return;
-        }
-      } else if (opts.forceProbeTag) {
-        // Cluster already filled / discarded — do not emit untagged padding.
-        return;
-      }
-    }
+      opts.forceProbeTag === true || estimator.shouldTagProbePacket();
+    if (!out.paced || !out.twccOn || !wantsProbe) return true;
+    const reservation = estimator.reserveOutgoingProbe(milliTime());
+    // Cluster already filled / discarded — do not emit untagged padding.
+    if (!reservation) return !opts.forceProbeTag;
+    out.reservedClusterId = reservation.clusterId;
+    return this.awaitProbeSendTime(
+      reservation.nextSendTimeMs,
+      out.generation,
+      opts.sourceEpoch,
+    );
+  }
 
-    const inputSequenceNumber = header.sequenceNumber;
-    const inputTimestamp = header.timestamp;
-
+  /** SSRC, payload type, timestamp and header extensions of this stream; false drops the packet. */
+  private rewriteHeader(out: OutgoingRtp): boolean {
+    const { codec } = this;
+    if (!codec) return false;
+    const { opts } = out;
+    const { header, payload } = out.rtp;
     if (opts.isProbePadding) {
       // Padding is only ever sent on the negotiated RTX stream.
-      if (this.rtxPayloadType === undefined) return;
+      if (this.rtxPayloadType === undefined) return false;
       header.ssrc = this.rtxSsrc;
       header.payloadType = this.rtxPayloadType;
     } else if (!opts.isRetransmission) {
       header.ssrc = this.ssrc;
-      header.payloadType = this.codec.payloadType;
-      header.timestamp = this.continuity.mapTimestamp(inputTimestamp);
+      header.payloadType = codec.payloadType;
+      header.timestamp = this.continuity.mapTimestamp(out.inputTimestamp);
     }
     // The payload type above (and the RED decision below) belong to this epoch.
-    const sendFormatEpoch = this.sendFormatEpoch;
+    out.sendFormatEpoch = this.sendFormatEpoch;
 
     const streamIds = {
       mid: this.mid,
@@ -1448,44 +1547,55 @@ export class RTCRtpSender {
       : payload.length;
     const rfcPaddingLen =
       header.padding && header.paddingSize > 0 ? header.paddingSize : 0;
-    const constructedBytes =
+    out.useRed = useRed;
+    out.passesGenericBlock = passesGenericBlock;
+    out.constructedBytes =
       header.serializeSize + estimatedPayloadLen + rfcPaddingLen;
-    if (
-      paced &&
-      reservedClusterId === undefined &&
-      this.mediaPacingEnabled &&
-      twccOn &&
-      estimatorAtStart.getPacingBitrateBps() > 0
-    ) {
-      if (
-        !(await this.awaitPacingBudget(
-          constructedBytes,
-          sendGeneration,
-          opts.sourceEpoch,
-        ))
-      ) {
-        return;
-      }
-    }
+    return true;
+  }
 
-    if (this.stopped || sendGeneration !== this.bwe.generation) {
-      return;
+  /** Wait for the media pacing budget; false drops the packet. */
+  private reservePacingBudget(out: OutgoingRtp): boolean | Promise<boolean> {
+    if (
+      out.paced &&
+      out.reservedClusterId === undefined &&
+      this.mediaPacingEnabled &&
+      out.twccOn &&
+      out.estimator.getPacingBitrateBps() > 0
+    ) {
+      return this.awaitPacingBudget(
+        out.constructedBytes,
+        out.generation,
+        out.opts.sourceEpoch,
+      );
+    }
+    return true;
+  }
+
+  /** Number, stamp, record and write the packet; undefined when it was dropped. */
+  private writeOutgoing(out: OutgoingRtp) {
+    const { rtp, opts, twccOn, useRed, passesGenericBlock, sendFormatEpoch } =
+      out;
+    const { inputSequenceNumber, inputTimestamp } = out;
+    const { header, payload } = rtp;
+    if (this.stopped || out.generation !== this.bwe.generation) {
+      return undefined;
     }
     // Direction changed to not sending while this packet waited.
     if (this.sendSuppressed && !opts.isRetransmission) {
-      return;
+      return undefined;
     }
     // Accepted under a replaced/detached source: never send it, and never let
     // it consume the new source's continuity offset.
     if (this.isStaleSource(opts.sourceEpoch)) {
-      return;
+      return undefined;
     }
     // A retransmission prepared under other payload type / extension meanings.
     if (
       opts.sendFormatEpoch !== undefined &&
       opts.sendFormatEpoch !== this.sendFormatEpoch
     ) {
-      return;
+      return undefined;
     }
 
     if (opts.isProbePadding) {
@@ -1526,13 +1636,13 @@ export class RTCRtpSender {
     // A passed-through generic block is not werift's: its bytes are not
     // stamped and it takes no transport-wide sequence.
     // Test: tests/media/rtpSender.test.ts "passthrough モードの汎用 profile は交渉済み ID と同じ id のブロックでも書き換えず、TWCC 連番も消費しない"
-    const packetWideSeq = passesGenericBlock
+    out.packetWideSeq = passesGenericBlock
       ? undefined
       : stampHopByHopExtensions(header, this.headerExtensions, {
           twccOn,
           allocateTransportWideSequence: () =>
             this.dtlsTransport.allocateTransportWideSequence(),
-          ntpTimestamp: ntpTime(),
+          ntpTimestamp: this.sendsAbsSendTime() ? ntpTime() : 0n,
         });
 
     if (opts.isProbePadding) {
@@ -1559,13 +1669,16 @@ export class RTCRtpSender {
       }
     }
 
-    const sendingAtMs = milliTime();
-    const { size, sendingAtMs: enqueueAtMs } = await sendDtlsRtp(
-      this.dtlsTransport,
-      rtpPayload,
-      header,
-      sendingAtMs,
-    );
+    return sendDtlsRtp(this.dtlsTransport, rtpPayload, header, milliTime());
+  }
+
+  /** Statistics and the bandwidth estimator, once the transport took the packet. */
+  private recordWritten(
+    out: OutgoingRtp,
+    { size, sendingAtMs }: { size: number; sendingAtMs: number },
+  ) {
+    const { rtp, opts } = out;
+    const { header } = rtp;
     const sentAtMs = milliTime();
     // size 0: the transport did not write (closed / failed) without rejecting.
     if (size > 0) opts.onWritten?.();
@@ -1575,50 +1688,36 @@ export class RTCRtpSender {
       !opts.isRetransmission &&
       !isPaddingOnlyRtpPacket(rtp)
     ) {
-      this.stats.updateClockAnchor(header.timestamp, sendClockRate);
+      this.stats.updateClockAnchor(header.timestamp, out.sendClockRate);
     }
 
-    this.runRtcp();
+    if (!this.rtcpRunning) this.runRtcp();
     // BWE / TWCC only when transport-cc is negotiated — otherwise wideSeq would
     // not advance and probe padding would be useless / harmful.
     // Generation match: estimator was not swapped (or reset) while this packet
     // was in flight. Mismatch → discard (do not feed disposed or new clean BWE).
     if (
-      twccOn &&
-      packetWideSeq !== undefined &&
-      sendGeneration === this.bwe.generation
+      out.twccOn &&
+      out.packetWideSeq !== undefined &&
+      out.generation === this.bwe.generation
     ) {
       const priorUnacked = this.pendingUntrackedBytes;
       this.pendingUntrackedBytes = 0;
       const sentInfo: SentInfo = {
-        wideSeq: packetWideSeq,
+        wideSeq: out.packetWideSeq,
         size,
-        sendingAtMs: enqueueAtMs,
+        sendingAtMs,
         sentAtMs,
-        isProbation: reservedClusterId !== undefined,
-        probeClusterId: reservedClusterId,
+        isProbation: out.reservedClusterId !== undefined,
+        probeClusterId: out.reservedClusterId,
         priorUnackedBytes: priorUnacked,
         isRetransmission: opts.isRetransmission === true,
       };
-      estimatorAtStart.rtpPacketSent(sentInfo);
-    } else if (twccOn && sendGeneration === this.bwe.generation) {
+      out.estimator.rtpPacketSent(sentInfo);
+    } else if (out.twccOn && out.generation === this.bwe.generation) {
       // Same generation but no wideSeq (should be rare). Do not fold
       // previous-generation bytes into the next estimator.
       this.pendingUntrackedBytes += size;
-    }
-
-    if (
-      opts.injectProbePadding &&
-      twccOn &&
-      isProbePacingController(estimatorAtStart) &&
-      sendGeneration === this.bwe.generation
-    ) {
-      this.nestOutgoingPadding = true;
-      try {
-        await this.maybeInjectProbePadding();
-      } finally {
-        this.nestOutgoingPadding = false;
-      }
     }
   }
 

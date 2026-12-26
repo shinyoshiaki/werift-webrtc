@@ -94,6 +94,26 @@
 
 ***
 
+### decryptPacket()
+
+> **decryptPacket**(`buf`): [`RtpPacket`](RtpPacket.md)
+
+Authenticate and decrypt `buf` into a packet: `RtpPacket.deSerialize` of
+[decrypt](#decrypt), without copying the payload or parsing the header again.
+The packet keeps no reference to `buf`.
+
+#### Parameters
+
+##### buf
+
+`Buffer`
+
+#### Returns
+
+[`RtpPacket`](RtpPacket.md)
+
+***
+
 ### encrypt()
 
 > **encrypt**(`payload`, `header`): `Buffer`\<`ArrayBuffer`\>

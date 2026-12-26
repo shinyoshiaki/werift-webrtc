@@ -359,4 +359,32 @@ describe("STUN wire attribute order", () => {
       [undefined, undefined],
     ]);
   });
+
+  it("bytes joins the header, the transaction ID and every padded attribute", () => {
+    // Arrange: パディングが 0〜3 バイトになる長さと空の値を、known と unknown で混ぜる
+    const message = new Message(methods.BINDING, classes.RESPONSE);
+    const values = [0, 1, 2, 3, 4, 5, 257].map((n) => Buffer.alloc(n, 0xa5));
+    message.setAttribute("USERNAME", "abc");
+    for (const value of values) message.appendRawAttribute(0xc0fe, value);
+
+    // Act
+    const { bytes } = message;
+
+    // Assert: 部品を連結した値（RFC 8489 §5、§14）と 1 バイトも違わない
+    const attribute = (type: number, value: Buffer) => {
+      const header = Buffer.alloc(4);
+      header.writeUInt16BE(type, 0);
+      header.writeUInt16BE(value.length, 2);
+      return [header, value, Buffer.alloc((4 - (value.length % 4)) % 4)];
+    };
+    const body = Buffer.concat([
+      ...attribute(0x0006, Buffer.from("abc")),
+      ...values.flatMap((value) => attribute(0xc0fe, value)),
+    ]);
+    const header = Buffer.from("010100002112a442", "hex");
+    header.writeUInt16BE(body.length, 2);
+    expect(bytes.toString("hex")).toBe(
+      Buffer.concat([header, message.transactionId, body]).toString("hex"),
+    );
+  });
 });

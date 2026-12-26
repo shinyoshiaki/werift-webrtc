@@ -173,6 +173,8 @@ export function validateSctpMtu(mtu: number): void {
 const SCTP_DATA_LAST_FRAG = 0x01;
 const SCTP_DATA_FIRST_FRAG = 0x02;
 const SCTP_DATA_UNORDERED = 0x04;
+/** RFC 7053 I bit: the sender asks for the SACK without delay. */
+const SCTP_DATA_IMMEDIATE_SACK = 0x08;
 
 const SCTP_MAX_ASSOCIATION_RETRANS = 10;
 const SCTP_MAX_INIT_RETRANS = 8;
@@ -183,9 +185,6 @@ const SCTP_RTO_INITIAL = 3;
 const SCTP_RTO_MIN = 1;
 const SCTP_RTO_MAX = 60;
 const SCTP_TSN_MODULO = 2 ** 32;
-// RFC 9260 delayed ACK guidance: send SACK within 200ms at the latest.
-// Use a small default delay to keep request/response latency low while still delaying ACKs.
-const SCTP_SACK_DELAY_MS = 200;
 // RFC 9260 HB.interval recommended default is 30 seconds.
 const SCTP_HEARTBEAT_INTERVAL = 30;
 
@@ -278,6 +277,35 @@ function toWireUint(value: unknown, max: number): number | undefined {
 
 /** Shared empty payload of abandoned DATA chunks. */
 const EMPTY_PAYLOAD = Buffer.alloc(0);
+
+/**
+ * L of RFC 9260 §7.2.1: slow start grows cwnd by at most this many full
+ * packets per SACK. 2 makes up for a peer that acknowledges every second
+ * packet (cwnd still doubles per round trip); RFC 3465 §2.3 allows it except
+ * in the slow start after a retransmission timeout, where L is 1.
+ * Test: tests/sack.test.ts "slow start grows cwnd by two packets per SACK, by one after a T3 expiry"
+ */
+const SCTP_SLOW_START_ABC_LIMIT = 2;
+
+/**
+ * DATA packets that get a SACK of their own after the start of an association
+ * or a pause (see `packetSacksLeft`). A slow start takes about 2 × rwnd of
+ * DATA until its cwnd fills our 1 MiB rwnd: about 1,800 packets.
+ */
+const SCTP_PACKET_SACKS = 2000;
+/**
+ * The same after a loss without a pause. Short, because the sender goes on in
+ * congestion avoidance, which counts bytes and not SACKs, and because a bulk
+ * transfer at full speed overflows the UDP receive buffer every few thousand
+ * packets: a long phase would never end there.
+ */
+const SCTP_PACKET_SACKS_AFTER_LOSS = 200;
+/**
+ * Pause in the received DATA after which the sender may be in slow start
+ * again. Below 400 ms, the shortest T3-rtx of dcsctp in libwebrtc: a lost tail
+ * leaves no gap here, only this pause.
+ */
+const SCTP_PACKET_SACK_PAUSE_MS = 300;
 
 /** takeNewData result bits. */
 const TAKE_ABANDONED = 1;
@@ -396,7 +424,17 @@ export class SCTP {
   private sackPacketCount = 0;
   private sackHasNewDataInPacket = false;
   private sackImmediate = false;
-  private sackTimeout: NodeJS.Timeout | undefined;
+  /** The SACK owed at the end of this event-loop turn (scheduleSack). */
+  private sackAtTurnEnd: NodeJS.Immediate | undefined;
+  /**
+   * While positive, no DATA packet shares its SACK with the next one. dcsctp
+   * (Chrome) grows cwnd by at most one packet per SACK in slow start, however
+   * much the SACK acknowledges, so fewer SACKs would slow its start down.
+   * Only a SACK that would have been shared uses it up.
+   */
+  private packetSacksLeft = 0;
+  /** When the last DATA packet came ({@link monotonicNow}). */
+  private lastDataAt = Number.NEGATIVE_INFINITY;
 
   // # outbound
   private cwnd: number; // Congestion Window
@@ -436,6 +474,11 @@ export class SCTP {
   private lastSackedTsn = tsnMinusOne(this.localTsn);
   private advancedPeerAckTsn = tsnMinusOne(this.localTsn); // acknowledgement
   private partialBytesAcked = 0;
+  /**
+   * In the slow start that follows a T3 expiry, until cwnd passes ssthresh
+   * or Fast Recovery starts (see {@link SCTP_SLOW_START_ABC_LIMIT}).
+   */
+  private slowStartAfterTimeout = false;
   private sentQueue = new FifoQueue<DataChunk>();
   /** Gap-acked or reneged chunks that still need SACK reneging checks. */
   private renegingCandidateCount = 0;
@@ -762,28 +805,41 @@ export class SCTP {
     return this.scheduleSack();
   }
 
+  /**
+   * Sends the SACK owed: at once for the second packet with new DATA since
+   * the last SACK (RFC 9260 §6.2 "at least every second packet"; see
+   * beginDataPacket for when every packet gets its own) and for
+   * what `sackImmediate` marks (gaps, duplicates, FORWARD-TSN, the I bit).
+   * Otherwise at the end of this event-loop turn: the packets the socket
+   * already holds are read first and share SACKs, a reply sent meanwhile
+   * carries it, and a lone packet still waits far less than the 200 ms the
+   * RFC allows, so it never slows down a sender with a small cwnd.
+   * Test: tests/sack.test.ts "a steady stream is acknowledged every second packet, the odd one at the end of the turn"
+   */
   private scheduleSack(): void | Promise<void> {
     if (this.isStopped) return;
     if (!this.sackNeeded) return;
     if (this.sackImmediate) {
-      if (this.sackTimeout) {
-        clearTimeout(this.sackTimeout);
-        this.sackTimeout = undefined;
-      }
+      this.cancelSackAtTurnEnd();
       return this.sendSack();
     }
-    if (this.sackTimeout) return;
+    if (this.sackAtTurnEnd) return;
 
-    // RFC 9260 delayed ACK path: defer SACK, but never beyond 200ms.
-    this.sackTimeout = setTimeout(() => {
-      this.sackTimeout = undefined;
+    this.sackAtTurnEnd = setImmediate(() => {
+      this.sackAtTurnEnd = undefined;
       const sending = this.sendSack();
       if (sending) {
         sending.catch((err: Error) => {
           log("send delayed sack failed", err.message);
         });
       }
-    }, SCTP_SACK_DELAY_MS);
+    });
+  }
+
+  private cancelSackAtTurnEnd() {
+    if (!this.sackAtTurnEnd) return;
+    clearImmediate(this.sackAtTurnEnd);
+    this.sackAtTurnEnd = undefined;
   }
 
   private sendSack(): void | Promise<void> {
@@ -801,7 +857,7 @@ export class SCTP {
    * The SACK of the current receive state, with that state reset in the same
    * synchronous step (no await between): DATA received while the SACK is on
    * its way asks for a new SACK instead of being covered by a stale reset.
-   * Stops the delayed SACK timer, so the same SACK is not sent twice.
+   * Cancels the SACK scheduled for the turn end, so it is not sent twice.
    * Undefined when no SACK is needed.
    */
   private takeSack(): SackChunk | undefined {
@@ -830,10 +886,7 @@ export class SCTP {
     this.sackNeeded = false;
     this.sackPacketCount = 0;
     this.sackImmediate = false;
-    if (this.sackTimeout) {
-      clearTimeout(this.sackTimeout);
-      this.sackTimeout = undefined;
-    }
+    this.cancelSackAtTurnEnd();
     return sack;
   }
 
@@ -913,6 +966,15 @@ export class SCTP {
             // Reset requests of the previous TSN space no longer apply.
             this.lastReconfigResult = undefined;
             this.deferredReset = undefined;
+            // So does a SACK still owed for DATA of that space.
+            // Test: tests/sack.test.ts "a peer restart drops the SACK owed at the end of the turn"
+            this.sackNeeded = false;
+            this.sackDuplicates = [];
+            this.sackPacketCount = 0;
+            this.sackImmediate = false;
+            this.cancelSackAtTurnEnd();
+            // The restarted peer starts slowly again.
+            this.lastDataAt = Number.NEGATIVE_INFINITY;
           }
           this.remoteVerificationTag = init.initiateTag;
           this.ssthresh = init.advertisedRwnd;
@@ -1409,23 +1471,56 @@ export class SCTP {
     }
   }
 
+  /**
+   * Before the first new DATA of a packet: while the sender may be in slow
+   * start (`packetSacksLeft`), the SACK still owed for the previous packet
+   * goes out first. The SACK of this packet waits for the end of the turn as
+   * always, so a lone packet still shares its SACK with a reply.
+   * Test: tests/sack.test.ts "every packet gets its own SACK at the start of an association, after a pause, a loss and a duplicate"
+   */
+  private beginDataPacket() {
+    const now = monotonicNow();
+    if (now - this.lastDataAt >= SCTP_PACKET_SACK_PAUSE_MS) {
+      this.packetSacksLeft = SCTP_PACKET_SACKS;
+    }
+    this.lastDataAt = now;
+    if (this.sackNeeded && !this.sackImmediate && this.packetSacksLeft > 0) {
+      this.packetSacksLeft--;
+      // Send failures are handled there; the DATA does not wait for the send.
+      void this.sendSack();
+    }
+  }
+
+  /** A gap, the DATA that fills it, or a duplicate: the sender lost packets. */
+  private packetSacksAfterLoss() {
+    this.packetSacksLeft = Math.max(
+      this.packetSacksLeft,
+      SCTP_PACKET_SACKS_AFTER_LOSS,
+    );
+  }
+
   private receiveDataChunk(chunk: DataChunk) {
+    if (!this.sackHasNewDataInPacket) this.beginDataPacket();
     this.sackNeeded = true;
 
+    const hadGap = this.sackMisOrdered.size > 0;
     if (this.markReceived(chunk.tsn)) {
       this.sackImmediate = true;
+      this.packetSacksAfterLoss();
       return;
     }
     this.sackHasNewDataInPacket = true;
-    // RFC 9260 delayed ACK is optional; prefer immediate DATA ACK to keep ACK-clock responsive.
-    this.sackImmediate = true;
-    if ((chunk.flags & SCTP_DATA_LAST_FRAG) === 0) {
-      // Keep fragmented-message feedback prompt to avoid long tail-loss recovery.
+    if (
+      // RFC 9260 §6.7: a gap is reported without delay, and so is the DATA
+      // that fills it, so the sender's loss recovery is not held back.
+      hadGap ||
+      this.sackMisOrdered.size > 0 ||
+      (chunk.flags & SCTP_DATA_IMMEDIATE_SACK) !== 0
+    ) {
       this.sackImmediate = true;
     }
-    if (this.sackMisOrdered.size > 0) {
-      // RFC 9260 permits immediate SACK on gap/loss indicators.
-      this.sackImmediate = true;
+    if (hadGap || this.sackMisOrdered.size > 0) {
+      this.packetSacksAfterLoss();
     }
 
     this.advertisedRwnd -= chunk.userData.length;
@@ -1590,7 +1685,11 @@ export class SCTP {
     if (this.fastRecoveryExit === undefined) {
       if (done && cwndFullyUtilized) {
         if (this.cwnd <= this.ssthresh!) {
-          this.cwnd += Math.min(doneBytes, this.maxPayloadSize);
+          const limit = this.slowStartAfterTimeout
+            ? 1
+            : SCTP_SLOW_START_ABC_LIMIT;
+          this.cwnd += Math.min(doneBytes, limit * this.maxPayloadSize);
+          if (this.cwnd > this.ssthresh!) this.slowStartAfterTimeout = false;
         } else {
           this.partialBytesAcked += doneBytes;
           if (this.partialBytesAcked >= this.cwnd) {
@@ -1606,6 +1705,7 @@ export class SCTP {
         );
         this.cwnd = this.ssthresh;
         this.partialBytesAcked = 0;
+        this.slowStartAfterTimeout = false;
         this.fastRecoveryExit = this.sentQueue.last()!.tsn;
         // The one-chunk cwnd allowance is for the Fast Retransmit (the oldest
         // chunk waiting for retransmission, RFC 9260 §7.2.4). With no chunk
@@ -2171,8 +2271,8 @@ export class SCTP {
         if (controls?.sackAt !== undefined) {
           // SACK last: built from the receive state right before the packet
           // goes out, and only bundled with something (RFC 9260 §6 "bundle it
-          // with the outbound DATA chunk"); a lone SACK keeps its delayed ACK
-          // timer. A control chunk left for the next round, or DATA that the
+          // with the outbound DATA chunk"); a lone SACK keeps its own
+          // schedule. A control chunk left for the next round, or DATA that the
           // SACK's room pushed into the next packet, counts as something:
           // otherwise the same SACK would be in its way again and nothing
           // would ever be sent.
@@ -2319,7 +2419,7 @@ export class SCTP {
       chunks.push(chunk);
     }
     // A FORWARD-TSN or RE-CONFIG request that did not fit goes first in the
-    // next round (a SACK left behind keeps its delayed ACK timer).
+    // next round (a SACK left behind keeps its own schedule).
     // Test: tests/bundling.test.ts "制御チャンクの合計が MTU を超えるときは、収まらない分を次の周回に送り、どのパケットも MTU 以内に収める"
     const deferred = selected.deferred.some(
       (item) => item.chunk !== this.outboundSack,
@@ -2924,6 +3024,7 @@ export class SCTP {
       4 * this.maxPayloadSize,
     );
     this.cwnd = this.maxPayloadSize;
+    this.slowStartAfterTimeout = true;
 
     // Lower-layer send failures are already caught per packet in
     // transmitOnce(); this catches an unexpected exception so it does not
@@ -3443,10 +3544,7 @@ export class SCTP {
       this.timerReconfigCancel();
       this.heartbeatCancel();
       this.outboundExpiryCancel();
-      if (this.sackTimeout) {
-        clearTimeout(this.sackTimeout);
-        this.sackTimeout = undefined;
-      }
+      this.cancelSackAtTurnEnd();
       // Drop a deferred incoming stream reset and the DATA held for it.
       this.deferredReset = undefined;
       this.setConnectionState("closed");
@@ -3468,10 +3566,7 @@ export class SCTP {
     }
     this.isStopping = true;
     this.transport.onData = undefined;
-    if (this.sackTimeout) {
-      clearTimeout(this.sackTimeout);
-      this.sackTimeout = undefined;
-    }
+    this.cancelSackAtTurnEnd();
     if (this.associationState !== SCTP_STATE.CLOSED) {
       await this.abort();
     }
@@ -3482,7 +3577,7 @@ export class SCTP {
     this.outboundExpiryCancel();
     clearTimeout(this.timerReconfigHandle);
     clearTimeout(this.timerHeartbeatHandle);
-    clearTimeout(this.sackTimeout);
+    this.cancelSackAtTurnEnd();
   }
 
   /** Cancel the start only when the send failed for a revoked permission. */

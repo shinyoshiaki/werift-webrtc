@@ -25,15 +25,18 @@ export class BitWriter {
 }
 
 /**
- * Reads `length` bits of a byte from `startIndex`, counted from the most
- * significant bit.
- * @throws {RangeError} `bits` is not a byte, as when it was read past the end,
- * or `startIndex` is not in it
+ * Reads `length` bits of the octet `bits` from `startIndex` (0 is the most
+ * significant bit), cut at the end of the octet. Parsers rely on an exception
+ * when a truncated payload supplies `undefined` or a start index is outside
+ * the byte.
+ * @throws {RangeError} `bits` is not an octet or `startIndex` is outside it
  */
 export function getBit(bits: number, startIndex: number, length: number = 1) {
-  if (!(bits >= 0 && bits <= 0xff)) throw new RangeError("not a byte");
+  if (!(bits >= 0 && bits <= 0xff)) {
+    throw new RangeError("getBit: not an octet");
+  }
   if (!(startIndex >= 0 && startIndex < 8)) {
-    throw new RangeError("not a bit of a byte");
+    throw new RangeError("getBit: start index is outside the octet");
   }
   const end = Math.min(startIndex + length, 8);
   return (bits >> (8 - end)) & ((1 << (end - startIndex)) - 1);
