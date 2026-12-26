@@ -4,7 +4,9 @@
 
 ## 機能
 
-以下の3種類のベンチマークが利用可能です：
+以下のベンチマークが利用可能です：
+
+0. **CPU テスト** (`cpu`): 小さいメッセージを高頻度にやり取りする負荷（低スペック端末の制御チャネル相当）での CPU 使用率・送受信数・UDP 送信数・イベントループ遅延。
 
 1. **シンプルテスト** (`simple`): 基本的なRTT（往復時間）測定。1KBのデータを使用した単純なエコーテスト。
 2. **サイズテスト** (`size`): 異なるサイズのデータ（1KB, 10KB, 100KB, 1MB）を使用したパフォーマンス測定。
@@ -12,13 +14,65 @@
 
 ## セットアップ
 
-必要な依存関係をインストールします：
-
-```sh
-npm install
-```
+インストールは不要です。各スクリプトはリポジトリの `packages/*/src` を直接読み込み、
+Node.js の型ストリッピング（`node --import ../tools/node-ts/register.mjs`、Node.js 22.18+）で実行します。
 
 ## 実行方法
+
+### CPU テスト（パケットあたりの CPU コスト）
+
+```sh
+RATE=25 SECS=30 npm run cpu
+# または
+RATE=25 SECS=30 node --import ../tools/node-ts/register.mjs datachannel-cpu.ts
+```
+
+同一プロセス内の werift 2 ピアで `createDataChannel("control", { ordered: false, maxRetransmits: 0 })` を開き、
+A が約 `SIZE` バイトの JSON を `RATE` 件/秒で送り、B がエコーします。ウォームアップ後の `SECS` 秒間について、次を出力します。
+
+- CPU %（`process.cpuUsage()` の user + system を経過時間で割った値。1 コア = 100 %。2 ピアの合計）
+- A の送信数、B のエコー数、A の受信数
+- プロセスが送った UDP データグラム数（2 ピア合計、STUN を含む）
+- イベントループ遅延の p50 / p99 / max（`perf_hooks.monitorEventLoopDelay()`）
+
+| 環境変数 | 既定値 | 意味 |
+| --- | --- | --- |
+| `RATE` | `25` | A の送信レート（件/秒）。`0` は接続だけ（待機コスト） |
+| `SECS` | `20` | 計測する秒数 |
+| `WARMUP_SECS` | `3` | 計測前に負荷をかける秒数 |
+| `SIZE` | `100` | メッセージのおおよそのバイト数 |
+| `JSON` | なし | `1` で結果を JSON 1 行だけ出力 |
+
+CPU % は 1 回ではぶれるので、次の手順で比べてください（変更前は
+`git worktree add --detach <dir> <rev>` で作った別の worktree で同じコマンドを実行します）。
+
+- 同一ホスト・同一 Node.js バージョンで測る
+- ウォームアップを 10〜20 秒（`WARMUP_SECS=10`〜`20`）、計測を 60 秒以上（`SECS=60`〜）にする
+- 変更前と変更後を交互に 7〜10 回測り、中央値とばらつき（最小・最大）を記録する
+- `RATE=0` も測って固定コスト（待機中のタイマーなど）を把握する。固定コストを差し引いた値は原因分析に使い、
+  合否はチケットどおりプロセス全体の CPU % で判定する
+- `RATE=200` で変更前後の CPU プロファイルも比較し、新しい最適化は 1 つずつ入れて個別の効果を測る
+
+```sh
+for i in 1 2 3 4 5 6 7; do
+  for dir in /tmp/werift-base /path/to/werift-webrtc; do
+    (cd $dir/benchmark && RATE=200 SECS=60 WARMUP_SECS=10 JSON=1 \
+      node --import ../tools/node-ts/register.mjs datachannel-cpu.ts)
+  done
+done
+```
+
+#### プロファイル
+
+どの関数が CPU を使っているかは、V8 の CPU プロファイルで確かめます。
+
+```sh
+RATE=25 SECS=40 node --cpu-prof --cpu-prof-interval 200 --cpu-prof-dir /tmp/werift-prof \
+  --import ../tools/node-ts/register.mjs datachannel-cpu.ts
+```
+
+`/tmp/werift-prof/*.cpuprofile` を Chrome DevTools の Performance パネル（または `chrome://inspect` の
+「Open dedicated DevTools for Node」→ Profiler）で開き、Bottom-Up（自己時間）で上位の関数を見ます。
 
 ### シンプルテスト
 

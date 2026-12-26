@@ -919,6 +919,29 @@ export function captureSctpSendOptions(transport: RTCSctpTransport) {
     calls.push({ ppId, options });
     return send(streamId, ppId, userData, options);
   };
+  const sendWithCallback = sctp.sendWithCallback.bind(sctp);
+  sctp.sendWithCallback = (
+    streamId,
+    ppId,
+    userData,
+    expiry,
+    maxRetransmits,
+    ordered,
+    onResult,
+    onError,
+  ) => {
+    calls.push({ ppId, options: { expiry, maxRetransmits, ordered } });
+    sendWithCallback(
+      streamId,
+      ppId,
+      userData,
+      expiry,
+      maxRetransmits,
+      ordered,
+      onResult,
+      onError,
+    );
+  };
   return calls;
 }
 

@@ -300,6 +300,10 @@ export class CandidatePair implements CandidatePairStats {
     return this.protocol.localCandidate;
   }
 
+  // A new tuple on every read: a caller that writes to it (an
+  // `iceFilterCandidatePair` callback, a custom Protocol) must not change where
+  // this pair sends or which source addresses it matches.
+  // Test: tests/ice/remoteAddr.test.ts "writing to a returned remoteAddr does not change the pair's next remoteAddr"
   get remoteAddr(): Address {
     return [this.remoteCandidate.host, this.remoteCandidate.port];
   }

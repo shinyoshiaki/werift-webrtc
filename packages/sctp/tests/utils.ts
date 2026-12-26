@@ -5,9 +5,15 @@ import { expect, type Mock, vi } from "vitest";
 
 import { runInNewContext } from "vm";
 
-import { SCTP, SCTP_STATE, SCTPSendPermissionRevokedError } from "../src";
+import {
+  SCTP,
+  SCTP_STATE,
+  SCTPSendPermissionRevokedError,
+  SctpSendResult,
+} from "../src";
 import {
   type Chunk,
+  CookieAckChunk,
   CookieEchoChunk,
   DataChunk,
   ForwardTsnChunk,
@@ -19,6 +25,7 @@ import {
   serializePacket,
 } from "../src/chunk";
 import { FifoQueue } from "../src/imports/common";
+import { crc32c } from "../src/imports/commonSansIo";
 import {
   OutgoingSSNResetRequestParam,
   ReconfigResponseParam,
@@ -74,6 +81,74 @@ export function createControlledTransport() {
       failSends = undefined;
     },
   };
+}
+
+/**
+ * Arrange: transport that records every packet (and shows it to `onPacket`
+ * at the moment it is handed over) and can hold the sends made while
+ * `hold()` is on until `release()`, so a test can interleave SACK, T3,
+ * lifetime expiry and close with a pending lower-layer send.
+ */
+export function createHoldableTransport(onPacket?: (packet: Buffer) => void) {
+  const sent: Buffer[] = [];
+  let holding = false;
+  let held: (() => void)[] = [];
+  const transport: Transport = {
+    send: (data: Buffer) => {
+      sent.push(data);
+      onPacket?.(data);
+      if (!holding) return Promise.resolve();
+      return new Promise<void>((resolve) => held.push(resolve));
+    },
+    close: () => {},
+  };
+  return {
+    transport,
+    sent,
+    /** Keep the sends made from now on pending until `release()`. */
+    hold: () => {
+      holding = true;
+    },
+    /** Complete every held send and stop holding. */
+    release: () => {
+      holding = false;
+      const pending = held;
+      held = [];
+      for (const resolve of pending) resolve();
+    },
+    /** Number of sends currently held. */
+    heldCount: () => held.length,
+  };
+}
+
+/**
+ * Arrange: a copy of `data` in an ArrayBuffer of its own (as a DTLS record
+ * decrypted by `decipher.update` is), so it can be transferred; Node's
+ * pooled small Buffers cannot.
+ */
+export function inDedicatedArrayBuffer(data: Buffer): Buffer {
+  const own = Buffer.from(new ArrayBuffer(data.length));
+  data.copy(own);
+  return own;
+}
+
+/**
+ * Act: transfers (detaches) the ArrayBuffer under `data`, with
+ * structuredClone or the given `transfer` (e.g. MessagePort.postMessage).
+ * Returns whether it was transferred; a Buffer from Node's pool is refused.
+ */
+export function detachArrayBuffer(
+  data: Buffer,
+  transfer: (buffer: ArrayBuffer) => void = (buffer) => {
+    structuredClone(buffer, { transfer: [buffer] });
+  },
+): boolean {
+  try {
+    transfer(data.buffer as ArrayBuffer);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -159,6 +234,18 @@ export async function receiveInitTagged(
   );
 }
 
+/** Act: the initiator in COOKIE_ECHOED receives the peer's COOKIE ACK. */
+export async function receiveCookieAck(sctp: SCTP) {
+  await (sctp as any).handleData(
+    serializePacket(
+      5001,
+      5000,
+      (sctp as any).localVerificationTag,
+      new CookieAckChunk(),
+    ),
+  );
+}
+
 /** Arrange: the verification tag `sctp` puts in its INIT / INIT_ACK. */
 export function localVerificationTagOf(sctp: SCTP) {
   return (sctp as unknown as SctpInternals).localVerificationTag;
@@ -182,9 +269,19 @@ export async function receiveCookieEcho(sctp: SCTP, cookie: Buffer) {
   );
 }
 
-/** Arrange: chunk types carried by the packets a transport has sent. */
+/**
+ * Arrange: one entry per packet a transport has sent, the type of its first
+ * chunk. Handshake chunks (INIT, INIT_ACK, COOKIE_ECHO, COOKIE_ACK) always
+ * lead their packet, so this is the packet sequence of a handshake; use
+ * `sentPacketChunkTypes` to see what else a packet bundles.
+ */
 export function sentChunkTypes(sent: Buffer[]) {
   return sent.map((packet) => parsePacket(packet)[3][0].type);
+}
+
+/** Arrange: the chunk types of every packet a transport has sent, per packet. */
+export function sentPacketChunkTypes(sent: Buffer[]) {
+  return sent.map((packet) => parsePacket(packet)[3].map((c) => c.type));
 }
 
 /** Builds the queue type SCTP keeps sent / outbound DATA chunks in. */
@@ -424,9 +521,18 @@ export const createSctpEndpointPair = ({
   roles: ["client" | "server", "client" | "server"];
   ignoredBySecond?: number[];
 }) => {
+  /** Every packet either endpoint sent, in send order, as its chunk types. */
+  const packets: { from: "first" | "second"; types: number[] }[] = [];
   const transports = createMemoryTransportPair({
-    dropClient: (buf) =>
-      packetChunkTypes(buf).some((type) => ignoredBySecond.includes(type)),
+    dropClient: (buf) => {
+      const types = packetChunkTypes(buf);
+      packets.push({ from: "first", types });
+      return types.some((type) => ignoredBySecond.includes(type));
+    },
+    dropServer: (buf) => {
+      packets.push({ from: "second", types: packetChunkTypes(buf) });
+      return false;
+    },
   });
   const create = (role: "client" | "server", transport: MemoryTransport) =>
     role === "client" ? SCTP.client(transport) : SCTP.server(transport);
@@ -441,7 +547,7 @@ export const createSctpEndpointPair = ({
     transports.client.close();
     transports.server.close();
   };
-  return { first, second, connected, stop };
+  return { first, second, connected, stop, packets };
 };
 
 /** Arrange: chunk types an old werift initiator ignores. */
@@ -457,7 +563,9 @@ export const LEGACY_INITIATOR_IGNORED = [InitChunk.type, CookieEchoChunk.type];
 export const createLossyEndpointPair = (
   roles: ["client" | "server", "client" | "server"],
 ) => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+  });
   const control = {
     dropIf: undefined as (() => boolean) | undefined,
     wire: [] as { tag: number; chunks: Chunk[] }[],
@@ -677,7 +785,9 @@ export const createLossyPrSctpPair = async () => {
     dropClient: recorder.drop,
     dropServer: serverRecorder.drop,
   });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+  });
 
   const stop = async () => {
     vi.useRealTimers();
@@ -843,11 +953,14 @@ export const observeCongestionControl = (sctp: SCTP) => {
     }
     t3();
   };
-  const send = sender.sendChunk.bind(sender);
-  sender.sendChunk = (chunk: Chunk) => {
-    if (chunk instanceof DataChunk && chunk.sentCount === 1) {
+  // Observed where the sender decides to send a chunk (it counts it in
+  // flight), not at the transport: chunks of one transmission are bundled
+  // and handed to the transport together after all of them were decided.
+  const increase = sender.flightSizeIncrease.bind(sender);
+  sender.flightSizeIncrease = (chunk: DataChunk) => {
+    if (chunk.sentCount === 0 && !chunk.inFlight) {
       counts.newData++;
-      // The chunk is already counted in flight: the others were below cwnd.
+      // The chunk is not counted in flight yet: the others must be below cwnd.
       const others = ([...sender.sentQueue] as DataChunk[])
         .filter((c) => c.inFlight && c !== chunk)
         .reduce((sum, c) => sum + dataChunkWireSize(c.userData.length), 0);
@@ -857,7 +970,7 @@ export const observeCongestionControl = (sctp: SCTP) => {
         );
       }
     }
-    return send(chunk);
+    return increase(chunk);
   };
   return { violations, counts };
 };
@@ -1018,5 +1131,237 @@ export const createEstablishedMockSctp = ({
       sentReconfigParams(sent, OutgoingSSNResetRequestParam.type).map((body) =>
         OutgoingSSNResetRequestParam.parse(body),
       ),
+  };
+};
+
+/**
+ * The `serializePacket` of before the single-allocation rewrite, kept as the
+ * oracle of its byte output: a common header, the checksum over the packet
+ * with a zero checksum field, then the header, checksum and chunk again.
+ */
+export function legacySerializePacket(
+  sourcePort: number,
+  destinationPort: number,
+  verificationTag: number,
+  chunk: Chunk,
+) {
+  const header = Buffer.alloc(8);
+  header.writeUInt16BE(sourcePort, 0);
+  header.writeUInt16BE(destinationPort, 2);
+  header.writeUInt32BE(verificationTag, 4);
+  const body = chunk.bytes;
+  const checksum = crc32c(Buffer.concat([header, Buffer.alloc(4), body]));
+  const checkSumBuf = Buffer.alloc(4);
+  checkSumBuf.writeUInt32LE(checksum, 0);
+  return Buffer.concat([header, checkSumBuf, body]);
+}
+
+/**
+ * The legacy `Chunk.bytes` (header, body, one zero byte per padding byte),
+ * so tests can tell the single-allocation chunk encoders produce the same
+ * bytes.
+ */
+export function legacyChunkBytes(type: number, flags: number, body: Buffer) {
+  const header = Buffer.alloc(4);
+  header.writeUInt8(type, 0);
+  header.writeUInt8(flags, 1);
+  header.writeUInt16BE(body.length + 4, 2);
+  const pad = (4 - (body.length % 4)) % 4;
+  return Buffer.concat([header, body, Buffer.alloc(pad)]);
+}
+
+// # oracle of the chunk-per-packet transmit (before bundling)
+
+const legacyLog = (..._args: unknown[]) => {};
+
+/**
+ * `SCTP.transmitOnce` as it was before bundling (each chunk its own packet,
+ * sent and awaited one by one; FORWARD-TSN in a packet of its own first),
+ * copied verbatim apart from `this` and the logger. The oracle the bundling
+ * comparison runs against: `installLegacyTransmit` puts it on an instance.
+ */
+async function legacyTransmitOnce(this: any): Promise<void> {
+  if (this.isStopped) return;
+  // """
+  // Transmit outbound data.
+  // """
+
+  // # send FORWARD TSN
+  // Never to a peer without PR-SCTP (RFC 3758 §3.3), e.g. one that stopped
+  // announcing it on a restart after this FORWARD-TSN was built.
+  if (
+    this.forwardTsnChunk &&
+    this.forwardTsnPending &&
+    this.remotePartialReliability
+  ) {
+    this.forwardTsnPending = false;
+    await this.sendChunk(this.forwardTsnChunk).catch((err: Error) => {
+      legacyLog("send forwardTsn failed", err.message);
+    });
+
+    if (!this.timer3Handle) {
+      this.timer3Start();
+    }
+  }
+
+  const burstSize =
+    this.fastRecoveryExit != undefined
+      ? 2 * this.maxPayloadSize
+      : 4 * this.maxPayloadSize;
+  const cwnd = Math.min(this.flightSize + burstSize, this.cwnd);
+
+  // Set when expired data is abandoned here, so the FORWARD-TSN goes out.
+  let abandoned = false;
+  let retransmitEarliest = true;
+  if (this.retransmitCount > 0) {
+    for (const dataChunk of this.sentQueue) {
+      if (dataChunk.retransmit && (dataChunk.acked || dataChunk.abandoned)) {
+        // Acked or abandoned after being marked; nothing to resend.
+        this.setRetransmitPending(dataChunk, false);
+      }
+      if (dataChunk.retransmit) {
+        // The lifetime may have run out while the chunk waited for cwnd.
+        if (this.isExpired(dataChunk) && this.maybeAbandon(dataChunk)) {
+          abandoned = true;
+          continue;
+        }
+        if (this.fastRecoveryTransmit) {
+          this.fastRecoveryTransmit = false;
+        } else if (this.flightSize >= cwnd) {
+          break;
+        }
+        this.flightSizeIncrease(dataChunk);
+
+        dataChunk.misses = 0;
+        this.setRetransmitPending(dataChunk, false);
+        dataChunk.reneged = false;
+        dataChunk.sentCount++;
+        await this.sendChunk(dataChunk).catch((err: Error) => {
+          legacyLog("send data failed", err.message);
+        });
+
+        if (retransmitEarliest) {
+          this.timer3Restart();
+        }
+      }
+      retransmitEarliest = false;
+    }
+  }
+  // Nothing is left to resend (for example it expired while waiting for
+  // cwnd), so the Fast Retransmit allowance must not outlive it.
+  if (this.retransmitCount === 0) this.fastRecoveryTransmit = false;
+
+  // Drain queued outbound DATA; retransmission pacing is controlled by RTO/T3.
+  while (this.outboundQueue.length > 0) {
+    const chunk = this.outboundQueue.peek()!;
+    // A message that expired while waiting for cwnd/rwnd is never sent; its
+    // TSNs are already assigned, so it is abandoned and skipped by FORWARD-TSN.
+    // A message the expiry timer already abandoned in place goes the same way.
+    if (chunk.abandoned || this.isExpired(chunk)) {
+      this.outboundQueue.shift();
+      this.sentQueue.push(chunk);
+      this.resolveSendWaiters(chunk, SctpSendResult.abandoned);
+      this.abandonMessage(this.sentQueue.length - 1);
+      abandoned = true;
+      continue;
+    }
+    if (this.flightSize >= cwnd || this.peerRwnd <= 0) {
+      break;
+    }
+    if (chunk.bookSize > this.peerRwnd && this.flightSize > 0) {
+      break;
+    }
+    this.outboundQueue.shift();
+
+    this.sentQueue.push(chunk);
+    this.resolveSendWaiters(chunk, SctpSendResult.sent);
+    this.flightSizeIncrease(chunk);
+
+    // # update counters
+    chunk.sentCount++;
+    chunk.sentTime = Date.now() / 1000;
+
+    await this.sendChunk(chunk).catch((err: Error) => {
+      legacyLog("send data outboundQueue failed", err.message);
+    });
+    if (!this.timer3Handle) {
+      this.timer3Start();
+    }
+  }
+  if (abandoned) {
+    this.updateAdvancedPeerAckPoint();
+    // Send the FORWARD-TSN in the next round of transmit().
+    if (this.forwardTsnPending) this.transmitRequested = true;
+  }
+  if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
+  this.flush.execute();
+}
+
+/** Arrange: makes `sctp` transmit as before bundling (`legacyTransmitOnce`). */
+export const installLegacyTransmit = (sctp: SCTP) => {
+  (sctp as any).transmitOnce = legacyTransmitOnce;
+};
+
+/**
+ * Arrange: an ESTABLISHED client SCTP (peer cumulative TSN 100, PR-SCTP on)
+ * on a controlled transport, for looking at what each sent packet bundles.
+ * `inject` delivers chunks from the peer, one packet each, through the
+ * regular receive path.
+ */
+export const createBundlingSctp = ({ mtu }: { mtu?: number } = {}) => {
+  const control = createControlledTransport();
+  const sctp = SCTP.client(control.transport, 5000, { mtu });
+  sctp.setRemotePort(5001);
+  const internal = sctp as any;
+  internal.associationState = SCTP_STATE.ESTABLISHED;
+  internal.lastReceivedTsn = 100;
+  sctp.remotePartialReliability = true;
+  const inject = async (chunk: Chunk) => {
+    await internal.handleData(
+      serializePacket(5001, 5000, internal.localVerificationTag, chunk),
+    );
+  };
+  /** The chunks of every packet sent from index `from` on. */
+  const packets = (from = 0) =>
+    control.sent.slice(from).map((packet) => parsePacket(packet)[3]);
+  const dispose = async () => {
+    control.release();
+    internal.timer3Cancel();
+    internal.timerReconfigCancel();
+    internal.heartbeatCancel();
+    await sctp.stop();
+  };
+  /**
+   * Act: send() several messages in the same tick (as a DataChannel burst),
+   * each `[size, options]`, and record each result as it settles.
+   */
+  const sendMessages = (messages: [number, Parameters<SCTP["send"]>[3]?][]) => {
+    const results: (SctpSendResult | undefined)[] = messages.map(
+      () => undefined,
+    );
+    const done = messages.map(([size, options], index) =>
+      sctp
+        .send(1, 53, Buffer.alloc(size, index + 1), options)
+        .then((result) => {
+          results[index] = result;
+        }),
+    );
+    return { results, done: Promise.all(done) };
+  };
+  /** Payload lengths of every DATA chunk sent, in sending order. */
+  const sentDataLengths = () =>
+    packets()
+      .flat()
+      .filter((chunk): chunk is DataChunk => chunk instanceof DataChunk)
+      .map((chunk) => chunk.userData.length);
+  return {
+    sctp,
+    internal,
+    control,
+    inject,
+    packets,
+    sendMessages,
+    sentDataLengths,
+    dispose,
   };
 };
