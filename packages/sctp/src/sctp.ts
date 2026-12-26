@@ -2218,7 +2218,6 @@ export class SctpAssociation {
     ordered: boolean,
   ): number {
     if (this.isStopped) return this.settledSend(SctpSendResult.discarded);
-    if (userData.length === 0) return this.settledSend(SctpSendResult.sent);
     const streamId = toWireUint(streamIdInput, UINT16_MAX);
     if (streamId === undefined) {
       throw new RangeError("streamId must be in the range 0-65535");
@@ -2227,6 +2226,7 @@ export class SctpAssociation {
     if (protocol === undefined) {
       throw new RangeError("ppId must be in the range 0-4294967295");
     }
+    if (userData.length === 0) return this.settledSend(SctpSendResult.sent);
     // NaN never expires, as `undefined`; a timer must not be armed for it.
     const expiry =
       expiryInput === undefined || Number.isNaN(expiryInput)
@@ -2462,8 +2462,12 @@ export class SctpAssociation {
     this.transmitRequested = false;
     // RFC 9260 §5.1: nothing but the COOKIE ECHO packet goes out before the
     // COOKIE ACK (transmitCookieEcho), and nothing at all before the INIT ACK.
+    // CLOSED is before the handshake here (a stop is isStopped): the peer
+    // would drop the DATA, and a partially reliable message is not resent.
+    // Test: tests/associationTimers.test.ts "a message sent before the handshake is sent once connected (%s, %s)"
     if (
       this.isStopped ||
+      this.associationState === SCTP_STATE.CLOSED ||
       this.associationState === SCTP_STATE.COOKIE_WAIT ||
       this.associationState === SCTP_STATE.COOKIE_ECHOED
     ) {

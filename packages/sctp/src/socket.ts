@@ -353,9 +353,20 @@ export class SCTP {
     try {
       operation();
       return this.outcome;
+    } catch (error) {
+      // The caller gets `error`; what was held for it is not lost silently.
+      this.logHeld(this.outcome);
+      throw error;
     } finally {
       this.outcome = outer;
       this.schedule();
+    }
+  }
+
+  /** Logs the exceptions of an outcome that another exception replaces. */
+  private logHeld(outcome: Outcome | undefined) {
+    for (const held of [outcome?.listenerError, outcome?.transmitError]) {
+      if (held) log("earlier exception", errorMessage(held.error));
     }
   }
 
@@ -630,14 +641,19 @@ export class SCTP {
   ): Promise<void> {
     const outcomes = [first];
     let rest: PartlyReceivedPacket | undefined = packet;
-    while (rest) {
-      const next: PartlyReceivedPacket = rest;
-      await microtasksDrained();
-      outcomes.push(
-        this.operate(() => {
-          rest = this.association.resumeReceive(next);
-        }),
-      );
+    try {
+      while (rest) {
+        const next: PartlyReceivedPacket = rest;
+        await microtasksDrained();
+        outcomes.push(
+          this.operate(() => {
+            rest = this.association.resumeReceive(next);
+          }),
+        );
+      }
+    } catch (error) {
+      for (const outcome of outcomes) this.logHeld(outcome);
+      throw error;
     }
     for (const outcome of outcomes) await this.settle(outcome);
   }

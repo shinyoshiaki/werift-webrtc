@@ -153,6 +153,8 @@ SCTP の association 1 つを 1 つのセッションとして動かす。プロ
 - 入力（`packet`・`send`・`reset_streams`・`timer`・`abort`・`start`）のたびに、`werift_sctp_poll_output` を空になるまで呼び、出力を 1 件ずつ処理してから次を取り出す。`packet` は取り出すときに作られる。`connected` の `state` を受けてすぐに送ったメッセージは、ハンドシェイクを終えるパケットに同乗する。
 - `werift_sctp_poll_timeout` が過ぎた時刻を返すのは、SACK を返す必要があるときである。すでに届いているパケットを先に渡すと、1 つの SACK で済む。
 - `werift_sctp_send` は ID を返し、`sendResult` が 1 回だけ届く。`sent` はネットワークに渡したことを示し、相手に届いたことは示さない。`abandoned` は `lifetime` で一度も送らずに諦めたもの、`discarded` は association が先に閉じたもの。
+- 接続前の `send` は接続まで待たせ、接続したときに送る（`sendResult` もそのときに届く）。
+- 長さ 0 の `send` は何も送らない。すぐに `sent` が届くが、相手には何も届かない。範囲外の `stream_id` は、長さ 0 でも `WERIFT_RESULT_INVALID_ARGUMENT` になる。
 - 送信のキューに上限はない。`sendResult` を待っている件数か量を host が制限する。
 - `lifetime`（ms）と `max_retransmits` は、負なら制限なし。両方とも、相手が PR-SCTP に対応しているときだけ効く。
 - `reset_streams` の引数は、stream ID（big-endian の `u16`）を並べたものである。相手が受け入れると `streamReset` が届く。相手から来たリセットの stream で自分も送っていれば、自分の向きもリセットする（DataChannel を閉じる手順、RFC 8831）。同じ stream のリセットが、両方の向きや 2 回以上で通知されることがある。

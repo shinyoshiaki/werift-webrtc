@@ -161,7 +161,7 @@ double werift_sctp_start(double id, double now_ms, uint32_t remote_port);
 /* An SCTP packet from the peer. A malformed one is dropped with an error output and WERIFT_RESULT_FAILED. */
 double werift_sctp_packet(double id, double now_ms, const uint8_t *packet, int64_t packet_len);
 
-/* Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP. */
+/* Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP. A message queued before the association is connected is sent once it is. Empty data sends nothing: its sendResult is sent at once and the peer receives nothing. */
 double werift_sctp_send(double id, double now_ms, uint32_t stream_id, uint32_t ppid, bool ordered, double lifetime_ms, double max_retransmits, const uint8_t *data, int64_t data_len);
 
 /* Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another. */

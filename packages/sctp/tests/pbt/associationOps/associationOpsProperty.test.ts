@@ -18,7 +18,9 @@ vi.mock("crypto", async (importOriginal) => {
  *   and it is undefined once a stop began,
  * - nothing is queued after `closed` (what already was, such as the ABORT of
  *   a stop, still follows it),
- * - every send() gets one result, and a reset completes once loss stops.
+ * - every send() gets one result, and a reset completes once loss stops,
+ * - on a path without loss, and without a stop, every message reported `sent`
+ *   arrives.
  *
  * CI runs `WERIFT_SCTP_ASSOCIATION_OPS_SEEDS` (default 300) seeds from
  * `WERIFT_SCTP_ASSOCIATION_OPS_SEED` (default 1), each
@@ -49,6 +51,17 @@ describe(
       },
     );
 
+    test.each(cases)(title("delivery without loss"), ({ seed }) => {
+      // Arrange / Act: 損失も切断もない経路で、接続の前後に送る
+      const { violations, counts } = runOperations(seed, steps, true);
+
+      // Assert: sent になったメッセージはすべて届く
+      expect(violations, replay(seed)).toEqual([]);
+      for (const [what, n] of Object.entries(counts)) {
+        coverage[what] = (coverage[what] ?? 0) + n;
+      }
+    });
+
     test.skipIf(seedSelected)("the seeds cover every kind of input", () => {
       // Assert: 接続・切断・保留・送信の各結果・リセットが起きている
       for (const what of [
@@ -60,6 +73,7 @@ describe(
         "result discarded",
         "reset outgoing",
         "reset incoming",
+        "delivery checked",
       ]) {
         expect(coverage[what] ?? 0, what).toBeGreaterThan(0);
       }

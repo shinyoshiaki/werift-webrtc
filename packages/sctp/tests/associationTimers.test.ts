@@ -207,6 +207,65 @@ describe("sctp association timers and lifecycle", () => {
     },
   );
 
+  test.each(
+    (["client", "server"] as const).flatMap((side) =>
+      (["reliable", "maxRetransmits: 0", "lifetime"] as const).map(
+        (reliability) => [side, reliability] as const,
+      ),
+    ),
+  )(
+    "a message sent before the handshake is sent once connected (%s, %s)",
+    (side, reliability) => {
+      // Arrange: server は開始済みで COOKIE ECHO をまだ受けていない
+      const pair = createPair();
+      const end = pair[side];
+      const peer = pair[side === "client" ? "server" : "client"];
+      pair.server.association.start(5000);
+      const id = end.association.send(
+        0,
+        53,
+        Buffer.from("early"),
+        reliability === "lifetime" ? pair.clock.now + 500 : undefined,
+        reliability === "maxRetransmits: 0" ? 0 : undefined,
+        true,
+      );
+      pair.drain(end);
+      expect(end.packets).toEqual([]);
+
+      // Act: 時間を進めずに接続する
+      pair.client.association.start(5000);
+      pair.carry();
+
+      // Assert: 再送を待たずに届き、sent になる
+      expect(peer.events.filter((e) => e.type === "message")).toHaveLength(1);
+      expect(end.events).toContainEqual({
+        type: "sendResult",
+        id,
+        result: "sent",
+      });
+    },
+  );
+
+  test("an empty send() with an out-of-range argument is rejected", () => {
+    // Arrange: 接続済み
+    const { client, connect } = createPair();
+    connect();
+    const before = client.association.nextSendId;
+
+    // Act / Assert: 早期の sent にせず拒否し、ID を使わない
+    expect(() =>
+      client.association.send(
+        70_000,
+        53,
+        Buffer.alloc(0),
+        undefined,
+        undefined,
+        true,
+      ),
+    ).toThrow(RangeError);
+    expect(client.association.nextSendId).toBe(before);
+  });
+
   test("a FORWARD-TSN that arrives before the peer's INIT is ignored", () => {
     // Arrange: 開始しただけで、INIT ACK を受け取っていない initiator
     const { client, drain, receive } = createPair();

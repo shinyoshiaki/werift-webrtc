@@ -67,7 +67,7 @@ unsafe extern "C" {
     pub fn werift_sctp_start(id: f64, now_ms: f64, remote_port: u32) -> f64;
     /// An SCTP packet from the peer. A malformed one is dropped with an error output and WERIFT_RESULT_FAILED.
     pub fn werift_sctp_packet(id: f64, now_ms: f64, packet: *const u8, packet_len: i64) -> f64;
-    /// Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP.
+    /// Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP. A message queued before the association is connected is sent once it is. Empty data sends nothing: its sendResult is sent at once and the peer receives nothing.
     pub fn werift_sctp_send(id: f64, now_ms: f64, stream_id: u32, ppid: u32, ordered: bool, lifetime_ms: f64, max_retransmits: f64, data: *const u8, data_len: i64) -> f64;
     /// Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another.
     pub fn werift_sctp_reset_streams(id: f64, now_ms: f64, stream_ids: *const u8, stream_ids_len: i64) -> f64;

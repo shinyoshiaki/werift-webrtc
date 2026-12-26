@@ -224,7 +224,7 @@
         ["data", "bytes"]
       ],
       "returns": "f64",
-      "doc": "Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP."
+      "doc": "Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP. A message queued before the association is connected is sent once it is. Empty data sends nothing: its sendResult is sent at once and the peer receives nothing."
     },
     {
       "export": "sctpResetStreams",

@@ -2234,7 +2234,9 @@ export class SCTP {
       if (this.isStopped) return;
       // RFC 9260 §5.1: nothing but the COOKIE ECHO packet goes out before the
       // COOKIE ACK (transmitCookieEcho), and nothing at all before the INIT ACK.
+      // Repeated from src: no DATA while CLOSED, before the handshake.
       if (
+        this.associationState === SCTP_STATE.CLOSED ||
         this.associationState === SCTP_STATE.COOKIE_WAIT ||
         this.associationState === SCTP_STATE.COOKIE_ECHOED
       ) {

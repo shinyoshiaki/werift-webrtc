@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { SackChunk, serializePacket } from "../src/chunk";
+import { CookieAckChunk, SackChunk, serializePacket } from "../src/chunk";
 import { debug } from "../src/imports/common";
 import { SCTP } from "../src/socket";
 import {
@@ -194,4 +194,71 @@ describe("SCTP receive / T3 error handling", () => {
       await sctp.stop();
     }
   });
+
+  test.each(["the same step", "a later step"])(
+    "a subscriber's exception is logged when %s of the packet throws",
+    async (where) => {
+      // Arrange: COOKIE ACK で connected になる開始側と、後ろで例外になる処理
+      const sctp = SCTP.client(createControlledTransport().transport, 5000);
+      await sctp.start(5001);
+      await receiveInitAck(sctp);
+      await settle();
+      sctp.stateChanged.connected.subscribe(() => {
+        throw new Error("state subscriber failed");
+      });
+      const internal = internalsOf(sctp);
+      const { association } = sctp as any;
+      vi.spyOn(association, "receiveDataChunk").mockImplementation(() => {
+        throw new Error("chunk failed");
+      });
+      const chunks = [
+        new CookieAckChunk(),
+        createDataChunk({ tsn: 1, ssn: 0, data: "a" }),
+      ];
+      if (where === "a later step") {
+        // COOKIE ACK の後で一度区切り、残りを次の回で処理させる
+        const receive = association.receive.bind(association);
+        vi.spyOn(association, "receive").mockImplementation(() => {
+          receive(
+            serializePacket(5001, 5000, internal.localVerificationTag, [
+              chunks[0],
+            ]),
+          );
+          return {} as any;
+        });
+        vi.spyOn(association, "resumeReceive").mockImplementation(() => {
+          throw new Error("chunk failed");
+        });
+      }
+      const lines: unknown[][] = [];
+      const output = vi
+        .spyOn(console, "log")
+        .mockImplementation((...args) => void lines.push(args));
+      const errorOutput = vi
+        .spyOn(console, "error")
+        .mockImplementation((...args) => void lines.push(args));
+      debug.enable("werift/sctp/sctp");
+      try {
+        // Act: パケットを受ける
+        const packet = serializePacket(
+          5001,
+          5000,
+          internal.localVerificationTag,
+          chunks,
+        );
+        await expect(async () => internal.handleData(packet)).rejects.toThrow(
+          "chunk failed",
+        );
+
+        // Assert: 置き換えられた購読者の例外も log に残る
+        expect(String(lines)).toContain("state subscriber failed");
+      } finally {
+        debug.disable();
+        output.mockRestore();
+        errorOutput.mockRestore();
+        vi.restoreAllMocks();
+        await sctp.stop();
+      }
+    },
+  );
 });

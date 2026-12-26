@@ -11,6 +11,7 @@ import { entropy } from "../associationOracle/entropy";
 /** Messages a lifetime is chosen from: fractions, zero and huge ones too. */
 const LIFETIMES = [0, 0.5, 1, 100, 100.5, 1_000.25, 70_000, 1e12, Infinity];
 const STEPS_OF_TIME = [0, 0.25, 1, 3.5, 10, 200, 999.75, 1_100, 5_000, 40_000];
+const SHORT_STEPS_OF_TIME = STEPS_OF_TIME.filter((step) => step <= 1_100);
 const START = 1_700_000_000_000;
 /** Each operation with how often it is chosen. */
 const OPERATIONS = [
@@ -31,6 +32,11 @@ const OPERATIONS = [
   Array.from({ length: weight as number }, () => name as string),
 );
 
+/** Without what ends an association or breaks its packets. */
+const LOSSLESS_OPERATIONS = OPERATIONS.filter(
+  (name) => !["beginStop", "close", "cancelStart", "remotePort"].includes(name),
+);
+
 type Side = {
   name: "a" | "b";
   association: SctpAssociation;
@@ -44,6 +50,15 @@ type Side = {
   queuedAtClose: number;
   /** IDs of the send() calls, and how often each got a result. */
   results: Map<number, number>;
+  /** ID and payload tag of the non-empty messages reported `sent`. */
+  sent: number[];
+  tags: Map<number, number>;
+  /** Streams a reset was ever asked for: the application may not reuse them. */
+  resetStreams: Set<number>;
+  /** Stream of each send() ID. */
+  streams: Map<number, number>;
+  /** Payload tags of the messages that arrived. */
+  received: Set<number>;
   resets: Set<number>;
 };
 
@@ -52,7 +67,16 @@ export type OpsResult = {
   counts: Record<string, number>;
 };
 
-export function runOperations(seed: number, steps: number): OpsResult {
+/**
+ * With `lossless`, the path is good from the start and nothing stops an
+ * association: every message reported `sent` then has to arrive, also one sent
+ * before the handshake with a limit on retransmissions.
+ */
+export function runOperations(
+  seed: number,
+  steps: number,
+  lossless = false,
+): OpsResult {
   entropy.random = seededRandom(seed * 7 + 1);
   const random: SeededRandom = seededRandom(seed);
   const violations: string[] = [];
@@ -61,7 +85,8 @@ export function runOperations(seed: number, steps: number): OpsResult {
     counts[what] = (counts[what] ?? 0) + 1;
   };
   let time = random.pick([0, 0.5, 1_000, 123_456.789]);
-  let lossy = true;
+  let lossy = !lossless;
+  let nextTag = 0;
 
   const roles = random.pick([
     [false, true],
@@ -72,7 +97,7 @@ export function runOperations(seed: number, steps: number): OpsResult {
   const side = (name: "a" | "b", isServer: boolean): Side => {
     const association = new SctpAssociation({
       // Sometimes a port that no packet header can hold.
-      port: random.chance(0.02) ? random.pick([-1, 70_000]) : 5000,
+      port: !lossless && random.chance(0.02) ? random.pick([-1, 70_000]) : 5000,
       isServer,
       now: () => START + time,
       monotonicNow: () => time,
@@ -87,6 +112,11 @@ export function runOperations(seed: number, steps: number): OpsResult {
       closed: false,
       queuedAtClose: 0,
       results: new Map(),
+      sent: [],
+      tags: new Map(),
+      resetStreams: new Set(),
+      streams: new Map(),
+      received: new Set(),
       resets: new Set(),
     };
   };
@@ -123,6 +153,9 @@ export function runOperations(seed: number, steps: number): OpsResult {
         } else if (event.type === "sendResult") {
           count(`result ${event.result}`);
           self.results.set(event.id, (self.results.get(event.id) ?? 0) + 1);
+          if (event.result === "sent") self.sent.push(event.id);
+        } else if (event.type === "message") {
+          self.received.add(event.data.readUInt32BE(0));
         } else if (event.type === "streamsReset") {
           count(`reset ${event.direction}`);
         }
@@ -184,7 +217,7 @@ export function runOperations(seed: number, steps: number): OpsResult {
 
   const operate = (self: Side) => {
     const { association } = self;
-    const operation = random.pick(OPERATIONS);
+    const operation = random.pick(lossless ? LOSSLESS_OPERATIONS : OPERATIONS);
     count(operation);
     switch (operation) {
       case "start":
@@ -192,10 +225,15 @@ export function runOperations(seed: number, steps: number): OpsResult {
         break;
       case "send": {
         const before = association.nextSendId;
+        const payload = Buffer.alloc(random.pick([0, 4, 100, 3_000]), 1);
+        const tag = nextTag++;
+        if (payload.length > 0) payload.writeUInt32BE(tag);
+        const stream = random.int(0, 4);
+        // send() may report the result before it returns: only after drain().
         const id = association.send(
-          random.int(0, 4),
+          stream,
           53,
-          Buffer.alloc(random.pick([0, 1, 100, 3_000]), 1),
+          payload,
           random.chance(0.4)
             ? START + time + random.pick(LIFETIMES)
             : undefined,
@@ -204,12 +242,15 @@ export function runOperations(seed: number, steps: number): OpsResult {
         );
         if (id !== before) violations.push(`${self.name}: send ID ${id}`);
         if (!self.results.has(id)) self.results.set(id, 0);
+        if (payload.length > 0) self.tags.set(id, tag);
+        self.streams.set(id, stream);
         break;
       }
       case "reset": {
         const streamId = random.int(0, 4);
         // Nothing is promised for a closed association.
         if (!association.isStopped) self.resets.add(streamId);
+        self.resetStreams.add(streamId);
         association.resetStreams([streamId]);
         break;
       }
@@ -221,10 +262,12 @@ export function runOperations(seed: number, steps: number): OpsResult {
         break;
       case "advance": {
         const next = association.nextTimeoutAt;
+        // Without loss, packets do not sit for longer than a State Cookie lives.
         time =
-          next !== undefined && next > time && random.chance(0.5)
+          !lossless && next !== undefined && next > time && random.chance(0.5)
             ? next
-            : time + random.pick(STEPS_OF_TIME);
+            : time +
+              random.pick(lossless ? SHORT_STEPS_OF_TIME : STEPS_OF_TIME);
         timeout(self);
         break;
       }
@@ -265,8 +308,20 @@ export function runOperations(seed: number, steps: number): OpsResult {
   // # The path gets well: no loss, nothing held, the host sleeps and wakes.
   lossy = false;
   for (const self of sides) self.association.setRemotePort(5000);
+  /** IDs of the non-empty messages reported `sent` that did not arrive. */
+  const undelivered = (self: Side) =>
+    self.sent.filter((id) => {
+      const tag = self.tags.get(id);
+      return (
+        tag !== undefined &&
+        !self.resetStreams.has(self.streams.get(id)!) &&
+        !peerOf(self).resetStreams.has(self.streams.get(id)!) &&
+        !peerOf(self).received.has(tag)
+      );
+    });
   const pending = (self: Side) =>
     [...self.results.values()].some((n) => n === 0) ||
+    (lossless && undelivered(self).length > 0) ||
     [...self.resets].some((id) => self.association.isOutgoingResetPending(id));
   // Only two ends that are both up, or closed, owe anything.
   const owes = (self: Side) =>
@@ -302,6 +357,15 @@ export function runOperations(seed: number, steps: number): OpsResult {
   }
 
   for (const self of sides) {
+    // A handshake that failed (a stale cookie) delivers nothing.
+    if (lossless && sides.every((end) => end.connected && !end.closed)) {
+      for (const id of self.sent) {
+        if (self.tags.has(id)) count("delivery checked");
+      }
+      for (const id of undelivered(self)) {
+        violations.push(`${self.name}: send ${id} was sent but never arrived`);
+      }
+    }
     for (const [id, n] of self.results) {
       if (n > 1) violations.push(`${self.name}: ${n} results for send ${id}`);
       // A closed association has settled every send.

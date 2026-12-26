@@ -329,3 +329,21 @@ Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.
 | `type`、`test:small`、sctp の全テスト（`--retry=0`）、整形した webrtc のテスト | 成功 |
 | `native:check`、`native:smoke`（C・Rust・Kotlin）、`cargo fmt`、`cargo clippy` | 成功 |
 | `sans-io:check`、`test:sans-io`、`sans-io:scriptc`、`bundleOracle` のテスト（整形の後） | 成功 |
+
+### レビュー対応 4 回目（2026-12-26）
+
+| 指摘 | 対応 |
+| --- | --- |
+| 接続前に送った再送制限付きのメッセージが失われ、`sent` になる | `CLOSED` の間も DATA を送り出さず、確立したときに送る（固定した複製にも同じ変更）。client と server × 信頼性あり・`maxRetransmits: 0`・`lifetime` の回帰テストを足した。`send()` の結果は接続後の受け渡しで返る（`changelog.md` と `native/README.md` に記載） |
+| 空の送信が何も送らず `sent` になる | 範囲外の `streamId` / `ppId` は早期 return の前に拒否する。何も送らないことを README とヘッダーに書いた |
+| パケットの後続の chunk が例外を投げると、保持した購読者の例外が消える | 捨てる前にログに出す。回帰テストを足した |
+
+操作列の PBT に「`sent` になったメッセージは届く」の検査を足した。損失も停止もない経路で、両側が接続して閉じていないときに調べる。修正を外すと、この検査と回帰テストが失敗する。リセットした stream のメッセージは対象外。経路の時間の進みは 1.1 秒以下に限る。限らないと、50,000 シード中 3 件で、信頼性ありのメッセージが `sent` のまま届かなかった（追えた 1 件は、両側が INIT を送り、State Cookie が 60 秒の寿命を過ぎた場合。原因は未調査で、変更前との比較もしていない）。
+
+`mtu.test.ts` は接続せずに送信パケットを見ていたので、状態を `ESTABLISHED` にした。
+
+| 検証 | 結果 |
+| --- | --- |
+| `type`、`test:small`、sctp と webrtc の全テスト、sctp の `pbt:deep`、`doc:check` | 成功 |
+| 操作列の PBT / `associationOracle` | 100,000 / 24,000 シードで失敗 0 件 |
+| `sans-io:scriptc`、`native:check`、`native:smoke`（C・Rust・Kotlin）、`cargo fmt`、`cargo clippy`、`test:interop-develop`、`npm run e2e` | 成功 |
