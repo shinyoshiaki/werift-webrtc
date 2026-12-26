@@ -265,12 +265,6 @@ export class DescriptionValidation {
     this.assertRecyclesOnlyStoppedMLines(remoteSdp);
     const newAssociations = this.planDtlsAssociations(remoteSdp);
     for (const [mediaIndex, media] of remoteSdp.media.entries()) {
-      if (!["audio", "video", "application"].includes(media.kind)) {
-        throw createWebRtcDomException(
-          "OperationError",
-          "Unsupported media kind",
-        );
-      }
       if (media.kind === "application" && media.port !== 0) {
         if (!media.sctpPort || media.sctpPort < 1 || media.sctpPort > 65535) {
           throw createWebRtcDomException("OperationError", "Invalid SCTP port");
