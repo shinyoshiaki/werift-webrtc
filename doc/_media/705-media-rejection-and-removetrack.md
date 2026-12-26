@@ -59,6 +59,20 @@ m=audio 9 UDP/TLS/RTP/SAVPF 111 (mid 1) m=audio 9 UDP/TLS/RTP/SAVPF 111  ← ans
 - 非ゼロ port の remote answer / pranswer が pending local offer と共通 codec を持たない場合、
   `InvalidAccessError` で拒否し、signaling state と descriptions を変更しない。
 
+### 未対応 media kind との違い (Issue #985)
+
+`audio` / `video` / `application` 以外の m-line も answer の同じ位置を port 0 で拒否するが、上の codec 不一致とは扱いが違う。
+
+| | 共通 codec のない audio / video | 未対応 kind |
+|--|--|--|
+| 拒否の決め方 | codec 交渉の結果 (`pendingRejection` → answer 確定で `rejected`) | remote offer の解析時に内部の port を 0 にする (`SDPManager.rejectUnsupportedMedia`) |
+| transceiver / transport | transceiver を作り、確定時に停止する | どちらも作らない |
+| 位置の再利用 | 同じ kind だけ | audio / video のどちらも (同じ kind の停止位置が先) |
+| BUNDLE tag のとき | tag のまま、受け入れた最初の member の ICE / DTLS を使う | 残りの member から tag を選ぶ (`groupTagOf`) |
+
+未対応 m-line に載った ICE 候補は、group の接続パラメータを決める m-line と ufrag が同じときだけ共有 transport に渡し
+(`candidateCarrierOf`)、それ以外は記録だけする。テストは `packages/webrtc/tests/issue/985.test.ts`。
+
 ### BUNDLE / transport / ICE
 
 - remote offer に対する transport の所有関係は、`bundlePolicy` によらず **offer の BUNDLE group だけ**で決まる
