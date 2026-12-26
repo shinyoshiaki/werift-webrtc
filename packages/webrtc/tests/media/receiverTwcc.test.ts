@@ -29,7 +29,7 @@ describe("ReceiverTWCC", () => {
     rx.twccRunning = false;
   });
 
-  test("報告済みの番号に遅れて届いた packet は再報告しない (dumb receiver)", () => {
+  test("未受信と報告した番号の遅着だけを訂正し、次の報告位置を維持する", () => {
     // Arrange
     const { rx, dtls } = makeReceiver();
 
@@ -38,16 +38,8 @@ describe("ReceiverTWCC", () => {
     rx.handleTWCC(102);
     (rx as any).sendTWCC();
     expect(dtls.sendRtcp).toHaveBeenCalledTimes(1);
-    const wire1 = (
-      (dtls.sendRtcp as any).mock.calls[0][0] as { serialize: () => Buffer }[]
-    )[0].serialize();
-    const [fb1] = RtcpPacketConverter.deSerialize(wire1) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const twcc1 = fb1.feedback as TransportWideCC;
-    expect(
-      twcc1.packetResults.map((r) => [r.sequenceNumber, r.received]),
-    ).toEqual([
+    // Assert: 101 は最初の報告では未受信
+    expect(reports(dtls)[0]).toEqual([
       [100, true],
       [101, false],
       [102, true],
@@ -60,20 +52,67 @@ describe("ReceiverTWCC", () => {
     rx.handleTWCC(103);
     (rx as any).sendTWCC();
 
-    // Assert: 報告済みの 101 は再報告せず（corrective feedback なし）、
-    //         次の feedback は frontier 103 から始まる
-    expect(dtls.sendRtcp).toHaveBeenCalledTimes(2);
-    const wire2 = (
-      (dtls.sendRtcp as any).mock.calls[1][0] as { serialize: () => Buffer }[]
-    )[0].serialize();
-    const [fb2] = RtcpPacketConverter.deSerialize(wire2) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const twcc2 = fb2.feedback as TransportWideCC;
-    expect(
-      twcc2.packetResults.map((r) => [r.sequenceNumber, r.received]),
-    ).toEqual([[103, true]]);
+    // Assert: 101 の訂正後も次の通常の報告は 103 から始まる
+    expect(dtls.sendRtcp).toHaveBeenCalledTimes(3);
+    expect(reports(dtls).slice(1)).toEqual([[[101, true]], [[103, true]]]);
     expect(rx.nextReportTsn).toBe(104);
+  });
+
+  function reports(dtls: ReturnType<typeof makeReceiver>["dtls"]) {
+    return dtls.sendRtcp.mock.calls.map(([packets]) => {
+      const packet = packets[0] as RtcpTransportLayerFeedback;
+      const [decoded] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
+        RtcpTransportLayerFeedback,
+      ];
+      return (decoded.feedback as TransportWideCC).packetResults.map((r) => [
+        r.sequenceNumber,
+        r.received,
+      ]);
+    });
+  }
+
+  test("周回をまたぐ遅着を一度だけ訂正し、既受信の番号を欠番に戻さない", () => {
+    // Arrange: 65534, 65535, 1 が未受信
+    const { rx, dtls } = makeReceiver();
+    for (const tsn of [65533, 0, 2]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Act: 遅着と重複を新しい到着と一緒に処理する
+    for (const tsn of [1, 0, 65535, 65534, 4]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+    for (const tsn of [65534, 1, 2]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Assert: 連続する訂正をまとめ、通常の報告では 3 の欠番を保持する
+    expect(reports(dtls).slice(1)).toEqual([
+      [
+        [65534, true],
+        [65535, true],
+      ],
+      [[1, true]],
+      [
+        [3, false],
+        [4, true],
+      ],
+    ]);
+    expect(rx.nextReportTsn).toBe(5);
+  });
+
+  test("訂正窓の外の遅着と報告開始前の番号は無視する", () => {
+    // Arrange: 101 と 102 の欠番を報告し、357 まで進める
+    const { rx, dtls } = makeReceiver();
+    for (const tsn of [100, 103]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+    rx.handleTWCC(357);
+    (rx as any).sendTWCC();
+
+    // Act: 直近 256 番号の境界をまたいで遅着させる
+    for (const tsn of [99, 101, 102]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Assert: 窓に残る 102 のみを訂正する
+    expect(reports(dtls).slice(2)).toEqual([[[102, true]]]);
+    expect(rx.nextReportTsn).toBe(358);
   });
 
   test("RunLength は 13bit 上限(8191)を超える run を分割する", () => {
