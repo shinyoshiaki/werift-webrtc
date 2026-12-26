@@ -1,14 +1,15 @@
 # sansio化とネイティブ対応の計画を適切にアップデートし実装進める（第 7 段階: SCTP の縦切り）
 
-表記: **[確認]** はコード・資料・実行で確かめた事実、**[提案]** はこの詳細化で選んだ設計、**[未確認]** は確かめていないこと。
+表記: **[確認]** はコード・資料・実行で確かめた事実、**[決定]** はユーザーが決めたこと、**[提案]** はこの詳細化で選んだ設計、**[未確認]** は確かめていないこと。
 
 調査: 2026-12-26、revision `2d2307895`（コードは `a05d1807e` と同じ。`develop` は `b37da4f70`）。
 
 ## 要点
 
-1. 計画書（`docs/design/sans-io-followup-plan.md`）の古い記述を直し、次の順番を **ICE → DTLS → SCTP から SCTP → ICE → DTLS に変える** **[提案]**。
+1. 計画書（`docs/design/sans-io-followup-plan.md`）の古い記述を直し、次の順番を **ICE → DTLS → SCTP から SCTP → ICE → DTLS に変える**。SCTP を先にすることは **[決定]**、その後の ICE → DTLS の順は従来どおり。
 2. 実装は SCTP の縦切り（計画の 7d と 7-N6）を行う。`packages/sctp` の処理を Sans-I/O の状態機械にし、JS の `SCTP` はそれを包む薄い I/O 層にする。同じ状態機械をネイティブライブラリに入れ、Rust から使えるようにする。
-3. 元の依頼は「計画の更新と実装」だけで、どの段階を実装するかの指定はない。SCTP を選んだのはこの詳細化の判断なので、変えたい場合は着手前に指定する（6 章）。
+3. **[決定]** JS とネイティブの実装は、可能な限り共通化する。プロトコルの判断は 1 つの状態機械にだけ書き、JS と Rust にはそれぞれの I/O だけを置く（3.2）。
+4. **[決定]** DCEP と Kotlin / Swift は次のチケットに回す。未マージの 38fc865c・e4c2b9ad は待たずに始める。
 
 ## 1. 目的と背景
 
@@ -92,8 +93,9 @@
 
 ### 2.5 範囲外
 
-- DCEP と DataChannel の状態管理。`packages/webrtc/src/transport/sctp.ts` で W3C の API と結びついているため、次のチケットに分け、計画書に候補として書く。
-- SCTP の Kotlin / Swift の API、ワーカー上の driver、UDP の I/O。SCTP は DTLS の上で動くので、DTLS の縦切りと一緒に決める **[提案]**。
+- **[決定]** DCEP と DataChannel の状態管理。`packages/webrtc/src/transport/sctp.ts` で W3C の API と結びついているため、次のチケットに分ける。計画書の候補に、同じ共通化の方針で行うことと合わせて書く。
+- **[決定]** SCTP の Kotlin / Swift の API。計画書の次の候補に書く。
+- ワーカー上の driver と UDP の I/O。SCTP は DTLS の上で動くので、DTLS の縦切りと一緒に決める **[提案]**。
 - 輻輳制御・SACK の頻度・ペーシングの変更（e4c2b9ad、c013dc82）、SNAP（38fc865c）、SCTP のセキュリティの修正（SEC-02・07・09・11）。
 - ICE と DTLS の状態機械、scriptc の版の更新。
 
@@ -112,6 +114,14 @@
 ### 3.2 `SctpAssociation` の形 **[提案]**
 
 - **置き場所**: 状態機械を `sctp.ts` に残し、`SCTP` を新しいファイル（`socket.ts`）に移す。未マージのチケットは `sctp.ts` の状態機械の部分を変えるので、取り込みの衝突を減らせる。`sctp.ts` はマーカー付きになり `socket.ts` を re-export できない。`packages/webrtc` が `sctp/src/sctp` から読む `SCTPStartCancelledError` などは `sctp.ts` に残す。
+- **共通化の境界** **[決定: 可能な限り共通化する]**。迷うものは状態機械に置く。I/O 層に残すのは、言語や実行環境に固有で共通化できないものだけとし、その理由をコメントに書く。
+
+| 置き場所 | 内容 |
+| --- | --- |
+| 共通（`SctpAssociation` と、それが使う `chunk.ts`・`param.ts`・`bundle.ts`） | 状態遷移、接続の開始と衝突の処理、輻輳制御、再送、SACK をいつ返すか、分割と再構成、期限と破棄、stream のリセット、timer の期限と満了時の処理、送信の結果、引数の範囲の検査 |
+| JS の I/O 層（`socket.ts`） | `Transport` の送受信、`Event` と Promise、`setTimeout` / `setImmediate`、microtask の待ち、`debug`、JS の値の変換（`Uint8Array` など） |
+| ネイティブの facade と Rust | セッションの番号、ABI の型の変換、例外を結果のコードに変えること、host の時刻を渡すこと |
+
 - **入力**: `receive(packet)`、`send(...)`（番号を返す）、`start()`、`resetStreams(ids)`、`handleTimeout()`、`abort()`、`close()`。
 - **出力**: `pollEvent()`、`pollPacket()`、`nextTimeoutAt`。
 - **時計**: 今は `Date.now()`（期限・cookie）と単調な時計（RTT・T3）を使い分けている。`TurnServerProtocol` の `now` と同じ形の optional の callback を 2 つ受け取り、読む位置と回数を保つ（`tests/sendClock.test.ts` が検査している）。ネイティブは両方に host の時刻を渡す。
@@ -152,14 +162,17 @@ I/O 層が守る順序は 1 つにまとめる。
 5. ネイティブの縦切り。
 6. 計測、文書、全体の確認。
 
-4 が 5 章の条件を満たせない場合は、3 までを成果として残し、結果を書いて方針を相談する。
+4 が 5 章の条件を満たせない場合は、3 までを成果として残し、結果を書いて方針を相談する。ネイティブ専用の SCTP を別に作って先へ進めることはしない。
 
 ## 4. 制約と注意点
 
 - **速さ**: `sctp.ts` は 1bf45505 と 1567fd23 で細かく調整されている。受信用配列と SACK の再利用、T3 の `Timeout` の再利用、割り当ての少ない送信経路を失わない。
 - **テスト**: 内部のフィールド（`timer3Handle`、`rto`、`cwnd` など）に触れるテストが `packages/sctp` と `packages/webrtc` にある。参照先を状態機械に付け替えるのはよいが、検査の内容は弱めない。timer の handle を直接見るテストは、期限の検査に書き換える。
 - **`packages/webrtc` が使う内部の値**: `reconfigQueue`（代入もある）、`reconfigRequest`、`associationState`、`onSackReceived`、`cancelStart`、`retransmitStartNow`、`startPassiveFallbackInit`、`sendWithCallback` などを `SCTP` に残す。
-- **未マージのチケット**: 38fc865c と e4c2b9ad を先にマージできれば、それを取り込んでから 3.4 の 4 に入る。
+- **未マージのチケット** **[決定: 待たずに始める]**: 38fc865c と e4c2b9ad のブランチは取り込まず、触らない。作業中にどちらかが `develop` に入ったら、次のように取り込む。
+  - プロトコルの変更は状態機械に入れ、JS とネイティブの両方に効かせる。
+  - 比較用に固定した変更前の実装（5 章）にも同じ変更を入れ、比較が意図した差で失敗しないようにする。
+  - このチケットが先にマージされた場合は、相手側が取り込む。移した先が分かるように、分割の対応（どの処理をどのファイルに置いたか）を PR に書く。
 - **メモリ**: CRC32c の表（約 17 KiB）が archive に入るので、instance 1 つの残留は約 51 KiB から約 68 KiB に増える見込み（計算値）。`examples/leak.rs` で測り、`native/README.md` の「約 51 KiB」を直す。
 - **[未確認]** RTCP の feedback だけの試験用 entry は、`--lib` は成功したが、リンクで未定義の symbol（`scr_promise_*`）が出た。原因は調べていない。7-N7 の着手前に調べることとして計画書に書く。
 - `packages/common/src` を変えるので、rtp の `test:browser` が要る（ルートの `AGENTS.md`）。Rust などが要る検査を `test:small` や `npm run ci` に入れない。
@@ -173,6 +186,7 @@ I/O 層が守る順序は 1 つにまとめる。
 ### Sans-I/O
 
 - [ ] `chunk.ts` と `sctp.ts` にマーカーが付き、`npm run sans-io:scriptc` が通る。
+- [ ] **共通化**: SCTP のプロトコルの処理が `SctpAssociation` 側にだけある。`socket.ts` は `chunk.ts`・`param.ts`・`bundle.ts` を実行時に import せず（テストで検査する）、`native/slices/sctp.mts` と Rust は 3.2 の表の内容だけを持つ。I/O 層に残した例外には理由のコメントがある。
 - [ ] クラスを要素にした `FifoQueue` の `shift()` と反復が、ネイティブで動く。修正前の `queue.ts` では、追加した実行の検査が失敗する。
 
 ### JS の動作
@@ -199,11 +213,13 @@ I/O 層が守る順序は 1 つにまとめる。
 - [ ] `npm run native:bench` の前後比較（TURN と SRTP が遅くなっていないこと）
 - [ ] `changelog.md`、`packages/sctp/README.md`、`native/README.md`、`native/AGENTS.md` が実装と一致し、結果をこのチケットに書いている
 
-## 6. 着手前に判断が分かれうる点
+## 6. 決定事項（2026-12-26、ユーザーが決定）
 
-どれも **[提案]** のまま進められる。変えたい場合だけ指定する。
+| 項目 | 決定 | 反映先 |
+| --- | --- | --- |
+| 実装する段階 | SCTP | 要点、2 章 |
+| JS も同じ状態機械に載せ替えるか | 載せ替える。実装は可能な限り共通化する | 3.2、3.4、5 章 |
+| DCEP と Kotlin / Swift | 次に回す | 2.5 |
+| 未マージの 38fc865c・e4c2b9ad | 待たずに始める | 4 章 |
 
-1. **実装する段階**: SCTP。ほかの候補は、ICE の状態機械（7-N4。規模が大きく、承認済みの 4 件と重なる）と、RTP / RTCP のメディアの縦切り（7-N7。JS の変更は少ないが、主線は進まない）。
-2. **JS も同じ状態機械に載せ替えること**: 載せ替えずにネイティブ専用に作ると JS の危険は減るが、SCTP の実装が 2 つになり、「ロジックを書き直さない」方針（計画書 8.1）に反する。
-3. **DCEP と Kotlin / Swift を次に回すこと**。
-4. **未マージの 38fc865c・e4c2b9ad を待つか**: 待たずに始められるが、後から入る側の取り込みに手間がかかる。
+着手前に決める必要のある点は残っていない。本文の **[提案]** は、そのまま進めてよい設計と合格の目安である。
