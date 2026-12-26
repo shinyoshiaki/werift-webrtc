@@ -16,6 +16,8 @@ import { microTime } from "../../utils";
 const log = debug("werift:packages/webrtc/media/receiver/receiverTwcc");
 
 const TWCC_SEQ_MOD = 0x10000;
+/** Retain only holes in the most recent 256 reported transport sequences. */
+const CORRECTION_WINDOW = 256;
 /** Max packets in one feedback window (below half the sequence space). */
 const MAX_FEEDBACK_SPAN = 0x7fff;
 /** Wire RunLengthChunk.runLength is 13 bits → max 8191. */
@@ -91,8 +93,8 @@ export function releaseTransportReceiverTWCC(
  * Feedback triggers: every 100ms (periodic) or when >10 packets are buffered.
  * Status chunks cover the full transport-sequence span (including gaps as
  * PacketNotReceived), including losses that straddle feedback boundaries via
- * {@link nextReportTsn}. Stays a dumb receiver: a packet arriving after its
- * sequence was already reported is not re-reported (no corrective feedback).
+ * {@link nextReportTsn}. Late arrivals can correct recent PacketNotReceived
+ * reports once without moving the forward cursor or repeating receipts.
  *
  * TSNs are unwrapped against the highest one received (pin
  * `RemoteEstimatorProxy` SeqNumUnwrapper): a jump of up to half the 16-bit
@@ -117,6 +119,7 @@ export class ReceiverTWCC {
   private nextReportExt?: number;
   /** Highest extended TSN received (unwrap reference). */
   private highestRecvExt?: number;
+  private readonly reportedMissing = new Set<number>();
 
   /**
    * Next transport sequence that should appear in feedback (16-bit).
@@ -129,6 +132,7 @@ export class ReceiverTWCC {
       : this.nextReportExt & 0xffff;
   }
   set nextReportTsn(tsn: number | undefined) {
+    this.reportedMissing.clear();
     this.nextReportExt = tsn === undefined ? undefined : this.unwrapTsn(tsn);
   }
 
@@ -182,9 +186,11 @@ export class ReceiverTWCC {
     const byExt = new Map<number, ExtensionInfo>();
     for (const e of entries) {
       const ext = e.ext ?? this.unwrapTsn(e.tsn);
-      // Late packets behind the cursor were already reported (as not
-      // received) and are dropped.
-      if (this.nextReportExt !== undefined && ext < this.nextReportExt) {
+      if (
+        this.nextReportExt !== undefined &&
+        ext < this.nextReportExt &&
+        !this.reportedMissing.delete(ext)
+      ) {
         continue;
       }
       byExt.set(ext, e);
@@ -194,6 +200,19 @@ export class ReceiverTWCC {
     let i = 0;
     while (i < pending.length) {
       const first = pending[i]!;
+      // Correct contiguous runs separately. Spanning a previously received
+      // packet would incorrectly mark it missing in the new report.
+      if (this.nextReportExt !== undefined && first < this.nextReportExt) {
+        const start = i++;
+        while (
+          i < pending.length &&
+          pending[i]! < this.nextReportExt &&
+          pending[i] === pending[i - 1]! + 1
+        )
+          i++;
+        this.sendFeedbackWindow(first, i - start, byExt);
+        continue;
+      }
       // Continue from the cursor unless the gap alone fills a window.
       const base =
         this.nextReportExt !== undefined &&
@@ -204,6 +223,13 @@ export class ReceiverTWCC {
       while (i < pending.length && pending[i]! - base < MAX_FEEDBACK_SPAN) {
         last = pending[i]!;
         i++;
+      }
+      // Holes are inserted in sequence order. Expire only the old prefix,
+      // even when a long loss makes the forward cursor jump.
+      const cutoff = last + 1 - CORRECTION_WINDOW;
+      for (const missing of this.reportedMissing) {
+        if (missing >= cutoff) break;
+        this.reportedMissing.delete(missing);
       }
       this.sendFeedbackWindow(base, last - base + 1, byExt);
       this.nextReportExt = last + 1;
@@ -255,6 +281,9 @@ export class ReceiverTWCC {
     for (let offset = 0; offset < packetStatusCount; offset++) {
       const info = lookup(offset);
       if (!info) {
+        if (offset >= packetStatusCount - CORRECTION_WINDOW) {
+          this.reportedMissing.add(base + offset);
+        }
         statuses.push({
           received: false,
           status: PacketStatus.TypeTCCPacketNotReceived,
