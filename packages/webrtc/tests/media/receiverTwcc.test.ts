@@ -29,6 +29,29 @@ describe("ReceiverTWCC", () => {
     rx.twccRunning = false;
   });
 
+  test("重複を除く 11 個ごとに報告し、途中の送信で件数をリセットする", () => {
+    // Arrange
+    const { rx, dtls } = makeReceiver();
+
+    // Act: 途中で周期送信し、折り返しをまたいで重複を含む 10 個を受信する
+    rx.handleTWCC(65530);
+    (rx as any).sendTWCC();
+    for (const tsn of [65531, 65532, 65533, 65534, 0, 65535, 0, 1, 2, 3, 4]) {
+      rx.handleTWCC(tsn);
+    }
+
+    // Assert: 重複では送信しない
+    expect(dtls.sendRtcp).toHaveBeenCalledTimes(1);
+
+    // Act: 11 個目と次の報告区間の先頭を受信する
+    rx.handleTWCC(5);
+    rx.handleTWCC(6);
+
+    // Assert: 5 までを報告し、6 は次の区間に残る
+    expect(dtls.sendRtcp).toHaveBeenCalledTimes(2);
+    expect(rx.nextReportTsn).toBe(6);
+  });
+
   test("報告済みの番号に遅れて届いた packet は再報告しない (dumb receiver)", () => {
     // Arrange
     const { rx, dtls } = makeReceiver();
@@ -219,6 +242,37 @@ describe("ReceiverTWCC", () => {
     // 15*64 = 960ms base; first arrival ~1000ms → ~40ms delta
     expect(results[0].receivedAtMs).toBeGreaterThanOrEqual(960);
     expect(results[0].receivedAtMs).toBeLessThan(1010);
+  });
+
+  test("250µs 未満の間隔と逆順到着でも受信時刻の丸め誤差が累積しない", () => {
+    // Arrange: 64ms 境界からの経過時間。末尾の 2 パケットは逆順で到着する。
+    const { rx, dtls } = makeReceiver();
+    const arrivals = [
+      0, 249, 498, 747, 996, 1245, 1494, 1743, 1992, 2241, 2490, 2600, 2710,
+      610, 125,
+    ];
+    for (const [tsn, us] of arrivals.entries()) {
+      rx.extensionInfo[tsn] = { tsn, timestamp: 960_000n + BigInt(us) };
+    }
+
+    // Act: 送信した RTCP を復号し、受信側と同じ手順で時刻を復元する。
+    (rx as any).sendTWCC();
+    const [packet] = dtls.sendRtcp.mock
+      .calls[0][0] as RtcpTransportLayerFeedback[];
+    const [decoded] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
+      RtcpTransportLayerFeedback,
+    ];
+    const feedback = decoded.feedback as TransportWideCC;
+
+    // Assert: 各パケットの誤差は量子化幅の半分以内に収まる。
+    expect(feedback.recvDeltas).toHaveLength(arrivals.length);
+    let reconstructed = feedback.referenceTime * 64_000;
+    for (const [index, delta] of feedback.recvDeltas.entries()) {
+      reconstructed += delta.delta;
+      expect(
+        Math.abs(reconstructed - (960_000 + arrivals[index])),
+      ).toBeLessThanOrEqual(125);
+    }
   });
 
   test("同一 DTLS の interleaved TSN は PacketNotReceived にしない", async () => {

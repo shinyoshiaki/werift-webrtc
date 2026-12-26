@@ -15,6 +15,7 @@ import { microTime } from "../../utils";
 
 const log = debug("werift:packages/webrtc/media/receiver/receiverTwcc");
 
+const DELTA_TICK_US = 250;
 const TWCC_SEQ_MOD = 0x10000;
 /** Max packets in one feedback window (below half the sequence space). */
 const MAX_FEEDBACK_SPAN = 0x7fff;
@@ -109,6 +110,7 @@ export class ReceiverTWCC {
   extensionInfo: {
     [tsn: number]: ExtensionInfo;
   } = {};
+  private pendingCount = 0;
   /** Periodic 100ms loop runs while true (enabled in constructor). */
   twccRunning = true;
   /** uint8 */
@@ -160,9 +162,10 @@ export class ReceiverTWCC {
       timestamp: microTime(),
       ext,
     };
+    if (this.extensionInfo[tsn] === undefined) this.pendingCount++;
     this.extensionInfo[tsn] = info;
 
-    if (Object.keys(this.extensionInfo).length > 10) {
+    if (this.pendingCount > 10) {
       this.sendTWCC();
     }
   }
@@ -177,6 +180,7 @@ export class ReceiverTWCC {
   private sendTWCC() {
     const entries = Object.values(this.extensionInfo);
     this.extensionInfo = {};
+    this.pendingCount = 0;
     if (entries.length === 0) return;
 
     const byExt = new Map<number, ExtensionInfo>();
@@ -250,7 +254,7 @@ export class ReceiverTWCC {
     );
     const referenceTimeUs =
       BigInt(referenceTimeUnits) * 64n * 1000n; /* microseconds */
-    let prevRecvUs = referenceTimeUs;
+    let reconstructedUs = 0;
 
     for (let offset = 0; offset < packetStatusCount; offset++) {
       const info = lookup(offset);
@@ -262,13 +266,14 @@ export class ReceiverTWCC {
         continue;
       }
 
-      const deltaUs = Number(info.timestamp - prevRecvUs);
-      prevRecvUs = info.timestamp;
-
+      // Measure from the time the peer reconstructs so rounding errors do not
+      // accumulate. parseDelta floors to ticks, so add half a tick to round.
+      const arrivalUs = Number(info.timestamp - referenceTimeUs);
       const recvDelta = new RecvDelta({
-        delta: deltaUs,
+        delta: arrivalUs - reconstructedUs + DELTA_TICK_US / 2,
       });
       recvDelta.parseDelta();
+      reconstructedUs += recvDelta.delta * DELTA_TICK_US;
       recvDeltas.push(recvDelta);
 
       statuses.push({
