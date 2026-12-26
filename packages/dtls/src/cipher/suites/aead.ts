@@ -1,8 +1,9 @@
 import {
-  type CipherChaCha20Poly1305Types,
   type CipherGCMTypes,
   createCipheriv,
   createDecipheriv,
+  createSecretKey,
+  type KeyObject,
 } from "crypto";
 
 import { dumpBuffer } from "../../helper";
@@ -19,33 +20,10 @@ const err = debug(
   "werift-dtls : packages/dtls/src/cipher/suites/aead.ts : err",
 );
 
-const CHACHA20_POLY1305 = "chacha20-poly1305";
-
-// Both branches make the same call at runtime. The comparison only narrows
-// the union, so TypeScript picks the ChaCha20-Poly1305 or the GCM overload of
-// `node:crypto` (a union matches neither, and a cast would hide a wrong name).
-// The same applies to createAeadDecipheriv below.
-function createAeadCipheriv(
-  algorithm: CipherGCMTypes | CipherChaCha20Poly1305Types,
-  key: Buffer,
-  nonce: Buffer,
-  authTagLength: number,
-) {
-  return algorithm === CHACHA20_POLY1305
-    ? createCipheriv(algorithm, key, nonce, { authTagLength })
-    : createCipheriv(algorithm, key, nonce, { authTagLength });
-}
-
-function createAeadDecipheriv(
-  algorithm: CipherGCMTypes | CipherChaCha20Poly1305Types,
-  key: Buffer,
-  nonce: Buffer,
-  authTagLength: number,
-) {
-  return algorithm === CHACHA20_POLY1305
-    ? createDecipheriv(algorithm, key, nonce, { authTagLength })
-    : createDecipheriv(algorithm, key, nonce, { authTagLength });
-}
+// node:crypto types the GCM and ChaCha20-Poly1305 overloads separately; both
+// take the same (algorithm, key, nonce, options) arguments, so calls narrow to
+// the GCM overload below.
+type AeadOptions = { authTagLength: number };
 
 /**
  * How a DTLS 1.2 AEAD record builds its per-record nonce.
@@ -83,6 +61,23 @@ export default class AEADCipher extends Cipher {
   clientNonce?: Buffer;
   serverNonce?: Buffer;
 
+  /**
+   * `createSecretKey()` of `clientWriteKey` / `serverWriteKey`, made once per
+   * key instead of converting the Buffer key on every record. `source` is the
+   * Buffer the key object was made from: assigning a new write key (a new
+   * `init()`, or a direct assignment) makes the next record rebuild it, so a
+   * replaced key is never used again.
+   */
+  private clientKeyObject?: { source: Buffer; key: KeyObject };
+  private serverKeyObject?: { source: Buffer; key: KeyObject };
+  /** Scratch AAD (13 bytes); `setAAD` copies it before the next record. */
+  private readonly additionalData = Buffer.alloc(13);
+  /** Reused option objects: node:crypto reads them synchronously. */
+  private readonly cipherOptions: AeadOptions = { authTagLength: 0 };
+  private readonly aadOptions = { plaintextLength: 0 };
+  /** Scratch nonce for the xor scheme (RFC 7905), reused per record. */
+  private xorNonceScratch?: Buffer;
+
   constructor() {
     super();
   }
@@ -109,44 +104,99 @@ export default class AEADCipher extends Cipher {
   }
 
   /**
+   * Protected fragment length produced for `plaintextLength` bytes.
+   * @internal
+   */
+  encryptedLength(plaintextLength: number) {
+    const explicitNonceLength =
+      this.nonceScheme === AeadNonceScheme.xor ? 0 : this.nonceExplicitLength;
+    return explicitNonceLength + plaintextLength + this.authTagLength;
+  }
+
+  /**
    * Encrypt message.
    */
   encrypt(type: SessionTypes, data: Buffer, header: CipherHeader) {
+    const out = Buffer.allocUnsafe(this.encryptedLength(data.length));
+    this.encryptInto(type, data, header, out, 0);
+    return out;
+  }
+
+  /**
+   * Encrypt `data` into `target` at `offset` as
+   * `explicit nonce ‖ ciphertext ‖ tag`, without a temporary output Buffer.
+   * Returns the number of bytes written.
+   * @internal
+   */
+  encryptInto(
+    type: SessionTypes,
+    data: Buffer,
+    header: CipherHeader,
+    target: Buffer,
+    offset = 0,
+  ) {
     const isClient = type === SessionType.CLIENT;
     const iv = isClient ? this.clientNonce : this.serverNonce;
-    const writeKey = isClient ? this.clientWriteKey : this.serverWriteKey;
+    const writeKey = this.keyObject(isClient);
     if (!iv || !writeKey) throw new Error();
 
     let nonce: Buffer;
-    let explicitNonce: Buffer;
+    let explicitNonceLength = 0;
     if (this.nonceScheme === AeadNonceScheme.xor) {
-      nonce = this.xorNonce(iv, header);
-      explicitNonce = Buffer.alloc(0);
+      nonce = this.writeXorNonce(iv, header);
     } else {
       iv.writeUInt16BE(header.epoch, this.nonceImplicitLength);
       iv.writeUIntBE(header.sequenceNumber, this.nonceImplicitLength + 2, 6);
       nonce = iv;
-      explicitNonce = iv.subarray(this.nonceImplicitLength);
+      explicitNonceLength = this.nonceExplicitLength;
     }
 
-    const additionalBuffer = this.encodeAdditionalBuffer(header, data.length);
-
-    const cipher = createAeadCipheriv(
-      this.blockAlgorithm!,
+    this.cipherOptions.authTagLength = this.authTagLength;
+    const cipher = createCipheriv(
+      this.blockAlgorithm! as CipherGCMTypes,
       writeKey,
       nonce,
-      this.authTagLength,
+      this.cipherOptions,
     );
 
-    cipher.setAAD(additionalBuffer, {
-      plaintextLength: data.length,
-    });
+    this.aadOptions.plaintextLength = data.length;
+    cipher.setAAD(
+      this.writeAdditionalData(header, data.length),
+      this.aadOptions,
+    );
 
     const headPart = cipher.update(data);
     const finalPart = cipher.final();
     const authTag = cipher.getAuthTag();
 
-    return Buffer.concat([explicitNonce, headPart, finalPart, authTag]);
+    let written = offset;
+    if (explicitNonceLength > 0) {
+      written += iv.copy(
+        target,
+        written,
+        this.nonceImplicitLength,
+        this.nonceImplicitLength + explicitNonceLength,
+      );
+    }
+    written += headPart.copy(target, written);
+    written += finalPart.copy(target, written);
+    written += authTag.copy(target, written);
+    return written - offset;
+  }
+
+  /**
+   * The key object of the client (`true`) or server write key, rebuilt when
+   * the Buffer key was replaced since it was made.
+   */
+  private keyObject(client: boolean): KeyObject | undefined {
+    const source = client ? this.clientWriteKey : this.serverWriteKey;
+    if (!source) return undefined;
+    const cached = client ? this.clientKeyObject : this.serverKeyObject;
+    if (cached?.source === source) return cached.key;
+    const made = { source, key: createSecretKey(source) };
+    if (client) this.clientKeyObject = made;
+    else this.serverKeyObject = made;
+    return made.key;
   }
 
   /**
@@ -155,25 +205,41 @@ export default class AEADCipher extends Cipher {
    */
   // Test: tests/cipher/chacha.test.ts "the nonce is write_IV XOR (epoch ‖ sequence_number) as in RFC 7905 (%s)"
   xorNonce(writeIv: Buffer, header: CipherHeader) {
-    const nonce = Buffer.from(writeIv);
+    return this.xorNonceInPlace(Buffer.from(writeIv), header);
+  }
+
+  /** The xor-scheme nonce in the reusable per-cipher scratch buffer. */
+  private writeXorNonce(writeIv: Buffer, header: CipherHeader) {
+    const scratch = this.xorNonceScratch;
+    const nonce =
+      scratch && scratch.length === writeIv.length
+        ? scratch
+        : (this.xorNonceScratch = Buffer.allocUnsafe(writeIv.length));
+    writeIv.copy(nonce, 0);
+    return this.xorNonceInPlace(nonce, header);
+  }
+
+  private xorNonceInPlace(nonce: Buffer, header: CipherHeader) {
     const offset = nonce.length - 8;
     nonce.writeUInt16BE(nonce.readUInt16BE(offset) ^ header.epoch, offset);
-    const seq = Buffer.alloc(6);
-    seq.writeUIntBE(header.sequenceNumber, 0, 6);
-    for (let i = 0; i < 6; i++) nonce[offset + 2 + i] ^= seq[i];
+    // XOR the 48-bit sequence number in place, high 16 bits then low 32 bits.
+    const seq = header.sequenceNumber;
+    const high = Math.floor(seq / 0x100000000);
+    nonce.writeUInt16BE(nonce.readUInt16BE(offset + 2) ^ high, offset + 2);
+    nonce.writeUInt32BE(
+      (nonce.readUInt32BE(offset + 4) ^ seq) >>> 0,
+      offset + 4,
+    );
     return nonce;
   }
 
   encodeAdditionalBuffer(header: CipherHeader, dataLength: number) {
-    const additionalBuffer = Buffer.alloc(13);
+    return writeAdditionalData(Buffer.alloc(13), header, dataLength);
+  }
 
-    additionalBuffer.writeUInt16BE(header.epoch, 0);
-    additionalBuffer.writeUintBE(header.sequenceNumber, 2, 6);
-    additionalBuffer.writeUInt8(header.type, 8);
-    additionalBuffer.writeUInt16BE(header.version, 9);
-    additionalBuffer.writeUInt16BE(dataLength, 11);
-
-    return additionalBuffer;
+  /** `encodeAdditionalBuffer` into the per-instance scratch buffer. */
+  private writeAdditionalData(header: CipherHeader, dataLength: number) {
+    return writeAdditionalData(this.additionalData, header, dataLength);
   }
 
   /**
@@ -182,7 +248,7 @@ export default class AEADCipher extends Cipher {
   decrypt(type: SessionTypes, data: Buffer, header: CipherHeader) {
     const isClient = type === SessionType.CLIENT;
     const iv = isClient ? this.serverNonce : this.clientNonce;
-    const writeKey = isClient ? this.serverWriteKey : this.clientWriteKey;
+    const writeKey = this.keyObject(!isClient);
     if (!iv || !writeKey) throw new Error();
 
     // Test: tests/cipher/chacha.test.ts "a record shorter than the tag is rejected before decryption (%i bytes)"
@@ -194,11 +260,9 @@ export default class AEADCipher extends Cipher {
 
     let nonce: Buffer;
     if (this.nonceScheme === AeadNonceScheme.xor) {
-      nonce = this.xorNonce(iv, header);
+      nonce = this.writeXorNonce(iv, header);
     } else {
-      data
-        .subarray(0, this.nonceExplicitLength)
-        .copy(iv, this.nonceImplicitLength);
+      data.copy(iv, this.nonceImplicitLength, 0, this.nonceExplicitLength);
       nonce = iv;
     }
 
@@ -208,22 +272,19 @@ export default class AEADCipher extends Cipher {
     );
     const authTag = data.subarray(data.length - this.authTagLength);
 
-    const additionalBuffer = this.encodeAdditionalBuffer(
-      header,
-      encrypted.length,
-    );
+    const additionalBuffer = this.writeAdditionalData(header, encrypted.length);
 
-    const decipher = createAeadDecipheriv(
-      this.blockAlgorithm!,
+    this.cipherOptions.authTagLength = this.authTagLength;
+    const decipher = createDecipheriv(
+      this.blockAlgorithm! as CipherGCMTypes,
       writeKey,
       nonce,
-      this.authTagLength,
+      this.cipherOptions,
     );
 
     decipher.setAuthTag(authTag);
-    decipher.setAAD(additionalBuffer, {
-      plaintextLength: encrypted.length,
-    });
+    this.aadOptions.plaintextLength = encrypted.length;
+    decipher.setAAD(additionalBuffer, this.aadOptions);
 
     const headPart = decipher.update(encrypted);
     try {
@@ -243,4 +304,18 @@ export default class AEADCipher extends Cipher {
       throw error;
     }
   }
+}
+
+/** DTLS 1.2 AEAD additional data (RFC 5246 §6.2.3.3) written into `out`. */
+function writeAdditionalData(
+  out: Buffer,
+  header: CipherHeader,
+  dataLength: number,
+) {
+  out.writeUInt16BE(header.epoch, 0);
+  out.writeUintBE(header.sequenceNumber, 2, 6);
+  out.writeUInt8(header.type, 8);
+  out.writeUInt16BE(header.version, 9);
+  out.writeUInt16BE(dataLength, 11);
+  return out;
 }

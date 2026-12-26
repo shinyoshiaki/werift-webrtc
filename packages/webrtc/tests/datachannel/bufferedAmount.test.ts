@@ -251,6 +251,47 @@ describe.each([{}, { negotiated: true, id: 0 }])(
       }
     });
 
+    test("plain-function onopen / onclosing / onclose / onbufferedamountlow handlers are called with the channel as this", async () => {
+      // Arrange: 通常の function で 4 種のハンドラを登録し、呼ばれたときの this を記録する
+      const peers = negotiatedChannelsBeforeConnect(options.id ?? 1);
+      const channel = peers.local;
+      const receivers: Record<string, unknown> = {};
+      channel.onopen = function (this: unknown) {
+        receivers.open = this;
+      };
+      channel.onbufferedamountlow = function (this: unknown) {
+        receivers.bufferedamountlow = this;
+      };
+      channel.onclose = function (this: unknown) {
+        receivers.close = this;
+      };
+      peers.remote.onclosing = function (this: unknown) {
+        receivers.closing = this;
+      };
+      try {
+        // Act: 接続して open、送信して bufferedamountlow、close して closing / close を起こす
+        await peers.connect();
+        if (channel.readyState !== "open") {
+          await new Promise((resolve) =>
+            channel.addEventListener("open", resolve, { once: true }),
+          );
+        }
+        channel.send(hello);
+        await nextBufferedAmountLow(channel);
+        channel.close();
+        await closed(channel);
+        await closed(peers.remote);
+
+        // Assert: どのハンドラでも this はイベントを出したチャネル自身である
+        expect(receivers.open).toBe(channel);
+        expect(receivers.bufferedamountlow).toBe(channel);
+        expect(receivers.close).toBe(channel);
+        expect(receivers.closing).toBe(peers.remote);
+      } finally {
+        await peers.close();
+      }
+    });
+
     test("a threshold reached exactly notifies once; a threshold raised above the amount does not notify", async () => {
       // Arrange: 閾値 = 1 通分
       const pair = await openChannelPair(options);

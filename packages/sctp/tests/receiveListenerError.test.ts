@@ -1,0 +1,118 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import { SackChunk, serializePacket } from "../src/chunk";
+import {
+  createDataChunk,
+  createMockSctp,
+  disposeMockSctp,
+  fireT3,
+  sentChunks,
+  sentDataTsns,
+  settle,
+} from "./utils";
+
+/** Act: 2 つの DATA（TSN 101 / 102）を 1 パケットで受け、SACK が出るまで進める */
+const receivePacketOfTwo = async (throwOnFirst: boolean) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { sctp, transport } = createMockSctp({ established: true });
+  const internal = sctp as any;
+  internal.lastReceivedTsn = 100;
+  const packet = serializePacket(
+    5001,
+    5000,
+    internal.localVerificationTag,
+    [101, 102].map((tsn, i) =>
+      createDataChunk({ tsn, ssn: i, data: `payload${tsn}` }),
+    ),
+  );
+  const first: string[] = [];
+  const second: string[] = [];
+  sctp.onReceive.subscribe((_stream, _ppId, data) => {
+    first.push(data.toString());
+    if (throwOnFirst && first.length === 1) throw new Error("listener bug");
+  });
+  sctp.onReceive.subscribe((_stream, _ppId, data) => {
+    second.push(data.toString());
+  });
+  let thrown: unknown;
+  try {
+    try {
+      await internal.handleData(packet);
+    } catch (error) {
+      thrown = error;
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+    const sackCumulativeTsns = sentChunks(transport)
+      .filter((c): c is SackChunk => c instanceof SackChunk)
+      .map((c) => c.cumulativeTsn);
+    return {
+      first,
+      second,
+      thrown,
+      lastReceivedTsn: internal.lastReceivedTsn as number,
+      sackCumulativeTsns,
+    };
+  } finally {
+    vi.useRealTimers();
+    await disposeMockSctp(sctp);
+  }
+};
+
+describe("SCTP receive / T3 error handling", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("a throwing onReceive subscriber does not stop the rest of the packet or its SACK", async () => {
+    // Arrange / Act: 先頭メッセージで例外を投げる購読者がいる場合と、いない場合で同じパケットを受ける
+    const reference = await receivePacketOfTwo(false);
+    const throwing = await receivePacketOfTwo(true);
+
+    // Assert: 例外は受信処理の外へ出ない
+    expect(throwing.thrown).toBeUndefined();
+    // Assert: 2 件目も、両方の購読者に届く（後続の購読者も止まらない）
+    expect(throwing.first).toEqual(["payload101", "payload102"]);
+    expect(throwing.second).toEqual(["payload101", "payload102"]);
+    // Assert: 受信確認と SACK は、例外がない場合と同じ
+    expect(throwing.lastReceivedTsn).toBe(102);
+    expect(throwing.lastReceivedTsn).toBe(reference.lastReceivedTsn);
+    expect(throwing.sackCumulativeTsns).toEqual(reference.sackCumulativeTsns);
+    expect(throwing.sackCumulativeTsns.at(-1)).toBe(102);
+  });
+
+  test("a transmit failure after T3 expiry is not an unhandled rejection and T3 is armed again", async () => {
+    // Arrange: 確立済みで DATA を 1 件送り、未処理の rejection を記録する
+    const { sctp, transport } = createMockSctp({ established: true });
+    const internal = sctp as any;
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      void sctp.send(0, 51, Buffer.from("a")).catch(() => {});
+      await settle();
+      expect(sentDataTsns(transport)).toHaveLength(1);
+      const [tsn] = sentDataTsns(transport);
+
+      // Act: T3 満了時の送信処理で、想定外の例外を 1 回だけ起こす
+      vi.spyOn(internal, "transmitOnce").mockImplementationOnce(() =>
+        Promise.reject(new Error("internal bug")),
+      );
+      await fireT3(sctp);
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Assert: 未処理の rejection にならず、未確認の DATA のために T3 が再び動いている
+      expect(unhandled).toEqual([]);
+      expect(internal.timer3Handle).toBeDefined();
+
+      // Act: 次の T3 を満了させる
+      const before = transport.send.mock.calls.length;
+      await fireT3(sctp);
+
+      // Assert: 同じ DATA を再送する（送信状態が壊れていない）
+      expect(sentDataTsns(transport, before)).toContain(tsn);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      await disposeMockSctp(sctp);
+    }
+  });
+});
