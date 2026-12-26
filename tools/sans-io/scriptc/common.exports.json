@@ -250,5 +250,12 @@
       "f64"
     ],
     "returns": "f64"
+  },
+  {
+    "export": "checkFifoQueueOfClass",
+    "symbol": "werift_common_check_fifo_queue_of_class",
+    "params": [],
+    "returns": "string",
+    "run": true
   }
 ]

@@ -271,5 +271,16 @@
       "bytes"
     ],
     "returns": "bytes"
+  },
+  {
+    "export": "connectivityCheckTimingMs",
+    "symbol": "werift_ice_connectivity_check_timing_ms",
+    "params": [
+      "string",
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
   }
 ]

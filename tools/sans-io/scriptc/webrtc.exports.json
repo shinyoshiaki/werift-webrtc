@@ -320,5 +320,13 @@
     "symbol": "werift_webrtc_ice_candidate_fields_summary",
     "params": [],
     "returns": "string"
+  },
+  {
+    "export": "checkRtpHeaderExtensionMode",
+    "symbol": "werift_webrtc_check_rtp_header_extension_mode",
+    "params": [
+      "string"
+    ],
+    "returns": "string"
   }
 ]
