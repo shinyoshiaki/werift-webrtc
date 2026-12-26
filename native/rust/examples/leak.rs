@@ -1,4 +1,5 @@
-//! Resident memory while drivers start and stop, and while sessions come and go.
+//! Resident memory while instances and drivers start and stop, and while
+//! sessions come and go.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -12,6 +13,23 @@ fn rss_kib() -> usize {
 }
 
 fn main() {
+    // A thread of its own each time, as an application without the pool may do.
+    let instances = |n: usize| {
+        for _ in 0..n {
+            let thread = std::thread::spawn(|| drop(Library::load().unwrap()));
+            thread.join().unwrap();
+        }
+    };
+    instances(100);
+    let before = rss_kib();
+    instances(1000);
+    println!(
+        "1000 threads with a library: {} KiB -> {} KiB, {:.1} KiB each",
+        before,
+        rss_kib(),
+        (rss_kib() - before) as f64 / 1000.0
+    );
+
     let config = common::config();
     let cycle = |n: usize| {
         for _ in 0..n {

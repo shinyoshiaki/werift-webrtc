@@ -22,6 +22,7 @@
   ],
   "scripts": {
     "test": "vitest run ./tests",
+    "pbt:deep": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../../tools/node-ts/register.mjs ../pbt/src/cli.ts tests/pbt/suites.ts",
     "build": "rm -rf lib && tsc -p ./tsconfig.production.json && node ../write-package-entrypoint.mjs common",
     "deploy": "npm run build && npm publish",
     "format": "biome check --write src tests",
