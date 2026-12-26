@@ -287,6 +287,26 @@ const EMPTY_PAYLOAD = Buffer.alloc(0);
  */
 const SCTP_SLOW_START_ABC_LIMIT = 2;
 
+/**
+ * DATA packets that get a SACK of their own after the start of an association
+ * or a pause (see `packetSacksLeft`). A slow start takes about 2 × rwnd of
+ * DATA until its cwnd fills our 1 MiB rwnd: about 1,800 packets.
+ */
+const SCTP_PACKET_SACKS = 2000;
+/**
+ * The same after a loss without a pause. Short, because the sender goes on in
+ * congestion avoidance, which counts bytes and not SACKs, and because a bulk
+ * transfer at full speed overflows the UDP receive buffer every few thousand
+ * packets: a long phase would never end there.
+ */
+const SCTP_PACKET_SACKS_AFTER_LOSS = 200;
+/**
+ * Pause in the received DATA after which the sender may be in slow start
+ * again. Below 400 ms, the shortest T3-rtx of dcsctp in libwebrtc: a lost tail
+ * leaves no gap here, only this pause.
+ */
+const SCTP_PACKET_SACK_PAUSE_MS = 300;
+
 /** takeNewData result bits. */
 const TAKE_ABANDONED = 1;
 /** cwnd / rwnd let no more DATA go in this transmission. */
@@ -406,6 +426,15 @@ export class SCTP {
   private sackImmediate = false;
   /** The SACK owed at the end of this event-loop turn (scheduleSack). */
   private sackAtTurnEnd: NodeJS.Immediate | undefined;
+  /**
+   * While positive, no DATA packet shares its SACK with the next one. dcsctp
+   * (Chrome) grows cwnd by at most one packet per SACK in slow start, however
+   * much the SACK acknowledges, so fewer SACKs would slow its start down.
+   * Only a SACK that would have been shared uses it up.
+   */
+  private packetSacksLeft = 0;
+  /** When the last DATA packet came ({@link monotonicNow}). */
+  private lastDataAt = Number.NEGATIVE_INFINITY;
 
   // # outbound
   private cwnd: number; // Congestion Window
@@ -778,13 +807,14 @@ export class SCTP {
 
   /**
    * Sends the SACK owed: at once for the second packet with new DATA since
-   * the last SACK (RFC 9260 §6.2 "at least every second packet") and for
+   * the last SACK (RFC 9260 §6.2 "at least every second packet"; see
+   * beginDataPacket for when every packet gets its own) and for
    * what `sackImmediate` marks (gaps, duplicates, FORWARD-TSN, the I bit).
    * Otherwise at the end of this event-loop turn: the packets the socket
    * already holds are read first and share SACKs, a reply sent meanwhile
    * carries it, and a lone packet still waits far less than the 200 ms the
    * RFC allows, so it never slows down a sender with a small cwnd.
-   * Test: tests/sack.test.ts "a burst read in one turn is acknowledged every second packet, the odd one at the end of the turn"
+   * Test: tests/sack.test.ts "a steady stream is acknowledged every second packet, the odd one at the end of the turn"
    */
   private scheduleSack(): void | Promise<void> {
     if (this.isStopped) return;
@@ -943,6 +973,8 @@ export class SCTP {
             this.sackPacketCount = 0;
             this.sackImmediate = false;
             this.cancelSackAtTurnEnd();
+            // The restarted peer starts slowly again.
+            this.lastDataAt = Number.NEGATIVE_INFINITY;
           }
           this.remoteVerificationTag = init.initiateTag;
           this.ssthresh = init.advertisedRwnd;
@@ -1439,12 +1471,42 @@ export class SCTP {
     }
   }
 
+  /**
+   * Before the first new DATA of a packet: while the sender may be in slow
+   * start (`packetSacksLeft`), the SACK still owed for the previous packet
+   * goes out first. The SACK of this packet waits for the end of the turn as
+   * always, so a lone packet still shares its SACK with a reply.
+   * Test: tests/sack.test.ts "every packet gets its own SACK at the start of an association, after a pause, a loss and a duplicate"
+   */
+  private beginDataPacket() {
+    const now = monotonicNow();
+    if (now - this.lastDataAt >= SCTP_PACKET_SACK_PAUSE_MS) {
+      this.packetSacksLeft = SCTP_PACKET_SACKS;
+    }
+    this.lastDataAt = now;
+    if (this.sackNeeded && !this.sackImmediate && this.packetSacksLeft > 0) {
+      this.packetSacksLeft--;
+      // Send failures are handled there; the DATA does not wait for the send.
+      void this.sendSack();
+    }
+  }
+
+  /** A gap, the DATA that fills it, or a duplicate: the sender lost packets. */
+  private packetSacksAfterLoss() {
+    this.packetSacksLeft = Math.max(
+      this.packetSacksLeft,
+      SCTP_PACKET_SACKS_AFTER_LOSS,
+    );
+  }
+
   private receiveDataChunk(chunk: DataChunk) {
+    if (!this.sackHasNewDataInPacket) this.beginDataPacket();
     this.sackNeeded = true;
 
     const hadGap = this.sackMisOrdered.size > 0;
     if (this.markReceived(chunk.tsn)) {
       this.sackImmediate = true;
+      this.packetSacksAfterLoss();
       return;
     }
     this.sackHasNewDataInPacket = true;
@@ -1456,6 +1518,9 @@ export class SCTP {
       (chunk.flags & SCTP_DATA_IMMEDIATE_SACK) !== 0
     ) {
       this.sackImmediate = true;
+    }
+    if (hadGap || this.sackMisOrdered.size > 0) {
+      this.packetSacksAfterLoss();
     }
 
     this.advertisedRwnd -= chunk.userData.length;
