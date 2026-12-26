@@ -276,6 +276,12 @@ first exception propagates out of `execute` (default).
 
 > **executeIsolated**(`onError`, ...`args`): `void`
 
+Like [execute](#execute), but every synchronous subscriber runs even if an
+earlier one throws: each exception is passed to `onError` instead of
+ending the iteration. For events whose later subscribers carry internal
+work (state propagation, cleanup) that an application subscriber
+registered before them must not be able to skip.
+
 #### Parameters
 
 ##### onError
@@ -301,7 +307,7 @@ subscriber: once it returns true, the remaining subscribers are not
 called (a DOM-like `stopImmediatePropagation`). A subscriber that
 throws is reported to `onError` and the next one still runs. One added
 during the call is not called; one removed during it is skipped. The
-promise subscribers (`asPromise` / `watch`) are not run when stopped.
+promise subscribers (`queuingSubscribe`) are not run when stopped.
 
 #### Parameters
 

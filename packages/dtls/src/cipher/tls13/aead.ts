@@ -1,18 +1,30 @@
-import { createCipheriv, createDecipheriv } from "crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createSecretKey,
+  type KeyObject,
+} from "crypto";
 
 /**
  * DTLS 1.3 record number encryption mask (RFC 9147 §4.2.3).
  * Mask = AES-ECB(sn_key, Ciphertext[0..15])
  */
 export function recordNumberMask(snKey: Buffer, ciphertext: Buffer): Buffer {
+  return recordNumberMaskWith(createSecretKey(snKey), ciphertext);
+}
+
+function recordNumberMaskWith(snKey: KeyObject, ciphertext: Buffer): Buffer {
   if (ciphertext.length < 16) {
     throw new Error("ciphertext too short for record number mask");
   }
   const block = ciphertext.subarray(0, 16);
-  // AES-ECB encrypt single block (Node: aes-128-ecb)
+  // AES-ECB encrypt single block (Node: aes-128-ecb). One full block without
+  // padding: update() returns all 16 bytes and final() returns none.
   const cipher = createCipheriv("aes-128-ecb", snKey, null);
   cipher.setAutoPadding(false);
-  return Buffer.concat([cipher.update(block), cipher.final()]);
+  const mask = cipher.update(block);
+  cipher.final();
+  return mask;
 }
 
 /** XOR sequence number bytes in unified header with mask (S bit determines length). */
@@ -84,6 +96,15 @@ export function encryptAes128Gcm(
   plaintext: Buffer,
   aad: Buffer,
 ): Buffer {
+  return encryptAes128GcmWith(createSecretKey(key), nonce, plaintext, aad);
+}
+
+function encryptAes128GcmWith(
+  key: KeyObject,
+  nonce: Buffer,
+  plaintext: Buffer,
+  aad: Buffer,
+): Buffer {
   const cipher = createCipheriv("aes-128-gcm", key, nonce, {
     authTagLength: AES_128_GCM_TAG_LENGTH,
   });
@@ -96,6 +117,20 @@ export function encryptAes128Gcm(
 
 export function decryptAes128Gcm(
   key: Buffer,
+  nonce: Buffer,
+  ciphertextWithTag: Buffer,
+  aad: Buffer,
+): Buffer {
+  return decryptAes128GcmWith(
+    createSecretKey(key),
+    nonce,
+    ciphertextWithTag,
+    aad,
+  );
+}
+
+function decryptAes128GcmWith(
+  key: KeyObject,
   nonce: Buffer,
   ciphertextWithTag: Buffer,
   aad: Buffer,
@@ -118,6 +153,40 @@ export function decryptAes128Gcm(
   const head = decipher.update(encrypted);
   const final = decipher.final();
   return final.length > 0 ? Buffer.concat([head, final]) : head;
+}
+
+/**
+ * AES-128-GCM record protection of one direction of one epoch: the write key
+ * and the sn_key turned into key objects once, so a record does not convert
+ * the Buffer keys again. `source` is the key set it was made from; a new key
+ * set (KeyUpdate, a new epoch) needs a new instance (see
+ * `record/v1_3/record.ts` `recordAead`).
+ */
+export class Dtls13RecordAead {
+  readonly source: { key: Buffer; snKey: Buffer };
+  private readonly key: KeyObject;
+  private readonly snKey: KeyObject;
+
+  constructor(source: { key: Buffer; snKey: Buffer }) {
+    this.source = source;
+    this.key = createSecretKey(source.key);
+    this.snKey = createSecretKey(source.snKey);
+  }
+
+  /** `encryptAes128Gcm` with this key. */
+  encrypt(nonce: Buffer, plaintext: Buffer, aad: Buffer): Buffer {
+    return encryptAes128GcmWith(this.key, nonce, plaintext, aad);
+  }
+
+  /** `decryptAes128Gcm` with this key. */
+  decrypt(nonce: Buffer, ciphertextWithTag: Buffer, aad: Buffer): Buffer {
+    return decryptAes128GcmWith(this.key, nonce, ciphertextWithTag, aad);
+  }
+
+  /** `recordNumberMask` with this sn_key. */
+  recordNumberMask(ciphertext: Buffer): Buffer {
+    return recordNumberMaskWith(this.snKey, ciphertext);
+  }
 }
 
 /**

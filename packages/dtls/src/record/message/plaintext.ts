@@ -34,7 +34,7 @@ export class DtlsPlaintext {
     const epoch = buf.readUInt16BE(3);
 
     // Read the 6-byte sequence number as a 48-bit integer
-    const sequenceNumber = buf.slice(5, 11).readUIntBE(0, 6);
+    const sequenceNumber = buf.readUIntBE(5, 6);
 
     const contentLen = buf.readUInt16BE(11);
 
@@ -43,7 +43,7 @@ export class DtlsPlaintext {
       throw new Error("Invalid DTLS record: fragment length exceeds buffer");
     }
 
-    const fragment = buf.slice(13, 13 + contentLen);
+    const fragment = buf.subarray(13, 13 + contentLen);
 
     const r = new DtlsPlaintext(
       {

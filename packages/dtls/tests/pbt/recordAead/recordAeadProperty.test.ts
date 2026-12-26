@@ -20,7 +20,8 @@ import { initializedDtls12Cipher } from "../../utils";
  * (AES-128-GCM, RFC 5288; ChaCha20-Poly1305, RFC 7905): with keys derived
  * from random secrets, a record of a random plaintext, content type, epoch
  * and sequence number decrypts back to the plaintext on the peer and is
- * exactly `DTLS12_RECORD_EXPANSION[suite]` bytes longer; flipping one bit of
+ * exactly `DTLS12_RECORD_EXPANSION[suite]` bytes longer, also when the
+ * plaintext is a plain Uint8Array; flipping one bit of
  * the record, changing one authenticated header field (type, version, epoch,
  * sequence number) or truncating the record below the expansion fails to
  * decrypt; and a ChaCha20-Poly1305 cipher never modifies its write_IV.
@@ -90,12 +91,20 @@ describe(
 
           // Act: 暗号化して相手側で復号する
           const record = sender.encrypt(tx, plaintext, header);
+          // Act: 同じ平文を、Buffer ではない Uint8Array（JavaScript の呼び出し）で暗号化する
+          const recordOfUint8Array = sender.encrypt(
+            tx,
+            new Uint8Array(plaintext) as Buffer,
+            header,
+          );
 
           // Assert: 平文に戻り、長さは suite の増分だけ増える
           expect(record.length).toBe(
             plaintext.length + DTLS12_RECORD_EXPANSION[suite]!,
           );
           expect(receiver.decrypt(rx, record, header)).toEqual(plaintext);
+          // Assert: Uint8Array の平文も、Buffer と同じ record になる
+          expect(recordOfUint8Array).toEqual(record);
 
           // Act: record または認証される header の 1 か所を改ざんする
           const tamper = random.pick(tampers);

@@ -59,14 +59,31 @@ export function resolvePeerIdentityMode(opts: {
   /** Offered versions; omitted means a DTLS 1.3 engine. */
   offersDtls13?: boolean;
 }): PeerIdentityMode {
-  if (opts.peerIdentityMode) return opts.peerIdentityMode;
-  if (opts.transport?.peerAuthenticated === true) {
+  return resolvePeerIdentityModeValues(
+    opts.peerIdentityMode,
+    opts.transport?.peerAuthenticated,
+    opts.addressValidation,
+    opts.offersDtls13,
+  );
+}
+
+/**
+ * The allocation-free form of {@link resolvePeerIdentityMode}, for hot paths
+ * such as checking inbound datagrams when no options object exists.
+ * @internal
+ */
+export function resolvePeerIdentityModeValues(
+  peerIdentityMode: PeerIdentityMode | undefined,
+  peerAuthenticated: boolean | undefined,
+  addressValidation: AddressValidationMode | undefined,
+  offersDtls13: boolean | undefined,
+): PeerIdentityMode {
+  if (peerIdentityMode) return peerIdentityMode;
+  if (peerAuthenticated === true) return "authenticated-single-peer";
+  if (addressValidation === "ice-authenticated") {
     return "authenticated-single-peer";
   }
-  if (opts.addressValidation === "ice-authenticated") {
-    return "authenticated-single-peer";
-  }
-  return opts.offersDtls13 === false ? "unpinned" : "datagram-address";
+  return offersDtls13 === false ? "unpinned" : "datagram-address";
 }
 
 /**
