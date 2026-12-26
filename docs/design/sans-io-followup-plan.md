@@ -552,15 +552,29 @@ x64 Linux（16 コア、コンテナの割り当ては 13 CPU なので既定の
 
 #### SCTP の計測（2026-12-26）
 
-2 つの `SctpSession` を 1 つの thread の中で直接つなぎ、両端の処理と、その間の ABI の呼び出しをすべて含めて測った（`rust/examples/bench_sctp.rs`、11 回の中央値）。DTLS と socket は含まない。Node.js の値は、同じ手順を同じ facade で動かしたものである（`native/tests/benchSctp.mts`、Node.js @NODE@）。x64 Linux、load average 約 10。
+2 つの `SctpSession` を 1 つの thread の中で直接つなぎ、両端の処理と、その間の ABI の呼び出しをすべて含めて測った（`rust/examples/bench_sctp.rs`、11 回の中央値）。DTLS と socket は含まない。Node.js の値は、同じ手順を同じ facade で動かしたものである（`native/tests/benchSctp.mts`、Node.js 24.24）。x64 Linux（16 コア）、load average 約 20。ネイティブと Node.js を交互に 3 回ずつ動かした中央値である。
 
 | メッセージ | ネイティブ: µs / packet | Node.js: µs / packet | ネイティブ: Mbit/s | Node.js: Mbit/s |
 | --- | --- | --- | --- | --- |
-@SCTPROWS@
+| 100 バイト | 9.54 | 14.17 | 488 | 328 |
+| 1000 バイト | 2.57 | 5.23 | 1957 | 960 |
+| 16384 バイト | 2.23 | 4.64 | 2554 | 1228 |
 
-- packet には SACK だけのものも数える。小さいメッセージは 1 packet に約 10 件入るので、メッセージ 1 件あたりでは約 1 µs になる。
+- packet には SACK だけのものも数える。100 バイトのメッセージは 1 packet に複数入るので、メッセージ 1 件あたりでは 1.64 µs（Node.js は 2.44 µs）になる。
+- ネイティブは Node.js の約 1.5〜2.1 倍速い。load average 約 10 の別の回では、ネイティブが 5.79 / 1.72 / 1.50、Node.js が 6.45 / 3.00 / 2.57 µs/packet だった。
 - 残るメモリ（`rust/examples/leak.rs`）: 接続して双方向に 3000 バイトを送る `SctpSession` を、最初の 100 個の後に 1,000 個作って捨てても、RSS は増えなかった（-48 KiB）。
 - thread を作って `Library` を開き、終えたときに残るメモリは、1 回あたり約 51 KiB から約 123 KiB に増えた（C だけで測ると 48.6 → 121.0 KiB）。内訳は、CRC32C の表が 17 KiB で、残りの大半は、scriptc が chunk の 18 クラスごとに起動時に作る表である（`chunk.ts` の初期化で確保する量は、途中で捨てるものを含めて約 43 KiB）。SCTP を使わない host にもかかるが、thread の数はワーカープールの上限で決まるので、増え続けはしない。減らすなら、SCTP を含まない profile を足す（8.5 の D3）。
+
+ほかの縦切りへの影響（変更前と後のバイナリを交互に動かした、組ごとの比の中央値）:
+
+| 処理 | 変更後 / 変更前 |
+| --- | --- |
+| SRTP（`bench_srtp`、7 組） | 0.95〜1.00 |
+| STUN Binding、同一 thread（`bench_turn`、30 組） | 1.01 |
+| TURN の中継、同一 thread（30 組 / 負荷の低い 14 組） | 1.05〜1.06 / 1.08（約 1.05 → 1.13 µs） |
+| TURN の中継、driver（1 件 / 32 件、30 組） | 0.98〜1.05 / 1.02〜1.03（揺れの範囲内） |
+
+TURN の中継が同一 thread で約 0.08 µs 遅くなったのは、SCTP を同じ archive に入れたためである。変更後の版から `sctp_*` の export だけを除いてビルドすると、比は 1.00〜1.01 に戻った。差は runtime の小さな関数に広く分かれていて、1 か所の原因は見つからなかった。TURN のコードは変えていない。縦切りを足すたびに同じことが起きうるので、気になる大きさになったら、縦切りを選ぶ profile（8.5 の D3）で分ける。
 
 JS への影響（`benchmark/compare.ts`、変更前と後を別のプロセスで交互に 5 回、中央値）:
 

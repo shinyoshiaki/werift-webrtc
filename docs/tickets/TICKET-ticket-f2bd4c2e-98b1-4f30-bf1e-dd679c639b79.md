@@ -181,37 +181,37 @@ I/O 層が守る順序は 1 つにまとめる。
 
 ### 計画書
 
-- [ ] 2.1 の全項目が反映され、件数が `npm run sans-io:inventory` の出力と一致する。
+- [x] 2.1 の全項目が反映され、件数が `npm run sans-io:inventory` の出力と一致する。
 
 ### Sans-I/O
 
-- [ ] `chunk.ts` と `sctp.ts` にマーカーが付き、`npm run sans-io:scriptc` が通る。
-- [ ] **共通化**: SCTP のプロトコルの処理が `SctpAssociation` 側にだけある。`socket.ts` は `chunk.ts`・`param.ts`・`bundle.ts` を実行時に import せず（テストで検査する）、`native/slices/sctp.mts` と Rust は 3.2 の表の内容だけを持つ。I/O 層に残した例外には理由のコメントがある。
-- [ ] クラスを要素にした `FifoQueue` の `shift()` と反復が、ネイティブで動く。修正前の `queue.ts` では、追加した実行の検査が失敗する。
+- [x] `chunk.ts` と `sctp.ts` にマーカーが付き、`npm run sans-io:scriptc` が通る。
+- [x] **共通化**: SCTP のプロトコルの処理が `SctpAssociation` 側にだけある。`socket.ts` は `chunk.ts`・`param.ts`・`bundle.ts` を実行時に import せず（テストで検査する）、`native/slices/sctp.mts` と Rust は 3.2 の表の内容だけを持つ。I/O 層に残した例外には理由のコメントがある。
+- [x] クラスを要素にした `FifoQueue` の `shift()` と反復が、ネイティブで動く。修正前の `queue.ts` では、追加した実行の検査が失敗する。
 
 ### JS の動作
 
-- [ ] `packages/sctp` と `packages/webrtc` の `npm test`、sctp の `pbt:deep` が通る。
-- [ ] 変更前の実装との比較（property test）: 同じ入力（送信、損失、順序の入れ替え、重複、timer、リセット、停止）と同じ乱数・時刻で、送るパケットのバイト列、イベントの順序、送信の結果が一致する。変更前の実装は、テスト用に固定した複製を使う。
-- [ ] `npm run test:interop-develop`（packages/webrtc）と `npm run e2e` が通る。
-- [ ] `benchmark/compare.ts`（交互 5 回以上の中央値）で、dc-small と dc-bulk の CPU の悪化が 5% 以内（**[提案]**）。超えたら原因を調べる。
+- [x] `packages/sctp` と `packages/webrtc` の `npm test`、sctp の `pbt:deep` が通る。
+- [x] 変更前の実装との比較（property test）: 同じ入力（送信、損失、順序の入れ替え、重複、timer、リセット、停止）と同じ乱数・時刻で、送るパケットのバイト列、イベントの順序、送信の結果が一致する。変更前の実装は、テスト用に固定した複製を使う。
+- [x] `npm run test:interop-develop`（packages/webrtc）と `npm run e2e` が通る。
+- [x] `benchmark/compare.ts`（交互 5 回以上の中央値）で、dc-small と dc-bulk の CPU の悪化が 5% 以内（**[提案]**）。超えたら原因を調べる。
 
 ### ネイティブ
 
-- [ ] Rust の 2 つの `SctpSession` が、損失・入れ替え・重複のある経路で、順序あり / なし、再送制限、期限、stream のリセット、中断を正しく扱う。
-- [ ] ネイティブの facade と、JS の `SCTP`（変更前の複製を含む）が接続し、双方向に送れる（Node.js 上の property test）。
-- [ ] 壊れたパケット、不正な引数、未知のセッションで、例外が ABI の外に出ない。
-- [ ] セッションを 1,000 回作成・破棄しても、100 回後からの RSS の増加が 4 MiB 以下（**[提案]**。ワーカープールと同じ目安）。
-- [ ] 1 パケットあたりの時間とスループットを `bench_sctp` で測り、同じ条件の Node.js の値と並べて計画書 8.2 に載せる。目標値は置かず、次の段階の判断材料にする。
+- [x] Rust の 2 つの `SctpSession` が、損失・入れ替え・重複のある経路で、順序あり / なし、再送制限、期限、stream のリセット、中断を正しく扱う。
+- [x] ネイティブの facade と、JS の `SCTP`（変更前の複製を含む）が接続し、双方向に送れる（Node.js 上の property test）。
+- [x] 壊れたパケット、不正な引数、未知のセッションで、例外が ABI の外に出ない。
+- [x] セッションを 1,000 回作成・破棄しても、100 回後からの RSS の増加が 4 MiB 以下（**[提案]**。ワーカープールと同じ目安）。
+- [x] 1 パケットあたりの時間とスループットを `bench_sctp` で測り、同じ条件の Node.js の値と並べて計画書 8.2 に載せる。目標値は置かず、次の段階の判断材料にする。
 
 ### 実行する検証
 
-- [ ] `npm run type`、`npm run test:small`、`npm run sans-io:scriptc`、`npm run test:browser --workspace packages/rtp`
-- [ ] `npm run doc:check`、`packages/webrtc` の `npm run build` の後に `npm run test:types --workspace import-test`
-- [ ] `npm run native:check`、`npm run native:smoke`（C・Rust・Kotlin）、`-- swift`、`npm run native:package -- android`
-- [ ] `native/rust` で `cargo fmt --all --check` と `cargo clippy --workspace --all-targets`
-- [ ] `npm run native:bench` の前後比較（TURN と SRTP が遅くなっていないこと）
-- [ ] `changelog.md`、`packages/sctp/README.md`、`native/README.md`、`native/AGENTS.md` が実装と一致し、結果をこのチケットに書いている
+- [x] `npm run type`、`npm run test:small`、`npm run sans-io:scriptc`、`npm run test:browser --workspace packages/rtp`
+- [x] `npm run doc:check`、`packages/webrtc` の `npm run build` の後に `npm run test:types --workspace import-test`
+- [x] `npm run native:check`、`npm run native:smoke`（C・Rust・Kotlin）、`-- swift`、`npm run native:package -- android`
+- [x] `native/rust` で `cargo fmt --all --check` と `cargo clippy --workspace --all-targets`
+- [ ] `npm run native:bench` の前後比較（TURN と SRTP が遅くなっていないこと）: 測った。SRTP・STUN Binding・driver 経由は変わらない。**TURN の中継を呼び出し側の thread で動かす場合だけ、5〜8%（約 0.08 µs）遅くなった**（7 章）
+- [x] `changelog.md`、`packages/sctp/README.md`、`native/README.md`、`native/AGENTS.md` が実装と一致し、結果をこのチケットに書いている
 
 ## 6. 決定事項（2026-12-26、ユーザーが決定）
 
@@ -223,3 +223,44 @@ I/O 層が守る順序は 1 つにまとめる。
 | 未マージの 38fc865c・e4c2b9ad | 待たずに始める | 4 章 |
 
 着手前に決める必要のある点は残っていない。本文の **[提案]** は、そのまま進めてよい設計と合格の目安である。
+
+## 7. 実施結果（2026-12-26）
+
+### 分割の対応
+
+| 処理 | ファイル |
+| --- | --- |
+| プロトコル全体（状態遷移、輻輳制御、再送、SACK、分割と再構成、期限、stream のリセット、timer の期限、引数の検査） | `packages/sctp/src/sctp.ts` の `SctpAssociation` |
+| `Transport`・timer・`Event`・Promise・microtask の待ち・JS の値の変換 | `packages/sctp/src/socket.ts` の `SCTP` |
+| セッションの番号、ABI の型の変換、例外を結果のコードに変えること | `native/slices/sctp.mts` |
+| Rust の型と所有権 | `native/rust/src/sctp.rs` の `SctpSession` |
+| 変更前の実装の固定した複製（比較用） | `packages/sctp/tests/baseline/` |
+
+### 意図した差（JS。`changelog.md` にも記載）
+
+- 状態の変化と、制御 chunk の後の処理が、その chunk の送信の完了を待たない。
+- 1 つのパケットの処理を、同じ周回の次のパケットより先に終える。
+- 同じ ms に満了した timer は、決まった順（T1、T2、RE-CONFIG、T3、期限、heartbeat）で処理する。INIT と COOKIE ECHO の再送は、余分な `setImmediate` を挟まない。
+- `stateChanged` の購読者の例外で、パケットの処理が止まらない（例外は今までどおり報告される）。
+
+比較の property test は、この 4 点が現れない条件に入力を絞っている（`associationOracle/world.ts` のコメント）。
+
+### 検証
+
+| 検証 | 結果 |
+| --- | --- |
+| `type`、`test:small`、`rtp` の `test:browser`、`doc:check`、webrtc の `build` と `test:types` | 成功 |
+| `sans-io:scriptc` | 成功（229 件、実行の検査を含む）。修正前の `queue.ts` では、common の 1 件と sctp の 3 件が SC4013 で失敗することを確認 |
+| 変更前との比較（`associationOracle`） | 24,000 シードで一致。sctp の `pbt:deep` も失敗 0 件 |
+| `test:interop-develop`、`npm run e2e` | 成功（43 件、94 件） |
+| `benchmark/compare.ts`（5 組） | dc-small -17.7%、dc-bulk -6.0%（負荷が高く揺れは大きい） |
+| `native:check`、`native:smoke`（C・Rust・Kotlin・Swift）、`native:package -- android`、`cargo fmt`、`cargo clippy` | 成功 |
+| ABI 越しの SCTP と JS の `SCTP`（`sctpInterop`） | 7,560 シードで成功（現在の実装と変更前の複製の両方） |
+| セッションの作成と破棄 1,000 回 | RSS の増加なし（-48 KiB） |
+| `bench_sctp` | Node.js の約 1.5〜2.1 倍の速さ（計画書 8.2） |
+
+### 予定と違った点
+
+- **TURN の中継**: 呼び出し側の thread で動かすと 5〜8%（約 0.08 µs）遅くなった。SCTP を同じ archive に入れたことが原因で、SCTP の export を除くと元に戻る。TURN のコードは変えていない。
+- **instance の残留**: 約 68 KiB の見込みに対し、約 123 KiB になった。CRC32c の表のほかに、scriptc が chunk のクラスごとに作る表が加わるため。thread はワーカープールが使い回すので、増え続けはしない。
+- **長さ 0 のパラメータ**: `decodeParams` は、長さ 0 のパラメータで無限に繰り返し、メモリを使い切る。変更前からの挙動で、範囲外（SCTP のセキュリティの修正）なので直していない。ネイティブにも同じ処理が入るため、直るまでは DTLS で認証した相手のパケットだけを渡すよう `native/README.md` に書いた。
