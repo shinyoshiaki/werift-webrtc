@@ -1562,7 +1562,7 @@ export class RTCRtpReceiver {
     packet: RtpPacket,
     codec: RTCRtpCodecParameters,
   ): { red?: Red } | { invalid: string } {
-    if (codec.name.toLowerCase() !== "red" || isPaddingOnlyRtpPacket(packet)) {
+    if (!isCodecNamed(codec, "red") || isPaddingOnlyRtpPacket(packet)) {
       return {};
     }
     let red: Red;
@@ -1682,10 +1682,12 @@ export class RTCRtpReceiver {
       return;
     }
 
-    this.remoteStreams[packet.header.ssrc] =
-      this.remoteStreams[packet.header.ssrc] ??
-      new StreamStatistics(codec.clockRate);
-    this.remoteStreams[packet.header.ssrc].add(packet);
+    let remoteStream = this.remoteStreams[packet.header.ssrc];
+    if (!remoteStream) {
+      remoteStream = new StreamStatistics(codec.clockRate);
+      this.remoteStreams[packet.header.ssrc] = remoteStream;
+    }
+    remoteStream.add(packet);
 
     const paddingOnly = isPaddingOnlyRtpPacket(packet);
     let receiveType: RtpReceivePacketType = paddingOnly
@@ -1749,7 +1751,7 @@ export class RTCRtpReceiver {
       }
     }
 
-    this.runRtcp();
+    if (!this.rtcpRunning) this.runRtcp();
   }
 
   /**
@@ -1872,7 +1874,16 @@ function extendRtpSequence(seq: number, lastExt: number | undefined): number {
 }
 
 function isRtxCodec(codec: RTCRtpCodecParameters | undefined) {
-  return codec?.name.toLowerCase() === "rtx";
+  return codec !== undefined && isCodecNamed(codec, "rtx");
+}
+
+/** `codec.name` is the lower case `name`; without splitting the MIME type per packet. */
+function isCodecNamed({ mimeType }: RTCRtpCodecParameters, name: string) {
+  const start = mimeType.indexOf("/") + 1;
+  return (
+    mimeType.length - start === name.length &&
+    mimeType.slice(start).toLowerCase() === name
+  );
 }
 
 function clearTable(table: Record<number, unknown>) {

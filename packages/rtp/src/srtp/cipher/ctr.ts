@@ -67,18 +67,29 @@ export class CipherAesCtr extends CipherAesBase {
     rolloverCounter: number,
     header = parseSrtpRtpHeader(cipherText, this.authTagLength),
   ): [Buffer, RtpHeader] {
-    const authTagOffset = cipherText.length - this.authTagLength;
-    const encryptedPacket = cipherText.subarray(0, authTagOffset);
-    const actualAuthTag = cipherText.subarray(authTagOffset);
+    const payload = this.openRtp(cipherText, rolloverCounter, header);
+    const headerBuffer = cipherText.subarray(0, header.payloadOffset);
+    return [Buffer.concat([headerBuffer, payload]), header];
+  }
 
-    const expectedAuthTag = this.generateSrtpAuthTag(
-      rolloverCounter,
-      encryptedPacket.subarray(0, header.payloadOffset),
-      encryptedPacket.subarray(header.payloadOffset),
-    );
+  /**
+   * The authenticated, decrypted payload (padding included) of the packet
+   * `header` was parsed from; sets `header.paddingSize`.
+   */
+  openRtp(
+    cipherText: Buffer,
+    rolloverCounter: number,
+    header: RtpHeader,
+  ): Buffer {
+    const authTagOffset = cipherText.length - this.authTagLength;
+    const encrypted = cipherText.subarray(header.payloadOffset, authTagOffset);
     assertAuthTag(
-      actualAuthTag,
-      expectedAuthTag,
+      cipherText.subarray(authTagOffset),
+      this.generateSrtpAuthTag(
+        rolloverCounter,
+        cipherText.subarray(0, header.payloadOffset),
+        encrypted,
+      ),
       "Failed to authenticate SRTP packet",
     );
 
@@ -87,18 +98,9 @@ export class CipherAesCtr extends CipherAesBase {
       header.sequenceNumber,
       rolloverCounter,
     );
-    const payload = encryptedPacket.subarray(header.payloadOffset);
-    const buf = this.aes.ctr(this.srtpKey(), counter, payload);
-
-    const dst = Buffer.concat([
-      encryptedPacket.subarray(0, header.payloadOffset),
-      buf,
-    ]);
-
-    return [
-      dst,
-      finalizeSrtpRtpHeader(header, dst, "Failed to authenticate SRTP packet"),
-    ];
+    const payload = this.aes.ctr(this.srtpKey(), counter, encrypted);
+    finalizeSrtpRtpHeader(header, payload);
+    return payload;
   }
 
   encryptRTCP(rtcpPacket: Buffer, srtcpIndex: number): Buffer {

@@ -25,6 +25,7 @@ import {
   receiveInitTagged,
   sentChunkTypes,
   sentTagsAndTypes,
+  settle,
 } from "./utils";
 
 /**
@@ -395,6 +396,8 @@ async function receiveData(sctp: SCTP, tsn: number) {
   await internals.handleData(
     serializePacket(5001, 5000, internals.localVerificationTag, chunk),
   );
+  // 1 パケットだけの DATA の SACK は、同じ周回の終わりに送られる
+  await settle(1);
 }
 
 function lastSackCumulativeTsn(sent: Buffer[]) {

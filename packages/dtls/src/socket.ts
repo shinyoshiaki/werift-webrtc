@@ -1426,7 +1426,7 @@ export class DtlsSocket {
         if (timer.signal.aborted) return;
         err(this.dtls.sessionId, "failed to send alert", error);
       })
-      .finally(() => timer.abort())
+      .finally(() => timer.abort("settled"))
       // A UDP transport hands the datagram to the socket on a later tick
       // (dgram resolves the address asynchronously): closing the socket
       // right after send() resolved would drop the alert.
@@ -1944,7 +1944,7 @@ export class DtlsSocket {
    */
   protected abortAssociationWaits(): void {
     if (!this.associationAbort.signal.aborted) {
-      this.associationAbort.abort();
+      this.associationAbort.abort("closed");
     }
   }
 

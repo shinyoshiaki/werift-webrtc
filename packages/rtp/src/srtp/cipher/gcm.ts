@@ -14,6 +14,8 @@ import type { SrtpAesProvider } from "./provider";
 
 export class CipherAesGcm extends CipherAesBase {
   readonly aeadAuthTagLen = 16;
+  /** The IV of the current packet: the provider uses it within the call. */
+  private readonly srtpIv = Buffer.alloc(12);
 
   constructor(
     srtpSessionKey: Buffer,
@@ -47,28 +49,34 @@ export class CipherAesGcm extends CipherAesBase {
     rolloverCounter: number,
     header = parseSrtpRtpHeader(cipherText, this.aeadAuthTagLen),
   ): [Buffer, RtpHeader] {
+    const payload = this.openRtp(cipherText, rolloverCounter, header);
     const headerBuffer = cipherText.subarray(0, header.payloadOffset);
+    return [Buffer.concat([headerBuffer, payload]), header];
+  }
+
+  /**
+   * The authenticated, decrypted payload (padding included) of the packet
+   * `header` was parsed from; sets `header.paddingSize`.
+   */
+  openRtp(
+    cipherText: Buffer,
+    rolloverCounter: number,
+    header: RtpHeader,
+  ): Buffer {
     const authTagOffset = cipherText.length - this.aeadAuthTagLen;
-    const authTag = cipherText.subarray(authTagOffset);
-
-    const dst = Buffer.alloc(cipherText.length - this.aeadAuthTagLen);
-    headerBuffer.copy(dst);
-
     const iv = this.rtpIv(header.ssrc, header.sequenceNumber, rolloverCounter);
-
-    const enc = cipherText.slice(header.payloadOffset, authTagOffset);
-
-    const dec = openOrThrow(
-      this.aes.gcmOpen(this.srtpKey(), iv, headerBuffer, enc, authTag),
+    const payload = openOrThrow(
+      this.aes.gcmOpen(
+        this.srtpKey(),
+        iv,
+        cipherText.subarray(0, header.payloadOffset),
+        cipherText.subarray(header.payloadOffset, authTagOffset),
+        cipherText.subarray(authTagOffset),
+      ),
       "SRTP",
     );
-
-    dec.copy(dst, header.payloadOffset);
-
-    return [
-      dst,
-      finalizeSrtpRtpHeader(header, dst, "Failed to authenticate SRTP packet"),
-    ];
+    finalizeSrtpRtpHeader(header, payload);
+    return payload;
   }
 
   encryptRTCP(rtcpPacket: Buffer, srtcpIndex: number): Buffer {
@@ -151,7 +159,8 @@ export class CipherAesGcm extends CipherAesBase {
   // header object on to another method also fails that build (SC4005).
   rtpIv(ssrc: number, sequenceNumber: number, rolloverCounter: number): Buffer {
     // 00 00 || SSRC || ROC || SEQ
-    const iv = Buffer.alloc(12);
+    const iv = this.srtpIv;
+    iv.writeUInt16BE(0, 0);
     iv.writeUInt32BE(ssrc, 2);
     iv.writeUInt32BE(rolloverCounter, 6);
     iv.writeUInt16BE(sequenceNumber, 10);
