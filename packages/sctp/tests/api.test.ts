@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 
 import {
+  createUdpTransport,
   SCTP,
   SCTP_STATE,
-  WEBRTC_PPID,
-  createUdpTransport,
   type Transport,
   UdpTransport,
+  WEBRTC_PPID,
 } from "../src";
 import { createUdpTransport as createUdpTransportDirect } from "../src/transport";
 
@@ -59,7 +59,7 @@ describe("public api", () => {
     expect((sctp as any).timer2Handle).toBeUndefined();
     expect((sctp as any).timer3Handle).toBeUndefined();
     expect((sctp as any).timerReconfigHandle).toBeUndefined();
-    expect((sctp as any).sackTimeout).toBeUndefined();
+    expect((sctp as any).sackAtTurnEnd).toBeUndefined();
     expect(sctp.transport.onData).toBeUndefined();
     expect(transport.close).toHaveBeenCalledTimes(1);
     vi.useRealTimers();

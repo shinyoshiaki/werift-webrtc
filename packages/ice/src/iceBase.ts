@@ -308,6 +308,12 @@ export class CandidatePair implements CandidatePairStats {
     return [this.remoteCandidate.host, this.remoteCandidate.port];
   }
 
+  /** @internal Whether `addr` is {@link remoteAddr}, without creating the tuple (per datagram). */
+  hasRemoteAddr(addr: Address): boolean {
+    const { host, port } = this.remoteCandidate;
+    return host === addr[0] && port === addr[1];
+  }
+
   get component() {
     return this.localCandidate.component;
   }

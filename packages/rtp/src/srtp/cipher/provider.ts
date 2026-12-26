@@ -17,6 +17,9 @@ export type SrtpKeyHandle = object;
  * scriptc `--lib` cannot lower `createCipheriv` /
  * `createDecipheriv`). `SrtpSession` / `SrtcpSession` pass the Node.js
  * implementation `nodeSrtpAes` (`nodeAes.ts`).
+ *
+ * `iv` / `counter` are reused for the next packet: an implementation must not
+ * keep them after the call returned.
  */
 export interface SrtpAesProvider {
   /** Import `key` for the per-packet operations (`ctr`, `gcmSeal`, `gcmOpen`, `hmacSha1`). */

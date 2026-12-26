@@ -16,7 +16,7 @@
 
 ##### props?
 
-`Partial`\<`RtpHeader`\> \| `undefined` = `undefined`
+`Partial`\<`RtpHeader`\>
 
 #### Returns
 

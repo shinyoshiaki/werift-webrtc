@@ -6,6 +6,9 @@
  *   headerExtensionForm tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts
  *                       (send header extension form and appbits, serialize / deSerialize round trip,
  *                       round trip of received extension blocks)
+ *   packetOracle        tests/pbt/packetOracle/packetOracleProperty.test.ts
+ *                       (getBit, uint32Add, crc32c, replay window and SRTP decryption against the
+ *                       implementations they replaced)
  *   srtp                tests/pbt/srtp/srtpProperty.test.ts
  *
  *   npm run pbt:deep -- --seeds 2000
@@ -29,6 +32,10 @@ const config: DeepSearchConfig = {
     keyCache: {
       file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
       prefix: "WERIFT_RTP_KEY_CACHE",
+    },
+    packetOracle: {
+      file: "tests/pbt/packetOracle/packetOracleProperty.test.ts",
+      prefix: "WERIFT_RTP_PACKET_ORACLE",
     },
     headerExtensionForm: {
       file: "tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts",

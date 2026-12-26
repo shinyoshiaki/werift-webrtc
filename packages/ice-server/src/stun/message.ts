@@ -460,18 +460,28 @@ export class Message extends AttributeRepository {
 
   get bytes() {
     if (this.#fixedBytes) return this.#fixedBytes;
-    const body = Buffer.concat(
-      this.serializedAttributes.map((attribute) =>
-        serializeAttribute(attribute.type, attribute.value),
-      ),
-    );
+    const attributes = this.serializedAttributes;
+    let bodyLength = 0;
+    for (const { value } of attributes) {
+      bodyLength += 4 + value.length + paddingLength(value.length);
+    }
+    const idEnd = 8 + this.transactionId.length;
 
-    const header = Buffer.alloc(8);
-    header.writeUInt16BE(this.messageMethod | this.messageClass, 0);
-    header.writeUInt16BE(body.length, 2);
-    header.writeUInt32BE(COOKIE, 4);
-
-    return Buffer.concat([header, this.transactionId, body]);
+    // One zero-filled buffer: the attribute padding is already in it.
+    // Test: tests/wire-order.test.ts "bytes joins the header, the transaction ID and every padded attribute"
+    const bytes = Buffer.alloc(idEnd + bodyLength);
+    bytes.writeUInt16BE(this.messageMethod | this.messageClass, 0);
+    bytes.writeUInt16BE(bodyLength, 2);
+    bytes.writeUInt32BE(COOKIE, 4);
+    this.transactionId.copy(bytes, 8);
+    let offset = idEnd;
+    for (const { type, value } of attributes) {
+      bytes.writeUInt16BE(type, offset);
+      bytes.writeUInt16BE(value.length, offset + 2);
+      value.copy(bytes, offset + 4);
+      offset += 4 + value.length + paddingLength(value.length);
+    }
+    return bytes;
   }
 
   /**
@@ -631,15 +641,6 @@ function integrityBoundaryIndex(wire: WireAttribute[]): number {
         attribute.name === "FINGERPRINT"),
   );
   return index < 0 ? wire.length : index;
-}
-
-function serializeAttribute(type: number, value: Buffer) {
-  const attrLen = value.length;
-  const padLen = paddingLength(attrLen);
-  const header = Buffer.alloc(4);
-  header.writeUInt16BE(type, 0);
-  header.writeUInt16BE(attrLen, 2);
-  return Buffer.concat([header, value, Buffer.alloc(padLen)]);
 }
 
 const setBodyLength = (data: Buffer, length: number) => {

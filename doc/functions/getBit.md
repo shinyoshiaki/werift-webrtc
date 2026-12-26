@@ -8,8 +8,10 @@
 
 > **getBit**(`bits`, `startIndex`, `length?`): `number`
 
-Reads `length` bits of a byte from `startIndex`, counted from the most
-significant bit.
+Reads `length` bits of the octet `bits` from `startIndex` (0 is the most
+significant bit), cut at the end of the octet. Parsers rely on an exception
+when a truncated payload supplies `undefined` or a start index is outside
+the byte.
 
 ## Parameters
 
@@ -31,5 +33,4 @@ significant bit.
 
 ## Throws
 
-`bits` is not a byte, as when it was read past the end,
-or `startIndex` is not in it
+`bits` is not an octet or `startIndex` is outside it

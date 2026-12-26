@@ -45,21 +45,16 @@ export class SrtpSession extends Session<SrtpContext> {
     return decrypted;
   };
 
-  /** @internal Return the authenticated packet without parsing its header twice. */
+  /**
+   * Authenticate and decrypt `buf` into a packet: `RtpPacket.deSerialize` of
+   * {@link decrypt}, without copying the payload or parsing the header again.
+   * The header extensions are views of `buf`.
+   */
   decryptPacket(buf: Buffer): RtpPacket {
-    const [plain, header] = this.remoteContext.decryptRtp(buf);
-    // Extension views initially point into the input datagram. Keep them
-    // with the decrypted payload so the caller can reuse the input buffer.
-    for (const extension of header.extensions) {
-      const offset = extension.payload.byteOffset - buf.byteOffset;
-      extension.payload = plain.subarray(
-        offset,
-        offset + extension.payload.length,
-      );
-    }
+    const [payload, header] = this.remoteContext.openRtp(buf);
     return new RtpPacket(
       header,
-      plain.subarray(header.payloadOffset, plain.length - header.paddingSize),
+      payload.subarray(0, payload.length - header.paddingSize),
     );
   }
 

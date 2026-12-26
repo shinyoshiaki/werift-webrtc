@@ -142,15 +142,23 @@ class TrackBroadcastSource {
     this.upstreamStops.add(once);
   }
 
+  /** Takes over `packet`: the caller must not use it afterwards. */
   deliverRtp(
     packet: RtpPacket,
     extensions?: Extensions,
     info?: RtpReceiveInfo,
   ) {
-    const live = [...this.tracks].filter((track) => !track.stopped);
-    for (const track of live) {
-      track.applyIncomingRtp(packet.clone(), extensions, info);
+    if (this.tracks.size === 1) {
+      const [track] = this.tracks;
+      track.applyIncomingRtp(packet, extensions, info);
+      return;
     }
+    const live = [...this.tracks].filter((track) => !track.stopped);
+    // `packet` is the caller's own copy, so the last track takes it as is.
+    live.forEach((track, i) => {
+      const own = i === live.length - 1 ? packet : packet.clone();
+      track.applyIncomingRtp(own, extensions, info);
+    });
   }
 
   deliverRtcp(packet: RtcpPacket) {
