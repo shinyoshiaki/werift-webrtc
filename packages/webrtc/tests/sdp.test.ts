@@ -577,4 +577,44 @@ describe("SDP_PARSE_LIMITS (SEC-05: a=rtpmap × a=rtcp-fb:*)", () => {
     expect(manySsrc).toHaveLength(100_000);
     expect(elapsed).toBeLessThan(3000);
   });
+
+  test("未対応 kind の m-line は任意の proto を受け付けてそのまま書き戻し、対応 kind の proto は緩めない", () => {
+    // Arrange
+    const sdpOf = (mLine: string) =>
+      [
+        "v=0",
+        "o=- 1 2 IN IP4 127.0.0.1",
+        "s=-",
+        "t=0 0",
+        mLine,
+        "a=mid:0",
+        "",
+      ].join("\r\n");
+    const mLines = [
+      "m=unicorns 50000 udp 96",
+      "m=image 0 udptl t38",
+      "m=text 9 RTP/AVP2 98 99",
+      "m=control 9 TCP/MRCPv2 1",
+    ];
+
+    // Act
+    const written = mLines.map((line) =>
+      SessionDescription.parse(sdpOf(line))
+        .string.match(/^m=.*$/m)?.[0]
+        .trim(),
+    );
+
+    // Assert: kind・port・proto・fmt が元の行のまま
+    expect(written).toEqual(mLines);
+    // Assert: 対応 kind の未知の proto は従来どおり拒否する
+    for (const line of [
+      "m=audio 9 RTP/AVP2 0",
+      "m=video 9 udp 96",
+      "m=application 9 udp 5000",
+    ]) {
+      expect(() => SessionDescription.parse(sdpOf(line))).toThrow(
+        "m line not found",
+      );
+    }
+  });
 });

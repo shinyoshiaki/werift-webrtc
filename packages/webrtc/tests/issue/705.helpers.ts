@@ -27,7 +27,8 @@ const codecLines: Record<TestCodec, { pt: number; rtpmap: string }> = {
 };
 
 export type RemoteSection = {
-  kind: "audio" | "video" | "application";
+  /** `audio` / `video` / `application` 以外は未対応 kind の m-line になる (Issue #985) */
+  kind: string;
   mid: string;
   /** 既定は 9 */
   port?: number;
@@ -36,7 +37,16 @@ export type RemoteSection = {
   ssrc?: number;
   /** 既定は session 共通の ufrag */
   ufrag?: string;
+  /** 未対応 kind の proto。既定は UDP/TLS/RTP/SAVPF */
+  proto?: string;
+  /** `a=bundle-only` を付ける */
+  bundleOnly?: boolean;
+  /** `a=candidate:` の値 */
+  candidates?: string[];
+  endOfCandidates?: boolean;
 };
+
+const isRtp = ({ kind }: RemoteSection) => ["audio", "video"].includes(kind);
 
 export const REMOTE_UFRAG = "remoteufrag";
 const REMOTE_PWD = "remotepasswordwithenoughlength";
@@ -70,6 +80,9 @@ export function buildRemoteSdp({
     const port = section.port ?? 9;
     if (section.kind === "application") {
       lines.push(`m=application ${port} UDP/DTLS/SCTP webrtc-datachannel`);
+    } else if (!isRtp(section)) {
+      const proto = section.proto ?? "UDP/TLS/RTP/SAVPF";
+      lines.push(`m=${section.kind} ${port} ${proto} 96`);
     } else {
       const codec = codecLines[section.codec ?? "opus"];
       lines.push(`m=${section.kind} ${port} UDP/TLS/RTP/SAVPF ${codec.pt}`);
@@ -81,9 +94,18 @@ export function buildRemoteSdp({
     lines.push(`a=fingerprint:${FINGERPRINT}`);
     lines.push(`a=setup:${setup}`);
     lines.push(`a=mid:${section.mid}`);
+    if (section.bundleOnly) lines.push("a=bundle-only");
+    for (const candidate of section.candidates ?? []) {
+      lines.push(`a=candidate:${candidate}`);
+    }
+    if (section.endOfCandidates) lines.push("a=end-of-candidates");
     if (section.kind === "application") {
       lines.push("a=sctp-port:5000");
       lines.push("a=max-message-size:262144");
+      continue;
+    }
+    if (!isRtp(section)) {
+      lines.push("a=sendrecv", "a=rtcp-mux", "a=rtpmap:96 VP8/90000");
       continue;
     }
     const codec = codecLines[section.codec ?? "opus"];

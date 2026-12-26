@@ -8,6 +8,7 @@ import type { SDPManager } from "../sdpManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
 import type { GatherUntil } from "../transport/ice";
 import type { RTCSignalingState } from "../types/domain";
+import { groupTagOf } from "./unsupportedMedia";
 
 /**
  * BUNDLE ownership of a negotiation: which transport each m-line uses for a
@@ -71,14 +72,15 @@ export class BundleTopology {
   }
 
   /**
-   * BUNDLE tag (first MID) of the group of `description` that contains `mid`.
-   * Every group counts, not only the first one.
+   * BUNDLE tag of the group of `description` that contains `mid` (its first
+   * MID, see {@link groupTagOf}). Every group counts, not only the first one.
    */
   bundleTagOf(description: SessionDescription, mid?: string | null) {
     if (this.sdp.bundlePolicy === "disable" || mid == undefined) return;
-    return description.group.find(
+    const group = description.group.find(
       (group) => group.semantic === "BUNDLE" && group.items.includes(mid),
-    )?.items[0];
+    );
+    return group && groupTagOf(description, group);
   }
 
   /** `mid` is a BUNDLE member that shares its group tag's transport. */
