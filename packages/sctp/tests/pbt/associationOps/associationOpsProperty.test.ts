@@ -16,7 +16,8 @@ vi.mock("crypto", async (importOriginal) => {
  *
  * - after `handleTimeout()`, `nextTimeoutAt` is undefined or later than now,
  *   and it is undefined once a stop began,
- * - nothing but the ABORT of a stop follows `closed`,
+ * - nothing is queued after `closed` (what already was, such as the ABORT of
+ *   a stop, still follows it),
  * - every send() gets one result, and a reset completes once loss stops.
  *
  * CI runs `WERIFT_SCTP_ASSOCIATION_OPS_SEEDS` (default 300) seeds from

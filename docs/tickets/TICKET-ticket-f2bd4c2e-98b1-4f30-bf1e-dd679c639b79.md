@@ -292,6 +292,23 @@ I/O 層が守る順序は 1 つにまとめる。
 
 Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.ts`、`native:bench` の TURN / SRTP）は、レビュー対応後には実行していない。
 
+### レビュー対応 2 回目（2026-12-26）
+
+| 指摘 | 対応 |
+| --- | --- |
+| 「SCTP を再起動しない」テストが `SCTP.sendChunk` を見ていて、再起動しても通る | `association.transport.send` に渡るパケットから INIT を数える。本当に開始すると 1 件以上数えることも検査する。`ensureStarted` で 2 回目の INIT を送らせると失敗することを確認した。`issue/681.test.ts` の呼ばれなくなった差し替えは消した |
+| 範囲外の port で timer と `stop()` から例外が漏れる | association が自分で送るパケットは、組み立てられなければログに出して捨てる（変更前と同じく損失の扱い）。回帰テストと、操作列の PBT の入力に範囲外の port を足した。大きすぎる SACK も同じ経路を通る（再現はしていない） |
+
+操作列の PBT の終端の条件は「`closed` の通知より後に積んだパケットがない」に直した。同じ timer の処理で閉じる直前に積んだ SACK は、通知の後に出る。
+
+| 検証 | 結果 |
+| --- | --- |
+| `type`、`test:small`、sctp と webrtc の全テスト、`pbt:deep`（sctp） | 成功（2,883 件、7,829 件） |
+| `sans-io:scriptc`、`native:check`、`native:smoke`（C・Rust・Kotlin）、`test:interop-develop`、`npm run e2e`、`doc:check` | 成功 |
+| 操作列の PBT / `associationOracle` | 300,000 / 24,000 シードで失敗 0 件 |
+
+65928 と 69043 の比較の不一致は、前回のまま残っている（CI と `pbt:deep` の範囲外のシード）。
+
 ### 予定と違った点
 
 - **TURN の中継**: 呼び出し側の thread で動かすと 5〜8%（約 0.08 µs）遅くなった。SCTP を同じ archive に入れたことが原因で、SCTP の export を除くと元に戻る。TURN のコードは変えていない。

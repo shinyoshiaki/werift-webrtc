@@ -1,5 +1,4 @@
 import { type SeededRandom, seededRandom } from "../../../../pbt/src";
-import { AbortChunk, parsePacket } from "../../../src/chunk";
 import { SctpAssociation, SctpPacketKind } from "../../../src/sctp";
 import { entropy } from "../associationOracle/entropy";
 
@@ -27,6 +26,7 @@ const OPERATIONS = [
   [1, "cancelStart"],
   [1, "fallbackInit"],
   [1, "retransmitStartNow"],
+  [1, "remotePort"],
 ].flatMap(([weight, name]) =>
   Array.from({ length: weight as number }, () => name as string),
 );
@@ -40,6 +40,8 @@ type Side = {
   held: boolean;
   connected: boolean;
   closed: boolean;
+  /** Packets that were already queued when `closed` was reported. */
+  queuedAtClose: number;
   /** IDs of the send() calls, and how often each got a result. */
   results: Map<number, number>;
   resets: Set<number>;
@@ -69,6 +71,8 @@ export function runOperations(seed: number, steps: number): OpsResult {
   ]);
   const side = (name: "a" | "b", isServer: boolean): Side => {
     const association = new SctpAssociation({
+      // Sometimes a port that no packet header can hold.
+      port: random.chance(0.02) ? random.pick([-1, 70_000]) : 5000,
       isServer,
       now: () => START + time,
       monotonicNow: () => time,
@@ -81,6 +85,7 @@ export function runOperations(seed: number, steps: number): OpsResult {
       held: false,
       connected: false,
       closed: false,
+      queuedAtClose: 0,
       results: new Map(),
       resets: new Set(),
     };
@@ -108,7 +113,12 @@ export function runOperations(seed: number, steps: number): OpsResult {
         }
         if (event.type === "state") {
           count(event.state);
-          if (event.state === "closed") self.closed = true;
+          if (event.state === "closed") {
+            self.closed = true;
+            // Events are taken before packets: an ABORT, or a SACK of the
+            // turn a timer then closed in (seed 66474), is still to come.
+            self.queuedAtClose = (association as any).directPackets.length;
+          }
           if (event.state === "connected") self.connected = true;
         } else if (event.type === "sendResult") {
           count(`result ${event.result}`);
@@ -123,11 +133,8 @@ export function runOperations(seed: number, steps: number): OpsResult {
         if (association.hasEvent) continue;
         return;
       }
-      // The ABORT of a stop is the one packet that follows `closed`.
-      if (
-        self.closed &&
-        parsePacket(packet)[3].some(({ type }) => type !== AbortChunk.type)
-      ) {
+      // Nothing is queued once `closed` was reported.
+      if (self.closed && self.queuedAtClose-- <= 0) {
         violations.push(`${self.name}: a packet after closed`);
       }
       if (!lossy || !random.chance(0.15)) {
@@ -239,6 +246,9 @@ export function runOperations(seed: number, steps: number): OpsResult {
       case "retransmitStartNow":
         association.retransmitStartNow();
         break;
+      case "remotePort":
+        association.setRemotePort(random.pick([-1, 5000, 5000, 70_000]));
+        break;
     }
     drain(self);
     if (association.isStopped && association.nextTimeoutAt !== undefined) {
@@ -254,6 +264,7 @@ export function runOperations(seed: number, steps: number): OpsResult {
 
   // # The path gets well: no loss, nothing held, the host sleeps and wakes.
   lossy = false;
+  for (const self of sides) self.association.setRemotePort(5000);
   const pending = (self: Side) =>
     [...self.results.values()].some((n) => n === 0) ||
     [...self.resets].some((id) => self.association.isOutgoingResetPending(id));

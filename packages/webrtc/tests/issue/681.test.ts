@@ -52,12 +52,6 @@ async function createInstrumentedPair(options?: {
     throw new Error("SCTP/ICE が DataChannel 確立後に存在しない");
   }
 
-  const originalSendChunk = localSctp.sendChunk.bind(localSctp);
-  localSctp.sendChunk = async (chunk) => {
-    recordOutboundChunk(events, chunk.type);
-    return originalSendChunk(chunk);
-  };
-
   const originalTransportSend = localSctp.transport.send.bind(
     localSctp.transport,
   );

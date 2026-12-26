@@ -820,9 +820,27 @@ export class SctpAssociation {
     );
   }
 
+  /**
+   * {@link serialize} for a packet the association sends itself. One that
+   * cannot be written (a port outside 0..65535, say) is a lost packet: the
+   * timers that call this have nobody to throw to, and a stop() has to get on.
+   * Test: tests/associationTimers.test.ts "a port that cannot be written loses the packets and nothing throws (%s)"
+   */
+  private serializeOrDrop(
+    chunks: readonly Chunk[],
+    kind: number,
+  ): Buffer | undefined {
+    try {
+      return this.serialize(chunks, kind);
+    } catch (error) {
+      this.log?.(sendFailureText(kind), (error as Error).message);
+      return undefined;
+    }
+  }
+
   /** Queues `chunks` as one packet that waits for no other. */
   private sendDirect(chunks: readonly Chunk[], kind: number) {
-    const data = this.serialize(chunks, kind);
+    const data = this.serializeOrDrop(chunks, kind);
     if (!data) return;
     this.directPackets.push({ data, kind });
     this.wake();
@@ -2427,7 +2445,7 @@ export class SctpAssociation {
         this.endRound();
         return undefined;
       }
-      const packet = this.serialize(chunks, SctpPacketKind.transmission);
+      const packet = this.serializeOrDrop(chunks, SctpPacketKind.transmission);
       this.startTimer3For(chunks);
       if (packet) return packet;
     }

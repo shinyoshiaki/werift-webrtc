@@ -9,6 +9,7 @@ import {
 } from "../src/chunk";
 import { SCTP_STATE } from "../src/const";
 import { SctpAssociation, type SctpEvent, SctpPacketKind } from "../src/sctp";
+import { SCTP } from "../src/socket";
 import { createMockSctp, disposeMockSctp, settle } from "./utils";
 
 /** Arrange: two associations on one hand-driven clock, without any I/O. */
@@ -279,6 +280,31 @@ describe("sctp association timers and lifecycle", () => {
         receive(end, packet);
       }).not.toThrow();
       expect((end.association as any).inboundStreams.size).toBe(0);
+    },
+  );
+
+  test.each([
+    { port: 5000, remotePort: 70_000 },
+    { port: 70_000, remotePort: 5000 },
+  ])(
+    "a port that cannot be written loses the packets and nothing throws (%s)",
+    async ({ port, remotePort }) => {
+      // Arrange: ヘッダに書けない port の client
+      vi.useFakeTimers();
+      const transport = { send: vi.fn(async () => {}), close: vi.fn() };
+      const sctp = SCTP.client(transport, port);
+      try {
+        // Act: 開始し、T1 が何度も満了してから stop する
+        await sctp.start(remotePort);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await sctp.stop();
+
+        // Assert: 何も送らず、例外もなく closed になる
+        expect(transport.send).not.toHaveBeenCalled();
+        expect(sctp.state).toBe("closed");
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 });
