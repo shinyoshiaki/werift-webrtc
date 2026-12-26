@@ -1,0 +1,307 @@
+//! SCTP associations of the native library over a path that loses, repeats and
+//! reorders packets.
+
+#[path = "common/sctp.rs"]
+mod common;
+
+use common::{config, Message, Network, Path, Random, CLIENT, PORT, SERVER};
+use werift::{
+    Error, Library, SctpConfig, SctpOutput, SctpResetDirection, SctpSendOptions, SctpSendResult, SctpSession,
+    SctpState,
+};
+
+const BINARY: u32 = 53;
+const BAD_PATH: Path = Path {
+    loss: 10,
+    duplicate: 10,
+    jitter: 20,
+};
+
+fn numbered(stream_id: u16, number: u32, len: usize) -> Message {
+    let mut data = vec![number as u8; len.max(4)];
+    data[..4].copy_from_slice(&number.to_be_bytes());
+    Message {
+        stream_id,
+        ppid: BINARY,
+        data,
+    }
+}
+
+fn number(message: &Message) -> u32 {
+    u32::from_be_bytes(message.data[..4].try_into().unwrap())
+}
+
+/// Sends from a peer and carries out what follows.
+fn send(network: &mut Network, from: usize, message: &Message, options: SctpSendOptions) -> u64 {
+    let now = network.now;
+    let session = &mut network.peers[from].session;
+    let id = session
+        .send(now, message.stream_id, message.ppid, &message.data, options)
+        .unwrap();
+    network.carry(from);
+    id
+}
+
+#[test]
+fn reliable_messages_arrive_once_whatever_the_path_does() {
+    // Arrange: 損失・重複・入れ替えのある経路でつながった 2 つの association
+    let library = Library::load().unwrap();
+    for seed in 1..=8 {
+        let mut network = Network::connected(&library, BAD_PATH, seed);
+        let mut random = Random::new(seed + 100);
+        let mut sent = [Vec::new(), Vec::new()];
+
+        // Act: 双方向に、順序あり（stream 0〜2）と順序なし（stream 3）を混ぜて送る
+        for n in 0..120 {
+            for from in [CLIENT, SERVER] {
+                let stream_id = random.below(4) as u16;
+                let message = numbered(stream_id, n, random.below(5000) as usize);
+                let options = SctpSendOptions {
+                    ordered: stream_id != 3,
+                    ..Default::default()
+                };
+                send(&mut network, from, &message, options);
+                sent[from].push(message);
+            }
+            network.run_for(random.below(20) as f64);
+        }
+        network.run_for(120_000.0);
+
+        // Assert: すべて 1 回ずつ、内容を変えずに届く。順序ありは stream ごとに送った順
+        for (from, sent) in sent.iter().enumerate() {
+            let got = &network.peers[1 - from].seen.messages;
+            assert_eq!(got.len(), sent.len(), "seed {seed}");
+            for stream in 0..4 {
+                let of = |all: &[Message]| -> Vec<Message> {
+                    let mut of: Vec<_> = all.iter().filter(|m| m.stream_id == stream).cloned().collect();
+                    if stream == 3 {
+                        of.sort_by_key(number);
+                    }
+                    of
+                };
+                assert!(of(got) == of(sent), "seed {seed}, stream {stream}");
+            }
+            // Assert: 送信の結果は、1 件ずつ sent になる
+            let results = &network.peers[from].seen.results;
+            assert_eq!(results.len(), sent.len());
+            assert!(results.iter().all(|(_, result)| *result == SctpSendResult::Sent));
+            assert_eq!(network.peers[from].seen.errors, Vec::<String>::new());
+        }
+    }
+}
+
+#[test]
+fn limits_give_messages_up_without_blocking_later_ones() {
+    // Arrange: 損失の多い経路
+    let library = Library::load().unwrap();
+    let path = Path {
+        loss: 30,
+        ..Default::default()
+    };
+    let mut network = Network::connected(&library, path, 5);
+    let unreliable = SctpSendOptions {
+        max_retransmits: Some(0),
+        ..Default::default()
+    };
+    let short_lived = SctpSendOptions {
+        lifetime_ms: Some(100.0),
+        ..Default::default()
+    };
+
+    // Act: 再送しないものと期限つきのものを送り、経路を直してから信頼性のあるものを送る
+    for n in 0..100 {
+        send(&mut network, CLIENT, &numbered(1, n, 50), unreliable);
+        send(&mut network, CLIENT, &numbered(2, n, 50), short_lived);
+        network.run_for(10.0);
+    }
+    network.path = Path::default();
+    network.run_for(60_000.0);
+    for stream in [1, 2] {
+        send(
+            &mut network,
+            CLIENT,
+            &numbered(stream, 1000, 50),
+            Default::default(),
+        );
+    }
+    network.run_for(10_000.0);
+
+    // Assert: どちらも一部だけが送った順に届き、後のメッセージは止められない
+    let got = &network.peers[SERVER].seen.messages;
+    for stream in [1, 2] {
+        let numbers: Vec<u32> = got.iter().filter(|m| m.stream_id == stream).map(number).collect();
+        assert!(
+            numbers.len() > 20 && numbers.len() < 100,
+            "stream {stream}: {}",
+            numbers.len()
+        );
+        assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(numbers.last(), Some(&1000));
+    }
+    assert_eq!(network.peers[CLIENT].seen.results.len(), 202);
+}
+
+#[test]
+fn a_message_that_expires_before_it_is_sent_is_abandoned() {
+    // Arrange: 相手から応答がなく、cwnd を使い切った association
+    let library = Library::load().unwrap();
+    let mut network = Network::connected(&library, Path::default(), 1);
+    network.path.loss = 100;
+    let filler = send(&mut network, CLIENT, &numbered(1, 0, 100_000), Default::default());
+
+    // Act: 期限つきのメッセージを待たせたまま、期限を過ぎる
+    let options = SctpSendOptions {
+        lifetime_ms: Some(50.0),
+        ..Default::default()
+    };
+    let expired = send(&mut network, CLIENT, &numbered(1, 1, 10), options);
+    network.run_for(100.0);
+
+    // Assert: 期限の時刻に、送らないまま abandoned になる
+    assert_eq!(
+        network.peers[CLIENT].seen.results,
+        [(expired, SctpSendResult::Abandoned)]
+    );
+
+    // Act: 中断する
+    let now = network.now;
+    network.peers[CLIENT].session.abort(now).unwrap();
+    network.carry(CLIENT);
+
+    // Assert: 待っていたものは discarded、状態は closed になり、以後の送信も discarded になる
+    let late = send(&mut network, CLIENT, &numbered(1, 2, 10), Default::default());
+    let seen = &network.peers[CLIENT].seen;
+    assert_eq!(
+        seen.results[1..],
+        [
+            (filler, SctpSendResult::Discarded),
+            (late, SctpSendResult::Discarded)
+        ]
+    );
+    assert_eq!(seen.states.last(), Some(&SctpState::Closed));
+    assert_eq!(network.peers[CLIENT].session.next_timeout(), None);
+}
+
+#[test]
+fn a_stream_reset_is_reported_on_both_sides_and_the_stream_works_again() {
+    // Arrange: stream 1 と 2 を使った association
+    let library = Library::load().unwrap();
+    for seed in 1..=8 {
+        let mut network = Network::connected(&library, BAD_PATH, seed);
+        for stream in [1, 2] {
+            send(
+                &mut network,
+                CLIENT,
+                &numbered(stream, 1, 3000),
+                Default::default(),
+            );
+        }
+
+        // Act: stream 1 をリセットし、終わってから同じ番号で送る
+        let now = network.now;
+        network.peers[CLIENT].session.reset_streams(now, &[1]).unwrap();
+        network.carry(CLIENT);
+        network.run_for(60_000.0);
+        for stream in [1, 2] {
+            send(&mut network, CLIENT, &numbered(stream, 2, 10), Default::default());
+        }
+        network.run_for(60_000.0);
+
+        // Assert: 両側に 1 回ずつ通知され、リセットの前後のメッセージがすべて届く
+        assert_eq!(
+            network.peers[CLIENT].seen.resets,
+            [(1, SctpResetDirection::Outgoing)]
+        );
+        assert_eq!(
+            network.peers[SERVER].seen.resets,
+            [(1, SctpResetDirection::Incoming)]
+        );
+        for stream in [1, 2] {
+            let got = network.peers[SERVER].seen.messages.iter();
+            let numbers: Vec<u32> = got.filter(|m| m.stream_id == stream).map(number).collect();
+            assert_eq!(numbers, [1, 2], "seed {seed}, stream {stream}");
+        }
+    }
+}
+
+#[test]
+fn an_abort_closes_the_peer() {
+    // Arrange: つながった 2 つの association
+    let library = Library::load().unwrap();
+    let mut network = Network::connected(&library, Path::default(), 1);
+
+    // Act: 片方を中断し、ABORT を届ける
+    let now = network.now;
+    network.peers[SERVER].session.abort(now).unwrap();
+    network.carry(SERVER);
+    network.run_for(100.0);
+
+    // Assert: 両方が closed になり、timer は残らない
+    for peer in &network.peers {
+        assert_eq!(peer.seen.states.last(), Some(&SctpState::Closed));
+        assert_eq!(peer.session.next_timeout(), None);
+    }
+}
+
+#[test]
+fn bad_input_is_refused_and_leaves_the_association_usable() {
+    // Arrange: つながった 2 つの association
+    let library = Library::load().unwrap();
+    let mut network = Network::connected(&library, Path::default(), 1);
+    let session = &mut network.peers[SERVER].session;
+
+    // Act: 短いもの・CRC の合わないものを渡す
+    for packet in [&[][..], &[0; 3], &[0; 12], &[0xff; 40]] {
+        session.handle_packet(2000.0, packet).unwrap();
+    }
+
+    // Assert: 1 件ずつ error になるだけで、パケットは出ない
+    for _ in 0..4 {
+        let is_error = session.poll(|output| matches!(output, SctpOutput::Error { .. }));
+        assert_eq!(is_error, Some(true));
+    }
+    assert!(session.poll(|_| ()).is_none());
+
+    // Act / Assert: 範囲外の引数は、何も変えずに拒否する
+    assert_eq!(session.start(-1.0, PORT), Err(Error::InvalidArgument));
+    assert_eq!(session.start(2000.0, 0), Err(Error::InvalidArgument));
+    assert_eq!(session.handle_timer(f64::NAN), Err(Error::InvalidArgument));
+    let options = SctpSendOptions {
+        lifetime_ms: Some(f64::NAN),
+        ..Default::default()
+    };
+    assert_eq!(
+        session.send(2000.0, 1, BINARY, &[1], options),
+        Err(Error::InvalidArgument)
+    );
+    let small_mtu = SctpConfig {
+        mtu: Some(20),
+        ..config(true)
+    };
+    assert!(matches!(SctpSession::new(&library, &small_mtu), Err(Error::Config(m)) if m.contains("MTU")));
+
+    // Assert: その後も送受信できる
+    let message = numbered(7, 1, 100);
+    network.now = 2000.0;
+    send(&mut network, CLIENT, &message, Default::default());
+    network.run_for(1000.0);
+    assert_eq!(network.peers[SERVER].seen.messages, [message]);
+}
+
+#[test]
+fn associations_share_one_library_and_leave_nothing_behind() {
+    // Arrange: 1 つのライブラリに 2 組の association
+    let library = Library::load().unwrap();
+    let mut first = Network::connected(&library, Path::default(), 1);
+    let mut second = Network::connected(&library, Path::default(), 2);
+
+    // Act: 片方を破棄し、もう片方で送る
+    send(&mut first, CLIENT, &numbered(1, 1, 10), Default::default());
+    drop(first);
+    send(&mut second, CLIENT, &numbered(1, 2, 10), Default::default());
+    second.run_for(100.0);
+
+    // Assert: 残した組には、自分のメッセージだけが届く
+    let numbers: Vec<u32> = second.peers[SERVER].seen.messages.iter().map(number).collect();
+    assert_eq!(numbers, [2]);
+}

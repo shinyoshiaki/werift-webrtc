@@ -8,6 +8,7 @@
 //! - [`TurnServerDriver`]: the same on a worker thread, for any thread.
 //! - [`UdpTurnServer`]: the server with its UDP sockets and timer, on a worker.
 //! - [`WorkerPool`]: the worker threads those two share.
+//! - [`Library`] + [`SctpSession`]: an SCTP association on the calling thread.
 //! - [`Library`] + [`SrtpSession`]: SRTP / SRTCP, with the ciphers of aws-lc.
 
 // The unit tests share the client of the integration tests.
@@ -23,6 +24,7 @@ pub mod generated;
 mod library;
 mod local_ips;
 mod pool;
+mod sctp;
 mod server;
 mod srtp;
 #[cfg(test)]
@@ -36,10 +38,12 @@ pub use crypto::host_crypto_calls;
 pub use driver::TurnServerDriver;
 pub use error::Error;
 pub use generated::schema::{
-    Address, Transport, TurnConfig, TurnCredential, TurnIgnoreReason, TurnInput, TurnOutput,
+    Address, SctpConfig, SctpOutput, SctpResetDirection, SctpSendResult, SctpState, Transport, TurnConfig,
+    TurnCredential, TurnIgnoreReason, TurnInput, TurnOutput,
 };
 pub use library::Library;
 pub use pool::{WorkerPool, WorkerPoolConfig, WorkerPoolStats};
+pub use sctp::{SctpSendOptions, SctpSession};
 pub use server::{EventHandler, ServerEvent, ServerStats, UdpTurnServer, UdpTurnServerAddresses};
 pub use srtp::{SrtpError, SrtpMasterKey, SrtpOperation, SrtpProfile, SrtpSession, SRTP_MAX_OVERHEAD};
 pub use turn::{outputs, TurnServer};

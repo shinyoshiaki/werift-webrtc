@@ -1,5 +1,6 @@
 /* Replays the recorded TURN / STUN scenario on the werift_native archive and
- * compares every result code, output byte and timer with Node.js. */
+ * compares every result code, output byte and timer with Node.js; then carries
+ * a message between two SCTP associations. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +45,53 @@ static double run(double id, const struct turn_step *s) {
       return werift_turn_timer(id, s->now);
   }
   abort();
+}
+
+/* Tags of SctpOutput in native/schema.json. */
+enum { SCTP_PACKET = 2, SCTP_MESSAGE = 3 };
+
+/* Hands the packets of both associations over until neither has output left;
+ * returns how many messages equal to `text` arrived, or -1. */
+static int exchange(const double pair[2], const char *text) {
+  int messages = 0;
+  for (int idle = 0, from = 0; idle < 2; from = 1 - from) {
+    const uint8_t *out;
+    int64_t len;
+    werift_sctp_poll_output(pair[from], &out, &len);
+    if (len == 0) {
+      idle++;
+      werift_reset();
+      continue;
+    }
+    idle = 0;
+    if (out[0] == SCTP_PACKET) {
+      /* The library copies the input, so its own output may be passed back. */
+      if (werift_sctp_packet(pair[1 - from], 1, out + 5, len - 5) != 0) return -1;
+    } else if (out[0] == SCTP_MESSAGE) {
+      /* tag, stream (2), PPID (4), length (4), data */
+      if (len - 11 == (int64_t)strlen(text) && memcmp(out + 11, text, strlen(text)) == 0) messages++;
+    }
+  }
+  return messages;
+}
+
+static int sctp_smoke(void) {
+  /* client, port 5000, no MTU */
+  const uint8_t client[] = {1, 0x13, 0x88, 0};
+  const uint8_t server[] = {0, 0x13, 0x88, 0};
+  const char *text = "hello over SCTP";
+  const double pair[2] = {werift_sctp_new(client, sizeof client), werift_sctp_new(server, sizeof server)};
+  int ok = pair[0] > 0 && pair[1] > 0;
+  ok = ok && werift_sctp_start(pair[1], 0, 5000) == 0 && werift_sctp_start(pair[0], 0, 5000) == 0;
+  ok = ok && exchange(pair, text) == 0;
+  ok = ok && werift_sctp_send(pair[0], 1, 1, 51, true, -1, -1, str(text), (int64_t)strlen(text)) > 0;
+  ok = ok && exchange(pair, text) == 1;
+  for (int i = 0; i < 2; i++) {
+    werift_sctp_free(pair[i]);
+    ok = ok && werift_sctp_timer(pair[i], 1) == WERIFT_RESULT_UNKNOWN_SESSION;
+  }
+  printf("%s SCTP handshake and one message\n", ok ? "ok  " : "FAIL");
+  return ok ? 0 : 1;
 }
 
 int main(void) {
@@ -97,6 +145,7 @@ int main(void) {
     fprintf(stderr, "freed session still answers\n");
     failures++;
   }
+  failures += sctp_smoke();
   printf("c smoke: %zu steps, %d failure(s)\n", count, failures);
   return failures != 0;
 }

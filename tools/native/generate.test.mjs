@@ -10,6 +10,7 @@ import {
   parseBuildArgs,
   scriptcProfile,
 } from "./build.mjs";
+import { emitRustSchema } from "./emit-rust.mjs";
 import { generateAll, staleFiles } from "./generate.mjs";
 import {
   createModel,
@@ -159,6 +160,41 @@ test("型の表記を分解する", () => {
   });
   // Act / Assert: 指定の順が逆の表記は受け付けない
   assert.throws(() => parseType("u16?[]", {}, {}), /invalid type/);
+});
+
+test("Rust の union には、emit にある向きのコードだけを出す", () => {
+  // Arrange: enum を含む union。enum の読み書きも、使う向きにしか生成されない
+  const unions = {
+    U: {
+      doc: "U",
+      variants: { a: { tag: 1, doc: "a", fields: [["e", "E"]] } },
+    },
+  };
+  const emitted = (rust) =>
+    emitRustSchema(
+      createModel(...arrangeDefinition({ schema: { unions, emit: { rust } } })),
+    );
+  const directions = (text) => [
+    text.includes("E::read(r)?"),
+    text.includes("e.write(out)"),
+    text.includes("fn write(&self"),
+  ];
+  // Act / Assert: 読むだけ・書くだけ・両方
+  assert.deepEqual(directions(emitted({ encode: [], decode: ["U"] })), [
+    true,
+    false,
+    false,
+  ]);
+  assert.deepEqual(directions(emitted({ encode: ["U"], decode: [] })), [
+    false,
+    true,
+    true,
+  ]);
+  assert.deepEqual(directions(emitted({ encode: ["U"], decode: ["U"] })), [
+    true,
+    true,
+    true,
+  ]);
 });
 
 test("scriptc の profile には型だけを渡す", () => {

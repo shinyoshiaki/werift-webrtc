@@ -4,6 +4,9 @@
 #[path = "../tests/common/mod.rs"]
 mod common;
 
+#[path = "../tests/common/sctp.rs"]
+mod sctp;
+
 use werift::{outputs, Library, Transport, TurnInput, TurnServer, TurnServerDriver};
 
 fn rss_kib() -> usize {
@@ -65,6 +68,31 @@ fn main() {
     sessions(20_000);
     println!(
         "20000 sessions created and dropped: {} KiB -> {} KiB",
+        before,
+        rss_kib()
+    );
+
+    // Pairs that connect and carry a message each way: 2 sessions each.
+    let associations = |n: usize| {
+        for seed in 0..n as u64 {
+            let mut network = sctp::Network::connected(&library, sctp::Path::default(), seed);
+            for from in [sctp::CLIENT, sctp::SERVER] {
+                let now = network.now;
+                let session = &mut network.peers[from].session;
+                session.send(now, 1, 53, &[7; 3000], Default::default()).unwrap();
+                network.carry(from);
+            }
+            network.run_for(1000.0);
+            for peer in &network.peers {
+                assert_eq!(peer.seen.messages.len(), 1);
+            }
+        }
+    };
+    associations(50);
+    let before = rss_kib();
+    associations(500);
+    println!(
+        "1000 SCTP sessions created and dropped, after the first 100: {} KiB -> {} KiB",
         before,
         rss_kib()
     );

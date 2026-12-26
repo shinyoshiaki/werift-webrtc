@@ -188,6 +188,103 @@
       "params": [["id", "f64"], ["ssrc", "u32"], ["index", "f64"]],
       "returns": "f64",
       "doc": "Accepts an SRTCP packet that was authenticated and decrypted by its plan. Returns an SrtpStatus."
+    },
+    {
+      "export": "sctpNew",
+      "symbol": "werift_sctp_new",
+      "params": [["config", "bytes"]],
+      "returns": "f64",
+      "doc": "Creates an SCTP association from an encoded SctpConfig. Returns its ID, or 0 on failure (see werift_last_error)."
+    },
+    {
+      "export": "sctpStart",
+      "symbol": "werift_sctp_start",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["remote_port", "u32"]
+      ],
+      "returns": "f64",
+      "doc": "Starts the association: the client sends INIT, the server waits for it. Returns 0 or a negative WERIFT_RESULT_* code, as the other inputs do."
+    },
+    {
+      "export": "sctpPacket",
+      "symbol": "werift_sctp_packet",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["packet", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "An SCTP packet from the peer. A malformed one is dropped with an error output and WERIFT_RESULT_FAILED."
+    },
+    {
+      "export": "sctpSend",
+      "symbol": "werift_sctp_send",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["stream_id", "u32"],
+        ["ppid", "u32"],
+        ["ordered", "bool"],
+        ["lifetime_ms", "f64"],
+        ["max_retransmits", "f64"],
+        ["data", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP."
+    },
+    {
+      "export": "sctpResetStreams",
+      "symbol": "werift_sctp_reset_streams",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"],
+        ["stream_ids", "bytes"]
+      ],
+      "returns": "f64",
+      "doc": "Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another."
+    },
+    {
+      "export": "sctpTimer",
+      "symbol": "werift_sctp_timer",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"]
+      ],
+      "returns": "f64",
+      "doc": "Does what is due at now_ms (see werift_sctp_poll_timeout)."
+    },
+    {
+      "export": "sctpPollOutput",
+      "symbol": "werift_sctp_poll_output",
+      "params": [["id", "f64"]],
+      "returns": "bytes",
+      "doc": "Takes the next output (an encoded SctpOutput); empty when there is none. A packet is built when it is taken, from the state at that moment, so call this until it is empty after every input, and act on an output before taking the next."
+    },
+    {
+      "export": "sctpPollTimeout",
+      "symbol": "werift_sctp_poll_timeout",
+      "params": [["id", "f64"]],
+      "returns": "f64",
+      "doc": "Time (same clock as now_ms) at which to call werift_sctp_timer, or a negative value when no timer is needed. A time that has passed means a SACK is owed: pass the packets that are already there first."
+    },
+    {
+      "export": "sctpAbort",
+      "symbol": "werift_sctp_abort",
+      "params": [
+        ["id", "f64"],
+        ["now_ms", "f64"]
+      ],
+      "returns": "f64",
+      "doc": "Ends the association at once: an ABORT for the peer, a closed state, and discarded for every send that waits."
+    },
+    {
+      "export": "sctpFree",
+      "symbol": "werift_sctp_free",
+      "params": [["id", "f64"]],
+      "returns": "void",
+      "doc": "Drops the association without telling the peer. An unknown ID is ignored."
     }
   ],
   "callbacks": [
