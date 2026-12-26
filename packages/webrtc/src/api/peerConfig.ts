@@ -176,10 +176,11 @@ export interface PeerConfig {
    * `icePortRange` is set. It has no effect without `icePortRange` nor on
    * the IPv6 wildcard STUN socket.
    *
-   * - `"auto"` (default): only when no IPv4 host socket could be bound, which
-   *   saves one port of the range per ICE transport. Server-reflexive
-   *   candidates of paths no host socket covers (another outgoing route, a
-   *   DNAT to another local address) are not gathered.
+   * - `"auto"` (default): only when no IPv4 host socket could be bound, or
+   *   when the OS sends to the STUN / TURN servers from an address without a
+   *   host socket (an excluded interface). This saves one port of the range
+   *   per ICE transport otherwise. A peer routed from another address than
+   *   those servers, or a DNAT to another local address, may need `"always"`.
    * - `"always"`: always opened, taking a port of the range.
    *
    * Like `icePortRange`, a change by `setConfiguration()` applies to the ICE
@@ -239,7 +240,7 @@ export interface PeerConfig {
    * `iceWildcardStunSocket`) is bound to the wildcard address: it advertises no host candidate but maps the route the
    * OS picks (server-reflexive candidate with `raddr 0.0.0.0`).
    * `setLocalDescription()` waits only for that socket and the
-   * default-route one; the other interfaces' server-reflexive candidates
+   * default-route one (for every host socket when there is neither); the other interfaces' server-reflexive candidates
    * trickle through `onicecandidate` before the end-of-candidates `null`.
    * Set a family to `0.0.0.0` / `::` to gather its enumerated addresses over
    * wildcard sockets instead.

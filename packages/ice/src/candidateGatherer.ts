@@ -43,11 +43,35 @@ type GatherFailure = { errorCode: number; errorText: string };
  * What became of the wildcard socket of a family. Only `bound` makes it a
  * representative that gathering waits for:
  * - `bound`: it opened (whether or not a STUN server answered it).
- * - `suppressed`: not opened on purpose, the IPv4 host sockets query instead.
+ * - `suppressed`: not opened on purpose, the IPv4 host sockets query instead
+ *   (see `ipv4HostsCoverRoute`).
  * - `failed`: it could not be bound.
  * - `stale`: its generation ended before it was opened.
  */
 type WildcardState = "bound" | "suppressed" | "failed" | "stale";
+
+/**
+ * Whether the IPv4 host sockets bound to `boundAddresses` (at least one)
+ * serve the route to the STUN / TURN servers, whose source address is the
+ * IPv4 one of `defaultRoutes`: a socket bound to that address, or one bound
+ * to the wildcard address (`additionalHostAddresses`), which follows the
+ * routing table itself. They do not when the route leaves from an address
+ * that is not gathered (an excluded interface), or that an ICE restart found
+ * after the kept sockets lost theirs.
+ *
+ * An unknown route (no server resolves, none is routed) counts as covered:
+ * a port of the range is spent only on a path known to need it.
+ */
+const ipv4HostsCoverRoute = (
+  boundAddresses: string[],
+  defaultRoutes: string[],
+) => {
+  const route = defaultRoutes.find((address) => isIPv4(address));
+  return (
+    route === undefined ||
+    boundAddresses.some((address) => address === "0.0.0.0" || address === route)
+  );
+};
 
 /** What the agent supplies to its `CandidateGatherer`. */
 export type GatherHost = {
@@ -224,9 +248,10 @@ export class CandidateGatherer {
           protocol.localCandidate.transport === "udp",
       );
 
-    // Whether each new IPv4 host socket was bound. Settles with the bind
-    // itself, before the route probe localStunPromises waits for.
-    const ipv4HostBinds: Promise<boolean>[] = [];
+    // The address each new IPv4 host socket was bound to (undefined when the
+    // bind failed). Settles with the bind itself, before the route probe
+    // localStunPromises waits for.
+    const ipv4HostBinds: Promise<string | undefined>[] = [];
     const localStunPromises = gatherRelayOnly
       ? []
       : addresses.map(async ({ address, bind, bindAddress }) => {
@@ -254,10 +279,9 @@ export class CandidateGatherer {
             );
             if (isIPv4(address)) {
               ipv4HostBinds.push(
-                binding.then(
-                  () => true,
-                  () => false,
-                ),
+                binding
+                  .then(() => protocol.getExtraInfo()[0])
+                  .catch(() => undefined),
               );
             }
             await binding;
@@ -638,20 +662,27 @@ export class CandidateGatherer {
       //
       // With a fixed port range that socket would take a port the host
       // sockets (of this or another agent) need, so the IPv4 one is opened
-      // only when no IPv4 host socket could be bound
-      // (wildcardStunSocket: "auto"). This trades the paths only the wildcard
-      // socket covers for ports. A bound socket is no proof that it reaches
-      // the STUN server: when it does not, the server is reported (701) and
-      // no wildcard socket is opened afterwards, which would exhaust the
-      // range again. IPv6 host sockets query no STUN server, so the IPv6
-      // wildcard socket is always opened.
+      // only when no IPv4 host socket covers the route to the STUN servers
+      // (wildcardStunSocket: "auto", see ipv4HostsCoverRoute). A covering
+      // socket is no proof that it reaches the STUN server: when it does
+      // not, the server is reported (701) and no wildcard socket is opened
+      // afterwards, which would exhaust the range again. IPv6 host sockets
+      // query no STUN server, so the IPv6 wildcard socket is always opened.
       const { portRange, wildcardStunSocket } = this.host.options();
       const preferIpv4Hosts =
         portRange !== undefined && wildcardStunSocket !== "always";
-      const hasBoundIpv4Host = async () =>
-        reusedStunProtocols.some((protocol) =>
-          isIPv4(protocol.localCandidate!.host),
-        ) || (await Promise.all(ipv4HostBinds)).includes(true);
+      const hostsCoverRoute = async () => {
+        const bound = [
+          ...reusedStunProtocols.map((protocol) => protocol.getExtraInfo()[0]),
+          ...(await Promise.all(ipv4HostBinds)),
+        ].filter(
+          (address): address is string =>
+            address !== undefined && isIPv4(address),
+        );
+        // Nothing to wait for: the wildcard socket is the only one left.
+        if (bound.length === 0) return false;
+        return ipv4HostsCoverRoute(bound, await defaultRoutes);
+      };
       const wildcardReady = new Map<4 | 6, Promise<WildcardState>>();
       for (const family of wildcardFamilies) {
         const kept = this.wildcardProtocols.get(family);
@@ -670,7 +701,7 @@ export class CandidateGatherer {
         // the host sockets' outcomes decide the 701.
         const query = settlingStunServers<WildcardState>(async (settled) => {
           if (family === 4 && preferIpv4Hosts) {
-            const covered = await hasBoundIpv4Host();
+            const covered = await hostsCoverRoute();
             if (stale()) return "stale";
             if (covered) return "suppressed";
           }

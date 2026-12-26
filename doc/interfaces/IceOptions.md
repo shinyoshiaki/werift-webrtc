@@ -500,11 +500,14 @@ Whether the IPv4 wildcard STUN socket (see `stunServers`) is opened in
 addition to the host sockets when `portRange` is set. It has no effect
 without `portRange` nor on the IPv6 wildcard STUN socket.
 
-- `"auto"` (default): not when an IPv4 UDP host socket is bound (kept by
-  an ICE restart or new), which saves one port per agent. The host sockets
-  query the STUN servers. Paths only the wildcard socket covers are lost:
-  a route leaving from an address without a host socket, a DNAT to
-  another local address. It is judged by the bind alone: when the bound
-  host sockets do not reach the STUN server, no wildcard socket is opened
-  and the server is reported as not reached (701).
+- `"auto"` (default): only when the IPv4 UDP host sockets (kept by an ICE
+  restart or new) do not cover the route to the STUN / TURN servers: none
+  is bound, or the OS sends to the servers from an address without a host
+  socket (an excluded interface). Otherwise the host sockets query the
+  STUN servers and one port per agent is saved. An unknown route (no
+  server resolves or is routed) counts as covered. A covering host socket
+  that does not reach the STUN server is not replaced: the server is
+  reported as not reached (701). A remote candidate routed from another
+  address than the STUN servers, and a DNAT to another local address, are
+  not covered either.
 - `"always"`: opened as without `portRange`, taking a port of the range.

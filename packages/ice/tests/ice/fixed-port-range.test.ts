@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import {
   afterEach,
   beforeEach,
@@ -27,6 +28,20 @@ import { stubNetworkInterfaces } from "./interfaceEnumerationUtils";
 
 // 固定ポート範囲 (portRange) での wildcard STUN socket の扱い (#940)。
 let os: ReturnType<typeof stubNetworkInterfaces>;
+/** STUN への経路の送信元アドレス (undefined なら実際に調べる)。 */
+const route = vi.hoisted(() => ({
+  sources: undefined as string[] | undefined,
+}));
+vi.mock("../../src/internal/defaultRoute", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../src/internal/defaultRoute")>();
+  return {
+    ...actual,
+    getDefaultRouteAddresses: async (
+      ...args: Parameters<typeof actual.getDefaultRouteAddresses>
+    ) => route.sources ?? actual.getDefaultRouteAddresses(...args),
+  };
+});
 const connections: Connection[] = [];
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -87,6 +102,7 @@ afterEach(async () => {
   for (const connection of connections.splice(0)) await connection.close();
   for (const cleanup of cleanups.splice(0)) await cleanup();
   os.restore();
+  route.sources = undefined;
   vi.restoreAllMocks();
 });
 
@@ -196,8 +212,9 @@ describe("the IPv4 wildcard STUN socket with a fixed port range", () => {
     expect(srflxBasesOf(connection)).toEqual(["0.0.0.0"]);
   });
 
-  test("one bound host socket is enough to suppress it", async (context) => {
+  test("the bound host socket of the route to the STUN server is enough to suppress it", async (context) => {
     if (!(await canBindAddress("127.0.0.2"))) context.skip();
+    route.sources = ["127.0.0.2"];
     // Arrange: 2 アドレスのうち割り当てのない 192.0.2.10 の bind だけ失敗する。
     os.succeed(
       fakeNetworkInterfaces({ eth0: ["192.0.2.10"], eth1: ["127.0.0.2"] }),
@@ -217,38 +234,85 @@ describe("the IPv4 wildcard STUN socket with a fixed port range", () => {
     expect(wildcardFamiliesOf(connection)).toEqual([]);
   });
 
-  test("is decided by the bind alone, without waiting for the route probe", async () => {
-    // Arrange: 経路プローブが終わらない状態にする。
+  test.for([
+    {
+      name: "leaves from another address",
+      sources: ["127.0.0.1"],
+      bases: ["0.0.0.0", "127.0.0.2"],
+    },
+    { name: "is unknown", sources: [], bases: ["127.0.0.2"] },
+    {
+      name: "is known only for IPv6",
+      sources: ["2001:db8::1"],
+      bases: ["127.0.0.2"],
+    },
+  ])(
+    "a bound host socket and a STUN route that $name: srflx bases $bases",
+    async ({ sources, bases }, context) => {
+      if (!(await canBindAddress("127.0.0.2"))) context.skip();
+      // Arrange: 127.0.0.2 だけが列挙され、STUN への経路はテストごとに変える。
+      os.succeed(fakeNetworkInterfaces({ eth1: ["127.0.0.2"] }));
+      route.sources = sources;
+      const stun = await createStun();
+      const connection = createAgent({
+        stunServers: [stun.address],
+        portRange: await findFreeUdpPortRange(4),
+      });
+
+      // Act: 収集する。
+      await gather(connection);
+
+      // Assert: host socket が担当しないと分かった経路でだけ wildcard を開く。
+      expect(hostsOf(connection)).toEqual(["127.0.0.2"]);
+      expect(srflxBasesOf(connection)).toEqual(bases);
+    },
+  );
+
+  test("waits for the route probe only when a host socket is bound", async () => {
+    // Arrange: 終わらない経路プローブと、host がある agent・ない agent。
     const stun = await createStun();
-    const connection = createAgent({
-      stunServers: [stun.address],
-      portRange: await findFreeUdpPortRange(2),
-    });
+    const agents = await Promise.all(
+      [0, 1].map(async () =>
+        createAgent({
+          stunServers: [stun.address],
+          portRange: await findFreeUdpPortRange(2),
+        }),
+      ),
+    );
     let endProbe!: (routes: string[]) => void;
     const defaultRoutes = new Promise<string[]>((resolve) => {
       endProbe = resolve;
     });
+    const [withHost, withoutHost] = agents;
 
-    // Act: 収集を始め、最初に終わる処理を待つ。
-    const { primary } = gathererOf(connection).candidatePromises(
+    // Act: 両方の収集を始め、host のない側の wildcard を待つ。
+    const { primary } = gathererOf(withHost).candidatePromises(
       [{ address: "192.0.2.10", bind: HostAddressBind.wildcard }],
       1,
       undefined,
       defaultRoutes,
     );
-    const first = await Promise.race(primary);
+    const fallback = gathererOf(withoutHost).candidatePromises(
+      [],
+      1,
+      undefined,
+      defaultRoutes,
+    );
+    const first = await Promise.race(fallback.primary);
 
-    // Assert: プローブを待つ host 候補より先に、wildcard の抑制が決まる。
-    expect(first).toBe("suppressed");
-    expect(connection.localCandidates).toEqual([]);
+    // Assert: host がなければプローブを待たずに開き、あれば未決のまま何も開かない。
+    expect(first).toBe("bound");
+    expect(srflxBasesOf(withoutHost)).toEqual(["0.0.0.0"]);
+    expect(wildcardFamiliesOf(withHost)).toEqual([]);
 
     // Act: プローブを終わらせる。
-    endProbe([]);
-    await Promise.all(primary);
+    endProbe(["127.0.0.1"]);
+    await Promise.all([...primary, ...fallback.primary]);
 
-    // Assert: host と srflx が揃う。
-    expect(hostsOf(connection)).toEqual(["192.0.2.10"]);
-    expect(srflxBasesOf(connection)).toEqual(["192.0.2.10"]);
+    // Assert: 0.0.0.0 に bind した host socket はどの経路も担当するので、wildcard は開かない。
+    expect(hostsOf(withHost)).toEqual(["192.0.2.10"]);
+    expect(srflxBasesOf(withHost)).toEqual(["192.0.2.10"]);
+    expect(wildcardFamiliesOf(withHost)).toEqual([]);
   });
 
   test("is not opened for a generation closed while the hosts were bound", async () => {
@@ -273,6 +337,8 @@ describe("the IPv4 wildcard STUN socket with a fixed port range", () => {
     await connection.close();
     failBind(new Error("host bind failed (test)"));
     await gathering;
+    // close() は収集を先に終わらせるので、bind の失敗後の続きが走り終わるのを待つ。
+    await setTimeout(50);
 
     // Assert: fallback の wildcard socket は開かれない。
     expect(init).toHaveBeenCalledTimes(1);
@@ -288,8 +354,9 @@ describe("STUN reachability with a fixed port range", () => {
     "a bound host that does not reach the STUN server ($policy): srflx bases $bases, 701 x $notReached",
     async ({ policy, bases, notReached }, context) => {
       if (!(await canBindAddress("127.0.0.2"))) context.skip();
-      // Arrange: host socket (127.0.0.2) からは届かず、OS の選ぶ経路では届く STUN。
+      // Arrange: 経路を担当する host socket (127.0.0.2) からは届かず、wildcard からは届く STUN。
       os.succeed(fakeNetworkInterfaces({ eth1: ["127.0.0.2"] }));
+      route.sources = ["127.0.0.2"];
       const stun = await createStun("127.0.0.1", ["127.0.0.2"]);
       const connection = createAgent({
         stunServers: [stun.address],
@@ -406,6 +473,42 @@ describe("ICE restart with a fixed port range", () => {
 
     // Assert: 範囲のポートがすべて解放される。
     expect(await freeUdpPorts(portRange)).toHaveLength(4);
+  });
+
+  test("opens the wildcard socket when the route moved to an address without a host socket", async (context) => {
+    if (!(await canBindAddress("127.0.0.2"))) context.skip();
+    // Arrange: 経路を担当する host socket (127.0.0.2) で収集済みの agent。
+    os.succeed(fakeNetworkInterfaces({ eth1: ["127.0.0.2"] }));
+    route.sources = ["127.0.0.2"];
+    const stun = await createStun();
+    const portRange = await findFreeUdpPortRange(3);
+    const connection = createAgent({ portRange, stunServers: [stun.address] });
+    await gather(connection);
+    expect(srflxBasesOf(connection)).toEqual(["127.0.0.2"]);
+    expect(await freeUdpPorts(portRange)).toHaveLength(2);
+
+    // Act: 経路が列挙されないアドレス (127.0.0.1) に移り、ICE restart する。
+    route.sources = ["127.0.0.1"];
+    await connection.restart();
+    await gather(connection);
+
+    // Assert: 保持した host socket では足りず、wildcard socket を 1 つ開く。
+    expect(srflxBasesOf(connection)).toEqual(["0.0.0.0", "127.0.0.2"]);
+    expect(await freeUdpPorts(portRange)).toHaveLength(1);
+
+    // Act: もう一度 ICE restart する。
+    await connection.restart();
+    await gather(connection);
+
+    // Assert: 開いた wildcard socket を使い回し、ポートは増えない。
+    expect(srflxBasesOf(connection)).toEqual(["0.0.0.0", "127.0.0.2"]);
+    expect(await freeUdpPorts(portRange)).toHaveLength(1);
+
+    // Act: 閉じる。
+    await connection.close();
+
+    // Assert: 範囲のポートがすべて解放される。
+    expect(await freeUdpPorts(portRange)).toHaveLength(3);
   });
 
   test("a wildcard socket opened as the fallback is kept and queried again", async () => {
