@@ -11,6 +11,8 @@ export type QueueStep =
   | { type: "enqueue"; items: { kind: OutgoingKind; bytes: number }[] }
   /** Cancel the waiting RTX at each of `picks`; `drop` calls `dropCancelled`. */
   | { type: "cancel"; picks: number[]; drop: boolean }
+  /** RTX goes first from now on (`applies`), or the arrival order returns. */
+  | { type: "limit"; applies: boolean }
   /** Time passes: running tasks complete at the rate of the script. */
   | { type: "advance"; ms: number };
 
@@ -43,6 +45,8 @@ export function randomQueueScript(rng: SeededRandom, length: number) {
         picks: Array.from({ length: rng.int(1, 5) }, () => rng.int(0, 1000)),
         drop: rng.chance(0.5),
       });
+    } else if (r < 0.6) {
+      steps.push({ type: "limit", applies: rng.chance(0.6) });
     } else {
       steps.push({
         type: "advance",

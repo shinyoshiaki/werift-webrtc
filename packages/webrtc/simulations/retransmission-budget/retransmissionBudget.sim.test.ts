@@ -5,7 +5,7 @@
  * GCC / lightweight の両方で比べる。実時間で動くので、負荷の低いホストで測る
  * （結果の行にイベントループの遅れが出る。大きければ測り直す）。
  *
- * `RETRANSMISSION_SIM_SEEDS` はシード数（既定は通常回線 24、狭帯域 8）。結果の表は標準出力に出る
+ * `RETRANSMISSION_SIM_SEEDS` はシード数（既定は通常回線とキーフレームありは 24、他の狭帯域は 8）。結果の表は標準出力に出る
  * （成功した試行の分も見るには `--reporter=default`）。
  */
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -35,7 +35,10 @@ import { startFrameSource, summarizeRtp } from "../helpers/rtpRecorder";
  * 少ないシードでは再送自体の損失 1〜2 個で合否が変わる。
  */
 const seedCount = (line: Line) =>
-  Number(process.env.RETRANSMISSION_SIM_SEEDS ?? (line.narrow ? 8 : 24));
+  Number(
+    process.env.RETRANSMISSION_SIM_SEEDS ??
+      (line.narrow && !line.keyFrame ? 8 : 24),
+  );
 /** 同時に走らせるシード数。多いとタイマーが遅れ、GCC が遅延を輻輳とみなす。 */
 const SEEDS_AT_ONCE = 2;
 /** 推定が落ち着くまで計測しない時間と、計測する時間。 */
@@ -52,7 +55,7 @@ const budget = {
  * 合否を見る設定。werift の受信側は約 50 ms で NACK をやめるので、RTT 80 ms で
  * 間隔を RTT 1 倍にすると再送は 1 回きりになり、その再送が失われると回復しない。
  */
-const JUDGED = "予算+RTT 0.5+期限";
+const JUDGED = ["予算+RTT 0.5+期限・新規優先", "予算+RTT 0.5+期限・再送優先"];
 
 const settings: Record<string, RetransmissionOptions> = {
   未指定: {},
@@ -62,13 +65,21 @@ const settings: Record<string, RetransmissionOptions> = {
     retransmissionHistory: { minRetransmitIntervalRtt: 0.5 },
   },
   "予算+期限 (間隔なし)": { retransmissionBudget: budget },
-  "予算+RTT 1+期限": {
+  "予算+RTT 1+期限・新規優先": {
     retransmissionHistory: { minRetransmitIntervalRtt: 1 },
-    retransmissionBudget: budget,
+    retransmissionBudget: { ...budget, priority: "media" },
   },
-  [JUDGED]: {
+  "予算+RTT 1+期限・再送優先": {
+    retransmissionHistory: { minRetransmitIntervalRtt: 1 },
+    retransmissionBudget: { ...budget, priority: "retransmission" },
+  },
+  "予算+RTT 0.5+期限・新規優先": {
     retransmissionHistory: { minRetransmitIntervalRtt: 0.5 },
-    retransmissionBudget: budget,
+    retransmissionBudget: { ...budget, priority: "media" },
+  },
+  "予算+RTT 0.5+期限・再送優先": {
+    retransmissionHistory: { minRetransmitIntervalRtt: 0.5 },
+    retransmissionBudget: { ...budget, priority: "retransmission" },
   },
 };
 
@@ -77,7 +88,7 @@ type Line = {
   narrow: boolean;
   /** 送信元が推定に追従する (下限 120 kbps、`sendBps` を超えない)。既定は固定レート。 */
   followsEstimate?: boolean;
-  /** 周期的に混ぜる大きいフレーム。ペーサーでの待ちが 500 ms を超える大きさにする。 */
+  /** 周期的に混ぜる大きいフレーム。 */
   keyFrame?: { everyMs: number; bytes: number };
   capacityBps: number;
   maxQueueBytes: number;
@@ -120,6 +131,18 @@ const lines: Line[] = [
     name: "狭帯域 300 kbps で推定に追従",
     narrow: true,
     followsEstimate: true,
+    capacityBps: 300_000,
+    maxQueueBytes: 12_000,
+    sendBps: 330_000,
+    startBitrateBps: 300_000,
+    loss: { randomRate: 0.02 },
+  },
+  {
+    // キーフレームが送信キューの上限に収まる条件
+    name: "狭帯域 300 kbps で推定に追従・小さいキーフレームあり",
+    narrow: true,
+    followsEstimate: true,
+    keyFrame: { everyMs: 2000, bytes: 10_000 },
     capacityBps: 300_000,
     maxQueueBytes: 12_000,
     sendBps: 330_000,
@@ -209,6 +232,7 @@ async function measure(
         return { allowed, bytes, capacity: burstCapacityOf(limit.bps) };
       });
     return {
+      seed,
       ...summarizeRtp(pair.records, source, {
         fromMs: from,
         toMs: to,
@@ -269,13 +293,31 @@ describe("simulations/retransmission-budget", () => {
         console.log(
           [
             `[${line.name} / ${kind} / seeds 1..${seeds.length} / イベントループの遅れ p99 ${(lag.percentile(99) / 1e6).toFixed(0)} ms]`,
-            "| 設定 | 再送 kB | 再送の割合 | 送出遅延 p50/p95 ms | 欠落 | 回復 500ms 内 | 回復 全体 | 未送出 media | 溢れ | 予算で破棄 | 期限切れ | 他の破棄 |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| 設定 | 再送 kB | 再送の割合 | 送出遅延 p50/p95 ms | 欠落 | 回復 500ms 内 | 回復 全体 | 復号可 200ms 内 | 復号可 500ms 内 | 未送出 media | 溢れ | 予算で破棄 | 期限切れ | 他の破棄 |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
             ...Object.keys(settings).map((name) => {
               const avg = (key: keyof Result) => mean(of(name, key));
               const inTime = percent(rate(name, "recoveredInTime"));
               const total = percent(rate(name, "recovered"));
-              return `| ${name} | ${(avg("rtxBytes") / 1000).toFixed(1)} | ${percent(avg("rtxShare"))} | ${avg("delayP50").toFixed(0)} / ${avg("delayP95").toFixed(0)} | ${avg("lost").toFixed(1)} | ${inTime} | ${total} | ${avg("mediaNotSent").toFixed(1)} | ${avg("overflow").toFixed(1)} | ${avg("refused").toFixed(1)} | ${avg("expired").toFixed(1)} | ${avg("discarded").toFixed(1)} |`;
+              return `| ${name} | ${(avg("rtxBytes") / 1000).toFixed(1)} | ${percent(avg("rtxShare"))} | ${avg("delayP50").toFixed(0)} / ${avg("delayP95").toFixed(0)} | ${avg("lost").toFixed(1)} | ${inTime} | ${total} | ${percent(avg("framesIn200Ms"))} | ${percent(avg("framesInTime"))} | ${avg("mediaNotSent").toFixed(1)} | ${avg("overflow").toFixed(1)} | ${avg("refused").toFixed(1)} | ${avg("expired").toFixed(1)} | ${avg("discarded").toFixed(1)} |`;
+            }),
+            ...["RTT 1", "RTT 0.5"].map((interval) => {
+              const compare = (key: "framesIn200Ms" | "framesInTime") => {
+                const by = (order: string) =>
+                  results
+                    .get(`予算+${interval}+期限・${order}`)!
+                    .toSorted((a, b) => a.seed - b.seed)
+                    .map((r) => r[key]);
+                const media = by("新規優先");
+                const diffs = by("再送優先").map((v, i) => v - media[i]);
+                const m = mean(diffs);
+                const error = Math.sqrt(
+                  mean(diffs.map((d) => (d - m) ** 2)) /
+                    Math.max(1, diffs.length - 1),
+                );
+                return `${(m * 100).toFixed(1)} ± ${(error * 100).toFixed(1)} ポイント`;
+              };
+              return `再送優先 − 新規優先 (${interval}、同じシードの差の平均 ± 標準誤差): 復号可 200ms 内 ${compare("framesIn200Ms")}、500ms 内 ${compare("framesInTime")}`;
             }),
           ].join("\n"),
         );
@@ -290,14 +332,22 @@ describe("simulations/retransmission-budget", () => {
             .get("未指定")!
             .map((r) => r.recovered / Math.max(1, r.lost));
           const spread = Math.max(...base) - Math.min(...base);
-          expect(rate(JUDGED, "recovered")).toBeGreaterThanOrEqual(
-            rate("未指定", "recovered") - Math.max(spread, 0.01),
-          );
+          for (const name of JUDGED) {
+            expect(rate(name, "recovered"), name).toBeGreaterThanOrEqual(
+              rate("未指定", "recovered") - Math.max(spread, 0.01),
+            );
+          }
         } else if (kind === "GCC" && line.followsEstimate && !line.keyFrame) {
           // Assert: 狭帯域 + GCC で再送が容量を圧迫する条件では、新規メディアの p95 送出遅延が未指定より短い
-          expect(mean(of(JUDGED, "delayP95"))).toBeLessThan(
-            mean(of("未指定", "delayP95")),
-          );
+          for (const name of JUDGED) {
+            expect(mean(of(name, "delayP95")), name).toBeLessThan(
+              mean(of("未指定", "delayP95")),
+            );
+          }
+        } else if (kind === "GCC" && line.name.includes("小さいキーフレーム")) {
+          // Assert: キーフレームの後ろで再送が待つ条件では、再送優先のほうが期限内に復号できるフレームが多い (既定にした根拠)
+          const [media, rtx] = JUDGED.map((n) => mean(of(n, "framesInTime")));
+          expect(rtx).toBeGreaterThan(media);
         }
       },
       Math.ceil(seedCount(line) / SEEDS_AT_ONCE) * 20_000,

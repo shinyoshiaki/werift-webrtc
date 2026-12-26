@@ -255,13 +255,61 @@ describe("RetransmissionBudget の上限低下", () => {
   });
 });
 
+describe("RetransmissionBudget の優先順位", () => {
+  test.each([
+    { name: "上限の指定なし", options: {}, limited: undefined },
+    {
+      name: "media",
+      options: { bitrateRatio: 0.2, priority: "media" as const },
+      limited: "media",
+      unlimited: "media",
+    },
+    {
+      name: "retransmission",
+      options: { bitrateRatio: 0.2, priority: "retransmission" as const },
+      limited: "rtx",
+    },
+    {
+      name: "retransmission・期限のみ",
+      options: { maxPacketAgeMs: 100, priority: "retransmission" as const },
+      limited: undefined,
+    },
+  ])(
+    "$name: 推定があるときとないときに先に出す種別",
+    ({ options, limited, unlimited }) => {
+      // Arrange
+      const budget = new RetransmissionBudget(options);
+      // Act / Assert: 推定 1 Mbps と、推定なし
+      expect(budget.firstInQueue(1_000_000)).toBe(limited);
+      expect(budget.firstInQueue(0)).toBe(unlimited);
+    },
+  );
+
+  test("不正な値は省略と同じに扱う", () => {
+    // Arrange
+    const firstWith = (priority?: string) =>
+      new RetransmissionBudget({
+        bitrateRatio: 0.2,
+        priority,
+      } as RetransmissionBudgetOptions).firstInQueue(1_000_000);
+    // Act / Assert: 既定は再送優先
+    for (const value of [undefined, "rtx", "", "MEDIA"]) {
+      expect(firstWith(value)).toBe("rtx");
+    }
+  });
+});
+
 describe("OutgoingQueue の優先順位", () => {
   /** 1 つ目を実行中のまま `kinds` を積み、解放後の実行順と破棄された番号を返す。 */
   async function drain(
-    mediaFirst: boolean | undefined,
+    first: "media" | "rtx" | undefined,
     kinds: ("media" | "rtx" | "padding")[],
   ) {
-    const queue = new OutgoingQueue("video", () => true, mediaFirst);
+    const queue = new OutgoingQueue(
+      "video",
+      () => true,
+      () => first,
+    );
     let release!: () => void;
     const running = queue.enqueue(
       () => new Promise<void>((resolve) => (release = resolve)),
@@ -285,14 +333,22 @@ describe("OutgoingQueue の優先順位", () => {
     return { started, dropped };
   }
 
-  test("mediaFirst: 待っているメディアを再送より先に出し、それぞれの中の順序は変えない", async () => {
+  test("優先する種別を先に出し、それぞれの中の順序は変えない", async () => {
     // Act
     const kinds = ["rtx", "media", "rtx", "media", "padding"] as const;
-    const first = await drain(true, [...kinds]);
+    const mediaFirst = await drain("media", [...kinds]);
+    const rtxFirst = await drain("rtx", [...kinds]);
     const fifo = await drain(undefined, [...kinds]);
 
-    // Assert: 上限ありはメディアが先、既定は到着順のまま
-    expect(first.started).toEqual([
+    // Assert: 優先する種別が先。指定なしは到着順のまま
+    expect(rtxFirst.started).toEqual([
+      "rtx0",
+      "rtx2",
+      "media1",
+      "media3",
+      "padding4",
+    ]);
+    expect(mediaFirst.started).toEqual([
       "media1",
       "media3",
       "rtx0",
@@ -308,7 +364,7 @@ describe("OutgoingQueue の優先順位", () => {
     ]);
   });
 
-  test("キュー上限 (48 個) を超えたら、mediaFirst は padding → 再送 → メディア、既定は padding → 最古の順に捨てる", async () => {
+  test("キュー上限 (48 個) を超えたら、padding → 優先しない種別 → 残り、優先なしは padding → 最古の順に捨てる", async () => {
     // Arrange: 先頭からメディア 2・再送 1・padding 1 のあとメディアを並べ、上限を 3 個超える
     const kinds = [
       "media",
@@ -319,11 +375,13 @@ describe("OutgoingQueue の優先順位", () => {
     ] as ("media" | "rtx" | "padding")[];
 
     // Act
-    const first = await drain(true, kinds);
-    const fifo = await drain(false, kinds);
+    const mediaFirst = await drain("media", kinds);
+    const rtxFirst = await drain("rtx", kinds);
+    const fifo = await drain(undefined, kinds);
 
     // Assert
-    expect(first.dropped).toEqual(["media0", "rtx2", "padding3"]);
+    expect(mediaFirst.dropped).toEqual(["media0", "rtx2", "padding3"]);
+    expect(rtxFirst.dropped).toEqual(["media0", "media1", "padding3"]);
     expect(fifo.dropped).toEqual(["media0", "media1", "padding3"]);
   });
 });
@@ -375,7 +433,7 @@ describe("RTCRtpSender retransmissionBudget", () => {
     { path: "lightweight 相当", paced: false, rtx: true },
     { path: "lightweight 相当", paced: false, rtx: false },
   ])(
-    "$path・RTX $rtx: 20 個の NACK 直後の新規メディアは、上限があれば最大 1 個の再送だけを待ち、再送は容量内に収まる",
+    "$path・RTX $rtx: 20 個の NACK 直後の新規メディアが待つ再送は、上限があれば容量内、新規優先なら最大 1 個に収まる",
     async ({ paced, rtx }) => {
       const run = async (
         retransmissionBudget?: RetransmissionBudgetOptions,
@@ -419,7 +477,7 @@ describe("RTCRtpSender retransmissionBudget", () => {
       });
 
       // Assert: 推定の 20% = 120 kbps → 容量 7500 B に収まる 6 個だけを許し、残りは捨てる
-      const limited = await run({ bitrateRatio: 0.2 });
+      const limited = await run({ bitrateRatio: 0.2, priority: "media" });
       expect(limited.resent).toHaveLength(6);
       const bytes = limited.resent.reduce((sum, w) => sum + w.bytes, 0);
       expect(bytes).toBeLessThanOrEqual(7500);
@@ -433,7 +491,78 @@ describe("RTCRtpSender retransmissionBudget", () => {
       });
       // Assert: ペーシングする経路では、新規メディアより先に出る再送は最大 1 個
       if (paced) expect(limited.before).toBeLessThanOrEqual(1);
+      // Assert: 既定 (再送優先) でも、先に出る再送は容量に収まる 6 個まで
+      const byDefault = await run({ bitrateRatio: 0.2 });
+      expect(byDefault.resent).toHaveLength(6);
+      expect(byDefault.before).toBe(6);
       expect(budgetStateOf(limited.sender).outstanding).toBe(0);
+    },
+  );
+
+  test.each([
+    {
+      name: "media",
+      options: { bitrateRatio: 0.2, priority: "media" as const },
+      order: ["media", "media", "rtx", "rtx"],
+    },
+    {
+      name: "retransmission",
+      options: { bitrateRatio: 0.2, priority: "retransmission" as const },
+      order: ["media", "rtx", "rtx", "media"],
+    },
+    {
+      name: "省略 (既定は retransmission)",
+      options: { bitrateRatio: 0.2 },
+      order: ["media", "rtx", "rtx", "media"],
+    },
+    {
+      name: "retransmission・割合のみで推定なし (上限が効かない)",
+      options: { bitrateRatio: 0.2, priority: "retransmission" as const },
+      estimateBps: 0,
+      order: ["media", "rtx", "media", "rtx"],
+    },
+    {
+      name: "retransmission・絶対値ありで推定なし",
+      options: { maxBitrateBps: 120_000, priority: "retransmission" as const },
+      estimateBps: 0,
+      order: ["media", "rtx", "rtx", "media"],
+    },
+    {
+      name: "retransmission・上限の指定なし",
+      options: { maxPacketAgeMs: 5000, priority: "retransmission" as const },
+      order: ["media", "rtx", "media", "rtx"],
+    },
+  ])(
+    "priority $name: ペーシングを待つキューから出る順",
+    async ({ options, order, estimateBps = 600_000 }) => {
+      // Arrange: 5 個を送ってから 600 kbps でペーシングし、書き込みを 1 個止める
+      const { sender, dtls, estimator, writes } = await arrange({
+        paced: true,
+        estimateBps,
+        retransmissionBudget: options,
+      });
+      await sendMediaRange(sender, 0, 5, 1168);
+      writes.length = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const write = dtls.sendRtp;
+      dtls.sendRtp = vi.fn(async (...args: Parameters<typeof write>) => {
+        await gate;
+        return write(...args);
+      }) as typeof write;
+      estimator.pacingBps = 600_000;
+
+      // Act: 実行中のメディアの後ろに、再送・メディア・再送の順で積んで流す
+      const sending = [sender.sendRtp(mediaPacket(5))];
+      nack(sender, [1]);
+      sending.push(sender.sendRtp(mediaPacket(6)));
+      nack(sender, [2]);
+      release();
+      await Promise.all(sending);
+      await vi.waitFor(() => expect(writes).toHaveLength(4), { timeout: 4000 });
+
+      // Assert
+      expect(writes.map(({ kind }) => kind)).toEqual(order);
     },
   );
 

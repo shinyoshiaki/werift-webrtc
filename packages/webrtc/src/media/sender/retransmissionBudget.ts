@@ -7,10 +7,10 @@
  *
  * With `bitrateRatio` or `maxBitrateBps` the retransmissions of one sender are
  * limited by a token bucket (burst: 500 ms of the limit, at least one packet;
- * a falling limit drops waiting retransmissions over the new burst) and new
- * media leaves the paced (GCC) send queue before them. The bytes
- * counted are the RTP header and payload of the retransmission, with the 2
- * bytes RTX adds, without the SRTP tag and the lower layers' headers.
+ * a falling limit drops waiting retransmissions over the new burst), and
+ * `priority` decides the order of the paced (GCC) send queue. The bytes counted
+ * are the RTP header and payload of the retransmission, with the 2 bytes RTX
+ * adds, without the SRTP tag and the lower layers' headers.
  * @see tests/media/retransmissionBudget.test.ts
  */
 export type RetransmissionBudgetOptions = {
@@ -30,6 +30,22 @@ export type RetransmissionBudgetOptions = {
    * does not change the send order.
    */
   maxPacketAgeMs?: number;
+  /**
+   * What leaves the paced (GCC) send queue first when a bitrate limit is set;
+   * without one the queue keeps the arrival order. Estimators without pacing
+   * (lightweight, disabled) have no queue, so it has no effect there.
+   * - `"retransmission"` (default): retransmissions, as libwebrtc does for
+   *   video. Lost packets arrive sooner, so more frames can be decoded in time;
+   *   new media waits for about the time the pacer needs for the burst of the
+   *   limit (about 100 ms with `bitrateRatio: 0.2`). While the limit does not
+   *   apply (`bitrateRatio` alone without an estimate) the queue keeps the
+   *   arrival order.
+   * - `"media"`: new media, for the lowest send delay. Retransmissions wait as
+   *   long as media fills the pacer, and may expire there.
+   *
+   * Another value counts as omitted.
+   */
+  priority?: "media" | "retransmission";
 };
 
 /** Werift extension: counters of the sender's retransmission budget. */
@@ -90,6 +106,7 @@ export class RetransmissionBudget {
   private readonly bitrateRatio: number;
   private readonly maxBitrateBps: number;
   private readonly maxPacketAgeMs: number;
+  private readonly retransmissionFirst: boolean;
   /** A bitrate limit is configured (it may not apply yet: no estimate). */
   readonly limitsBitrate: boolean;
   /** `limitBps` the bucket currently refills at. */
@@ -122,6 +139,7 @@ export class RetransmissionBudget {
     this.maxPacketAgeMs = positive(options?.maxPacketAgeMs)
       ? options.maxPacketAgeMs
       : Infinity;
+    this.retransmissionFirst = options?.priority !== "media";
     this.limitsBitrate = this.bitrateRatio > 0 || this.maxBitrateBps < Infinity;
   }
 
@@ -133,6 +151,16 @@ export class RetransmissionBudget {
         : Infinity;
     const limit = Math.min(byEstimate, this.maxBitrateBps);
     return limit < Infinity ? limit : undefined;
+  }
+
+  /**
+   * What leaves the send queue first with this estimate; undefined = arrival
+   * order. RTX goes first only while its amount is limited.
+   */
+  firstInQueue(estimateBps: number): "media" | "rtx" | undefined {
+    if (!this.limitsBitrate) return undefined;
+    if (!this.retransmissionFirst) return "media";
+    return this.limitBps(estimateBps) === undefined ? undefined : "rtx";
   }
 
   /**

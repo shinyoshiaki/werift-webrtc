@@ -19,14 +19,17 @@ vi.mock("../../../src/utils", async (original) => ({
 
 /**
  * Send FIFO property test (`outgoingQueue.ts`), for any arrivals, sizes,
- * cancellations and completion times a seed draws (`generator.ts`), with and
- * without `mediaFirst`:
+ * cancellations and completion times a seed draws (`generator.ts`), with media
+ * first, RTX first, RTX first only at times (its limit comes and goes with the
+ * estimate) and in arrival order:
  * - every task either runs or is dropped, once;
  * - a dropped one was cancelled, waited too long itself, or left while the
  *   queue was over its packet or byte cap; afterwards no cap is exceeded;
- * - media, RTX and padding each run in their own arrival order, and without
- *   `mediaFirst` all of them do;
- * - `mediaFirst` runs at least as many media packets as the plain FIFO.
+ * - the kind that goes first is never overtaken, and over the packet or byte
+ *   cap it is dropped only when nothing else is left;
+ * - media, RTX and padding each run in their own arrival order, and without a
+ *   first kind all of them do;
+ * - the kind that always goes first runs at least as often as in the plain FIFO.
  *
  * CI runs `WERIFT_OUTGOING_QUEUE_SEEDS` (default 20) seeds from
  * `WERIFT_OUTGOING_QUEUE_SEED` (default 1), `WERIFT_OUTGOING_QUEUE_STEPS`
@@ -59,8 +62,14 @@ const coverage = {
   droppedOverPackets: 0,
   droppedOverBytes: 0,
   droppedCancelled: 0,
-  overtook: 0,
+  mediaOvertook: 0,
+  rtxOvertook: 0,
+  droppedMediaForRtx: 0,
+  droppedRtxForMedia: 0,
+  switchedWhileBothWait: 0,
 };
+
+type First = "media" | "rtx" | undefined;
 
 describe("outgoing queue property", propertyOptions(), () => {
   let clock: ReturnType<typeof mockMonotonicClock> | undefined;
@@ -73,12 +82,18 @@ describe("outgoing queue property", propertyOptions(), () => {
   /** 同じ列を流し、項目ごとの結末と実行順を返す。途中の不変条件もここで調べる。 */
   async function run(
     script: ReturnType<typeof randomQueueScript>,
-    mediaFirst: boolean,
+    /** 先に出す種別。`"sometimes"` は、列の `limit` に従って再送優先と到着順を切り替える。 */
+    mode: First | "sometimes",
   ) {
     const virtual = mockMonotonicClock(1000);
     clock = virtual;
     const cap = caps[script.kind];
-    const queue = new OutgoingQueue(script.kind, () => true, mediaFirst);
+    let first: First = mode === "sometimes" ? undefined : mode;
+    const queue = new OutgoingQueue(
+      script.kind,
+      () => true,
+      () => first,
+    );
     const items: Item[] = [];
     const order: Item[] = [];
     let running: { doneAtMs: number; done: () => void } | undefined;
@@ -102,6 +117,10 @@ describe("outgoing queue property", propertyOptions(), () => {
           // Assert: 実行は 1 回だけで、破棄した項目は実行しない
           expect(item.state).toBe("waiting");
           item.state = "ran";
+          // Assert: 優先する種別が待っている間、ほかの種別は出ない
+          if (first && kind !== first) {
+            expect(waiting().some((i) => i.kind === first)).toBe(false);
+          }
           order.push(item);
           return new Promise<true>((resolve) => {
             running = {
@@ -129,7 +148,7 @@ describe("outgoing queue property", propertyOptions(), () => {
       const dropped = [...before, item].filter((i) => i.state === "dropped");
       const forced = dropped.filter((i) => {
         if (i.cancelled) coverage.droppedCancelled++;
-        else if (isStale(i) && mediaFirst) {
+        else if (isStale(i) && first) {
           if (i.kind === "media") {
             coverage.droppedStaleMedia++;
             if (left.some(({ kind }) => kind === "rtx")) {
@@ -152,12 +171,18 @@ describe("outgoing queue property", propertyOptions(), () => {
         const paddingOnly = forced.every(({ kind }) => kind === "padding");
         expect(
           forced.some(justified) ||
-            (!mediaFirst && paddingOnly && dropped.some(isStale)) ||
-            (!mediaFirst && paddingOnly && before.some(isStale)),
+            (!first && paddingOnly && dropped.some(isStale)) ||
+            (!first && paddingOnly && before.some(isStale)),
         ).toBe(true);
-        // Assert: mediaFirst では、再送や padding が残っているのにメディアを捨てない
-        if (mediaFirst && forced.some(({ kind }) => kind === "media")) {
-          expect(left.every(({ kind }) => kind === "media")).toBe(true);
+        // Assert: ほかの種別が残っているのに、優先する種別を捨てない
+        if (first && forced.some(({ kind }) => kind === first)) {
+          expect(left.every(({ kind }) => kind === first)).toBe(true);
+        }
+        if (first === "rtx" && forced.some(({ kind }) => kind === "media")) {
+          coverage.droppedMediaForRtx++;
+        }
+        if (first === "media" && forced.some(({ kind }) => kind === "rtx")) {
+          coverage.droppedRtxForMedia++;
         }
       }
     };
@@ -190,6 +215,15 @@ describe("outgoing queue property", propertyOptions(), () => {
           // Assert: 無効な再送だけが、すぐにキューから消える
           expect(waiting().some(({ cancelled }) => cancelled)).toBe(false);
         }
+      } else if (step.type === "limit") {
+        // Act: 再送の上限が効き始める・効かなくなる
+        if (mode === "sometimes") {
+          const kinds = new Set(waiting().map(({ kind }) => kind));
+          if (kinds.has("media") && kinds.has("rtx")) {
+            coverage.switchedWhileBothWait++;
+          }
+          first = step.applies ? "rtx" : undefined;
+        }
       } else {
         await advance(step.ms);
       }
@@ -207,31 +241,37 @@ describe("outgoing queue property", propertyOptions(), () => {
     }
     const ids = order.map(({ id }) => id);
     const inOrder = ids.every((id, i) => i === 0 || ids[i - 1] < id);
-    if (!mediaFirst) expect(inOrder).toBe(true);
-    else if (!inOrder) coverage.overtook++;
+    if (!mode) expect(inOrder).toBe(true);
+    else if (!inOrder && mode === "media") coverage.mediaOvertook++;
+    else if (!inOrder) coverage.rtxOvertook++;
     virtual.restore();
-    return order.filter(({ kind }) => kind === "media").length;
+    const ran = (kind: OutgoingKind) =>
+      order.filter((i) => i.kind === kind).length;
+    return { media: ran("media"), rtx: ran("rtx") };
   }
 
   test.each(cases)(
     title(
-      "捨てるのは無効・時間超過の項目自身か、個数・バイト数の超過を減らすときだけで、順序を保ち、mediaFirst で送れるメディアは減らない",
+      "捨てるのは無効・時間超過の項目自身か、個数・バイト数の超過を減らすときだけで、種別ごとの順序を保ち、先に出す種別の送れる数は減らない",
     ),
     async ({ seed }) => {
       // Arrange: 種別・サイズ・到着・完了の時期が混ざった列
       const script = randomQueueScript(seededRandom(seed), steps);
 
-      // Act: 同じ列を既定の FIFO と mediaFirst に流す
-      const fifo = await run(script, false);
-      const first = await run(script, true);
+      // Act: 同じ列を、到着順・メディア優先・再送優先・切り替えありのキューに流す
+      const fifo = await run(script, undefined);
+      const mediaFirst = await run(script, "media");
+      const rtxFirst = await run(script, "rtx");
+      await run(script, "sometimes");
 
-      // Assert: mediaFirst で送れるメディアは FIFO より減らない
-      expect(first).toBeGreaterThanOrEqual(fifo);
+      // Assert: 優先した種別の送れる数は、到着順より減らない
+      expect(mediaFirst.media).toBeGreaterThanOrEqual(fifo.media);
+      expect(rtxFirst.rtx).toBeGreaterThanOrEqual(fifo.rtx);
     },
   );
 
   test.skipIf(seedSelected)(
-    "coverage: 時間超過のメディア・再送、その後ろに残る再送、個数・バイト数の超過、取り消し、追い越しを踏む",
+    "coverage: 時間超過のメディア・再送、その後ろに残る再送、個数・バイト数の超過、取り消し、追い越し、待機中の切り替えを踏む",
     () => {
       // Assert: 各分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(coverage)) {

@@ -170,6 +170,7 @@ export function randomBudgetSenderScript(rng: SeededRandom, length: number) {
     limits: {
       ...randomLimits(rng),
       maxPacketAgeMs: rng.chance(0.5) ? rng.int(50, 1000) : undefined,
+      priority: rng.pick([undefined, "media", "retransmission"] as const),
     },
     minRetransmitIntervalMs: rng.chance(0.5) ? rng.int(1, 100) : undefined,
     rtx: rng.chance(0.6),

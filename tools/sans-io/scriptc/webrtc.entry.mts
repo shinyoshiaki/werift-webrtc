@@ -363,7 +363,9 @@ export function retransmissionBudgetAllows(
     bitrateRatio: 0.2,
     maxBitrateBps: 1_000_000,
     maxPacketAgeMs: 500,
+    priority: "media",
   });
+  if (budget.firstInQueue(estimateBps) !== "media") return 0;
   const reservation = budget.reserve(bytes, estimateBps, nowMs);
   budget.update(estimateBps / 2, nowMs);
   if (reservation) {

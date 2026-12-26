@@ -61,6 +61,17 @@ export function createRtpRecorder(tagOffset = 0) {
   };
 }
 
+/** 1 フレームのパケット (通し番号 `first`..`end - 1`)。 */
+export type SentFrame = {
+  atMs: number;
+  first: number;
+  end: number;
+  gop: number;
+};
+
+/** キーフレームを混ぜない送信元で、復号の依存が切れるとみなす間隔。 */
+const GOP_MS = 2000;
+
 type Packets = {
   createPacket: (header: {
     sequenceNumber: number;
@@ -75,7 +86,8 @@ type Packets = {
  * パケットをまとめて `writeRtp` する。payload は `prefix` + 4 byte の通し番号 +
  * 埋め草。`keyFrame` を渡すと、`everyMs` ごとに `bytes` の大きいフレームを混ぜ、
  * その分だけ他のフレームを小さくする (平均は目標レートのまま)。
- * @returns `writtenAtMs[index]` は `writeRtp` を呼んだ時刻。
+ * @returns `writtenAtMs[index]` は `writeRtp` を呼んだ時刻、`frames` はパケットを
+ * 持つフレーム (`gop` は復号の依存が続く範囲の番号)。
  */
 export function startFrameSource(
   track: MediaStreamTrack,
@@ -92,8 +104,11 @@ export function startFrameSource(
     prefix?: Buffer;
     keyFrame?: { everyMs: number; bytes: number };
   },
-): { stop: () => void; writtenAtMs: number[] } {
+) {
   const writtenAtMs: number[] = [];
+  const frames: SentFrame[] = [];
+  const startedAtMs = performance.now();
+  let gop = 0;
   let credit = 0;
   let last = performance.now();
   let frame = 0;
@@ -103,11 +118,14 @@ export function startFrameSource(
     const now = performance.now();
     credit += ((now - last) / 8000) * Math.max(0, getTargetBps() - keyFrameBps);
     last = now;
+    if (!keyFrame) gop = Math.floor((now - startedAtMs) / GOP_MS);
     if (keyFrame && now >= nextKeyFrameMs) {
+      gop++;
       credit += keyFrame.bytes;
       nextKeyFrameMs += keyFrame.everyMs;
     }
     frame++;
+    const first = writtenAtMs.length;
     while (credit >= payloadBytes) {
       credit -= payloadBytes;
       const index = writtenAtMs.length;
@@ -124,8 +142,10 @@ export function startFrameSource(
         }),
       );
     }
+    const end = writtenAtMs.length;
+    if (end > first) frames.push({ atMs: now, first, end, gop });
   }, 1000 / fps);
-  return { stop: () => clearInterval(timer), writtenAtMs };
+  return { stop: () => clearInterval(timer), writtenAtMs, frames };
 }
 
 const percentile = (values: number[], p: number) => {
@@ -139,10 +159,12 @@ const percentile = (values: number[], p: number) => {
  * - 再送バイト数と、全送信 (media + 再送) に占める割合
  * - `writeRtp` から DTLS 書き込みまでの遅延
  * - 経路で失われた media のうち、再送がリンクを通った数 (`deadlineMs` 以内 / 全体)
+ * - 期限内に復号できるフレームの割合。フレームは、同じ `gop` のそれ以前の全
+ *   パケットが届いたときに復号できるとみなす (デコーダやジッタバッファは動かさない)
  */
 export function summarizeRtp(
   records: RtpRecord[],
-  source: { writtenAtMs: number[] },
+  source: { writtenAtMs: number[]; frames: SentFrame[] },
   {
     fromMs,
     toMs,
@@ -165,6 +187,29 @@ export function summarizeRtp(
       Math.min(deliveredRtx.get(r.index) ?? Infinity, r.deliveredAtMs),
     );
   }
+  // 通し番号 → 受信側に最初に届いた時刻 (media と再送の早い方)
+  const arrivedAt = new Map(deliveredRtx);
+  for (const r of records) {
+    if (r.kind !== "media" || r.deliveredAtMs === undefined) continue;
+    arrivedAt.set(
+      r.index,
+      Math.min(arrivedAt.get(r.index) ?? Infinity, r.deliveredAtMs),
+    );
+  }
+  let gop: number | undefined;
+  let decodableAt = 0;
+  const frameDelays: number[] = [];
+  for (const frame of source.frames) {
+    if (frame.gop !== gop) decodableAt = 0;
+    gop = frame.gop;
+    for (let index = frame.first; index < frame.end; index++) {
+      decodableAt = Math.max(decodableAt, arrivedAt.get(index) ?? Infinity);
+    }
+    if (frame.first >= firstIndex) frameDelays.push(decodableAt - frame.atMs);
+  }
+  const framesWithin = (ms: number) =>
+    frameDelays.filter((delay) => delay <= ms).length /
+    Math.max(1, frameDelays.length);
   const lost = media.filter((r) => r.lost);
   const recoveredWithin = (ms: number) =>
     lost.filter(
@@ -183,6 +228,8 @@ export function summarizeRtp(
     lost: lost.length,
     recoveredInTime: recoveredWithin(deadlineMs),
     recovered: recoveredWithin(Number.MAX_VALUE),
+    framesIn200Ms: framesWithin(200),
+    framesInTime: framesWithin(deadlineMs),
     mediaNotSent: source.writtenAtMs.length - firstIndex - media.length,
   };
 }

@@ -40,7 +40,7 @@ type OutgoingQueued = OutgoingMeta & {
 export class OutgoingQueue {
   private readonly kind: Kind;
   private readonly isBounded: () => boolean;
-  private readonly mediaFirst: boolean;
+  private readonly first: () => "media" | "rtx" | undefined;
   private _running = false;
   private queue: OutgoingQueued[] = [];
 
@@ -50,15 +50,19 @@ export class OutgoingQueue {
    *   can stall the FIFO; with lightweight / disabled, dropping queued media left
    *   over from a previous pacing estimator would corrupt frames without any
    *   congestion signal.
-   * @param mediaFirst New media leaves the queue before waiting RTX, and over
-   *   the packet or byte cap RTX is dropped before media (a sender with a
-   *   retransmission bitrate limit). Media and RTX each keep their own order.
-   *   Off: plain FIFO.
+   * @param first Which of new media and waiting RTX leaves the queue first now
+   *   (a sender with a retransmission bitrate limit); over the packet or byte
+   *   cap the other one is dropped before it. Media and RTX each keep their own
+   *   order. Undefined: plain FIFO.
    */
-  constructor(kind: Kind, isBounded: () => boolean, mediaFirst = false) {
+  constructor(
+    kind: Kind,
+    isBounded: () => boolean,
+    first: () => "media" | "rtx" | undefined = () => undefined,
+  ) {
     this.kind = kind;
     this.isBounded = isBounded;
-    this.mediaFirst = mediaFirst;
+    this.first = first;
   }
 
   /** True while a task runs (queued tasks keep it true until drained). */
@@ -144,8 +148,9 @@ export class OutgoingQueue {
 
   private takeNext(): OutgoingQueued | undefined {
     // 配列は到着順のまま保つ (trim() の「先頭 = 最古」)
-    const media = this.mediaFirst ? this.indexOfKind("media") : -1;
-    return media > 0 ? this.queue.splice(media, 1)[0] : this.queue.shift();
+    const first = this.first();
+    const index = first ? this.indexOfKind(first) : -1;
+    return index > 0 ? this.queue.splice(index, 1)[0] : this.queue.shift();
   }
 
   private indexOfKind(kind: OutgoingKind) {
@@ -170,9 +175,9 @@ export class OutgoingQueue {
   /**
    * Over a cap: drop queued padding first, then the oldest packet.
    *
-   * With `mediaFirst`, a packet that waited too long is dropped itself (another
-   * one in its place would not make it younger), and over the packet or byte
-   * cap the oldest RTX goes before media.
+   * While media or RTX goes first, a packet that waited too long is dropped
+   * itself (another one in its place would not make it younger), and over the
+   * packet or byte cap the oldest packet of the other kind goes before it.
    * @see tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts
    */
   private trim() {
@@ -193,14 +198,17 @@ export class OutgoingQueue {
         queueBytes() > maxBytes
       );
     };
-    if (this.mediaFirst) {
+    const first = this.first();
+    if (first) {
       while (this.queue.length > 0 && isStale(this.queue[0])) {
         this.queue.shift()?.drop();
       }
     }
     while (overLimit()) {
       let idx = this.indexOfKind("padding");
-      if (idx < 0 && this.mediaFirst) idx = this.indexOfKind("rtx");
+      if (idx < 0 && first) {
+        idx = this.indexOfKind(first === "media" ? "rtx" : "media");
+      }
       if (idx < 0) idx = 0;
       const [dropped] = this.queue.splice(idx, 1);
       dropped.drop();

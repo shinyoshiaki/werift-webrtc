@@ -1873,6 +1873,24 @@ A retransmission is dropped once this many ms passed since its packet was
 first sent, also while it waits in the send queue or for pacing. Alone it
 does not change the send order.
 
+###### retransmissionBudget.priority?
+
+> `optional` **priority?**: `"media"` \| `"retransmission"`
+
+What leaves the paced (GCC) send queue first when a bitrate limit is set;
+without one the queue keeps the arrival order. Estimators without pacing
+(lightweight, disabled) have no queue, so it has no effect there.
+- `"retransmission"` (default): retransmissions, as libwebrtc does for
+  video. Lost packets arrive sooner, so more frames can be decoded in time;
+  new media waits for about the time the pacer needs for the burst of the
+  limit (about 100 ms with `bitrateRatio: 0.2`). While the limit does not
+  apply (`bitrateRatio` alone without an estimate) the queue keeps the
+  arrival order.
+- `"media"`: new media, for the lowest send delay. Retransmissions wait as
+  long as media fills the pacer, and may expire there.
+
+Another value counts as omitted.
+
 ##### retransmissionHistory
 
 > **retransmissionHistory**: `object`

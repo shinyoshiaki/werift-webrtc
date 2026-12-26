@@ -715,6 +715,7 @@ On a narrow link, retransmissions can crowd out new media: with GCC they wait in
 | `bitrateRatio` | limit as a share of the estimator's `availableBitrate`, e.g. `0.2` |
 | `maxBitrateBps` | absolute limit (bps), also the limit while there is no estimate |
 | `maxPacketAgeMs` | a retransmission is dropped once this long passed since the packet was first sent, also while it waits in the queue or for pacing |
+| `priority` | with a bitrate limit, what leaves the GCC send queue first: `"retransmission"` (default) or `"media"` |
 
 | Bandwidth estimate | only `bitrateRatio` | only `maxBitrateBps` | both |
 | --- | --- | --- | --- |
@@ -739,17 +740,20 @@ sender.getRetransmissionBudgetStats(); // { allowedPackets, allowedBytes, droppe
 With `bitrateRatio` or `maxBitrateBps` set:
 
 - Retransmissions in any period stay within `limit × period + burst`, where the burst is 500 ms of the limit in effect at the start of the period, or one packet if that is larger (so even a very low limit lets one packet through in time). When the limit falls, retransmissions still waiting that do not fit the new burst are dropped, the newest first; if the new burst is smaller than one packet, one packet can still pass. The bytes counted are the RTP header and payload, including the 2 bytes RTX adds, without the SRTP tag and the UDP / IP headers. Retransmissions over the budget are dropped when the NACK arrives (counted in `droppedPackets`, as are those a falling limit drops); a later NACK for the same packet is judged again.
-- In the GCC send queue, new media leaves before waiting retransmissions (at most one retransmission already waiting for pacing stays ahead), and a queue over its packet or byte cap drops padding, then retransmissions, then media. A packet that waited longer than the queue allows (video 500 ms, audio 200 ms) is dropped itself, whatever it is. **This is the opposite of libwebrtc**, which sends video retransmissions before new video. `maxPacketAgeMs` alone keeps the order.
+- `priority` decides the order of the GCC send queue (the lightweight / disabled estimators have no queue). One packet already waiting for pacing stays ahead. A queue over its packet or byte cap drops padding, then the kind without priority, then the other one; a packet that waited longer than the queue allows (video 500 ms, audio 200 ms) is dropped itself, whatever it is. `maxPacketAgeMs` alone keeps the arrival order.
+  - `"retransmission"` (default, the order libwebrtc uses for video): lost packets arrive sooner. New media waits for about the time the pacer needs for the burst, about 100 ms with `bitrateRatio: 0.2`. With `bitrateRatio` alone and no estimate there is no limit, so the arrival order is kept.
+  - `"media"`: the lowest send delay for new media, but behind a large frame retransmissions wait until they expire. A frame that refers to a missing packet cannot be decoded either, so this rarely helps video.
 
 Things to know when choosing values:
 
 - The limit is **per sender**. Several senders on one BUNDLE transport each have their own, so their sum is not limited, and media of another sender (for example audio) is not put first.
-- An application that keeps sending more than the estimate fills the pacer with new media, so its retransmissions wait until they expire. Follow `onAvailableBitrate`, or do not set a bitrate limit.
+- An application that keeps sending more than the estimate fills the pacer whatever the priority: new media waits up to the 500 ms of the queue and is dropped there. With `"media"` nearly no retransmission gets through, with `"retransmission"` they take the place of some new media. Follow `onAvailableBitrate`.
+- `maxBitrateBps` alone does not follow the estimate. If it is near or above the pacing rate, retransmissions sent first can hold back new media for long; set `bitrateRatio` too.
 - The lightweight estimate is the smaller of the actual send and receive rates, not the link capacity. While little is sent (a still screen share) `bitrateRatio` alone can be too strict.
-- Set an interval (`minRetransmitIntervalRtt` or `minRetransmitIntervalMs`) together with a bitrate limit. Without one, repeated NACKs for one packet spend the budget and other lost packets are refused (in the simulation, recovery on a normal link with burst loss was 97–99%, against 99–100% without a budget).
+- Set an interval (`minRetransmitIntervalRtt` or `minRetransmitIntervalMs`) together with a bitrate limit. Without one, repeated NACKs for one packet spend the budget and other lost packets are refused (in the simulation, recovery on a normal link with burst loss was 96–98%, against 99–100% without a budget).
 - A receiver stops asking after a while. werift's receiver sends about 10 NACKs within about 50 ms, so a retransmission refused by the budget, or by an interval longer than that, may never be asked for again. With werift receivers use a shorter interval (for example `minRetransmitIntervalRtt: 0.5`).
 - `expiredPackets` counts retransmissions dropped by `maxPacketAgeMs`, and `discardedPackets` those not written for any other reason: mostly the caps of the GCC send queue, also a failed write, a source switch, a renegotiation or a swap.
-- `simulations/retransmission-budget` (`npm run test:sim`) compares the settings on simulated links.
+- `simulations/retransmission-budget` (`npm run test:sim`) compares the settings on simulated links. On a 300 kbps link with GCC, 2% loss and a 10 kB key frame every 2 seconds (96 seeds, `minRetransmitIntervalRtt: 1`), 94.6% of the frames could be decoded within 500 ms with `"retransmission"` and 68.7% with `"media"`, at a p95 send delay of 203 and 194 ms. An interval alone, without a budget, gave 92.5–94.3%: the budget bounds the amount of retransmissions, it does not improve recovery.
 
 ## Demos
 

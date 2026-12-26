@@ -476,7 +476,10 @@ export class RTCRtpSender {
     this.outgoing = new OutgoingQueue(
       this.kind,
       () => needsPacedSendPath(this.bwe.estimator),
-      this.retransmissionBudget.limitsBitrate,
+      () =>
+        this.retransmissionBudget.firstInQueue(
+          this.bwe.estimator.availableBitrate,
+        ),
     );
     this.padding = this.createPaddingInjector();
     if (typeof trackOrKind !== "string") {

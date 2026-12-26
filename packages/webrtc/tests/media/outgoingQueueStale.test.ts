@@ -19,13 +19,21 @@ describe("送信キューの時間超過と再送", () => {
     for (const cleanup of cleanups.splice(0)) cleanup();
   });
 
-  test.each([{ mediaFirst: true }, { mediaFirst: false }])(
-    "mediaFirst $mediaFirst: 500 ms を超えたメディアだけを捨て、後から来た再送は残す",
-    async ({ mediaFirst }) => {
+  test.each([
+    { first: "media" as const },
+    { first: "rtx" as const },
+    { first: undefined },
+  ])(
+    "先に出す種別 $first: 500 ms を超えたメディアだけを捨て、後から来た再送は残す",
+    async ({ first }) => {
       // Arrange: 実行中の 1 個の後ろに、510 ms 待ったメディア 3 個と 40 ms 待った再送 5 個
       const clock = mockMonotonicClock();
       cleanups.push(clock.restore);
-      const queue = new OutgoingQueue("video", () => true, mediaFirst);
+      const queue = new OutgoingQueue(
+        "video",
+        () => true,
+        () => first,
+      );
       const started: string[] = [];
       let release!: () => void;
       const running = queue.enqueue(
@@ -53,7 +61,7 @@ describe("送信キューの時間超過と再送", () => {
       // Assert: 古いメディア 3 個だけが消え、再送 5 個と新規メディアは送られる
       expect(started.filter((kind) => kind === "rtx")).toHaveLength(5);
       expect(started.filter((kind) => kind === "media")).toHaveLength(1);
-      expect(started[0]).toBe(mediaFirst ? "media" : "rtx");
+      expect(started[0]).toBe(first === "media" ? "media" : "rtx");
     },
   );
 
