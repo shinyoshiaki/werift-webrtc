@@ -55,12 +55,13 @@ export class StreamStatistics {
         packet.header.timestamp !== this.last_timestamp &&
         this.packets_received > 1
       ) {
-        // Use a signed 32-bit delta across RTP timestamp wrap (RFC 3550 §6.4.1).
-        const timestampDelta =
-          (packet.header.timestamp - (this.last_timestamp ?? 0)) | 0;
-        const diff = Math.abs(
-          arrival - (this.last_arrival ?? 0) - timestampDelta,
-        );
+        // Reduce the transit difference to 32 bits, not the timestamp delta
+        // alone: the delta exceeds 2^31 after a long pause (RFC 3550 A.8).
+        const transitDelta =
+          arrival -
+          (this.last_arrival ?? 0) -
+          (packet.header.timestamp - (this.last_timestamp ?? 0));
+        const diff = Math.abs(transitDelta | 0);
         this.jitter_q4 += diff - ((this.jitter_q4 + 8) >> 4);
       }
 

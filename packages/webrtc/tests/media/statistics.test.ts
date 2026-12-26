@@ -1,5 +1,5 @@
 import { uint16Add } from "../../../common/src";
-import { RtpHeader, RtpPacket } from "../../src";
+import { RtcpReceiverInfo, RtpHeader, RtpPacket } from "../../src";
 import { StreamStatistics } from "../../src/media/receiver/statistics";
 
 describe("packages/webrtc/src/media/statics.ts", () => {
@@ -91,6 +91,53 @@ describe("packages/webrtc/src/media/statics.ts", () => {
 
       // Assert: 通常の減衰を続ける
       expect(counter.jitter_q4).toBe(75);
+    },
+  );
+
+  // 90 kHz の 2^31 tick は約 6.6 時間、2^32 tick (timestamp の一周) は約 13.3 時間
+  test.each([6, 6.7, 8, 12, 14, 21, 27])(
+    "jitter stays valid after %s hours without packets",
+    (hours) => {
+      // Arrange: 90 kHz で 1 個送った後に長く止め、20 ms 間隔で再開する
+      const clockRate = 90000;
+      const idle = hours * 3600;
+      const counter = new StreamStatistics(clockRate);
+      const packets = createRtpPackets(91);
+      packets.forEach((packet, i) => {
+        packet.header.timestamp =
+          i === 0
+            ? 0
+            : Math.round((idle + (i - 1) * 0.02) * clockRate) % 2 ** 32;
+      });
+
+      // Act: 再開後の 1 個目を RTP クロックより 10 ms 早く受信する
+      counter.add(packets[0], 0);
+      counter.add(packets[1], idle - 0.01);
+
+      // Assert: 到着間隔の差は約 900 tick (900 / 16 = 56)
+      expect(counter.jitter).toBe(56);
+
+      // Act: 以後は揺らぎなしで受信する
+      const jitters = packets.slice(2).map((packet, i) => {
+        counter.add(packet, idle - 0.01 + (i + 1) * 0.02);
+        return counter.jitter;
+      });
+
+      // Assert: jitter は負にならず、Receiver Report に直列化できる
+      for (const jitter of jitters) {
+        expect(jitter).toBeGreaterThanOrEqual(0);
+        expect(jitter).toBeLessThanOrEqual(56);
+        const report = new RtcpReceiverInfo({
+          ssrc: 1234,
+          fractionLost: 0,
+          packetsLost: 0,
+          highestSequence: 0,
+          jitter,
+          lsr: 0,
+          dlsr: 0,
+        });
+        expect(report.serialize().readUInt32BE(12)).toBe(jitter);
+      }
     },
   );
 
