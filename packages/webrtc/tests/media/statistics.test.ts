@@ -68,6 +68,32 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     expect(counter.jitter).toBe(0);
   });
 
+  test.each([0.01, 0.03])(
+    "jitter across RTP timestamp wrap at %s s",
+    (interval) => {
+      // Arrange: 8 kHz で 20 ms ごとに送信し、2 個目で時刻が一周する
+      const counter = new StreamStatistics(8000);
+      const packets = createRtpPackets(3);
+      for (const packet of packets) {
+        packet.header.timestamp = (packet.header.timestamp - 160) >>> 0;
+      }
+
+      // Act: 2 個目だけ 10 ms 早い、または遅い間隔で受信する
+      counter.add(packets[0], 0);
+      counter.add(packets[1], interval);
+
+      // Assert: 折り返しをまたいでも到着間隔の差は 80 tick
+      expect(counter.jitter).toBe(5);
+      expect(counter.jitter_q4).toBe(80);
+
+      // Act: 次は通常の間隔で受信する
+      counter.add(packets[2], interval + 0.02);
+
+      // Assert: 通常の減衰を続ける
+      expect(counter.jitter_q4).toBe(75);
+    },
+  );
+
   test("test_with_jitter", () => {
     const counter = new StreamStatistics(8000);
     const packets = createRtpPackets(3, 0);
