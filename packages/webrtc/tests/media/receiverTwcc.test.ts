@@ -221,6 +221,37 @@ describe("ReceiverTWCC", () => {
     expect(results[0].receivedAtMs).toBeLessThan(1010);
   });
 
+  test("250µs 未満の間隔と逆順到着でも受信時刻の丸め誤差が累積しない", () => {
+    // Arrange: 64ms 境界からの経過時間。末尾の 2 パケットは逆順で到着する。
+    const { rx, dtls } = makeReceiver();
+    const arrivals = [
+      0, 249, 498, 747, 996, 1245, 1494, 1743, 1992, 2241, 2490, 2600, 2710,
+      610, 125,
+    ];
+    for (const [tsn, us] of arrivals.entries()) {
+      rx.extensionInfo[tsn] = { tsn, timestamp: 960_000n + BigInt(us) };
+    }
+
+    // Act: 送信した RTCP を復号し、受信側と同じ手順で時刻を復元する。
+    (rx as any).sendTWCC();
+    const [packet] = dtls.sendRtcp.mock
+      .calls[0][0] as RtcpTransportLayerFeedback[];
+    const [decoded] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
+      RtcpTransportLayerFeedback,
+    ];
+    const feedback = decoded.feedback as TransportWideCC;
+
+    // Assert: 各パケットの誤差は量子化幅の半分以内に収まる。
+    expect(feedback.recvDeltas).toHaveLength(arrivals.length);
+    let reconstructed = feedback.referenceTime * 64_000;
+    for (const [index, delta] of feedback.recvDeltas.entries()) {
+      reconstructed += delta.delta;
+      expect(
+        Math.abs(reconstructed - (960_000 + arrivals[index])),
+      ).toBeLessThanOrEqual(125);
+    }
+  });
+
   test("同一 DTLS の interleaved TSN は PacketNotReceived にしない", async () => {
     // Arrange: BUNDLE audio/video が TSN を交互に使う
     const dtls = {
