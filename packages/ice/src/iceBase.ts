@@ -5,6 +5,7 @@ import {
   type IceServerReachedInfo,
   MissingMappedAddressError,
 } from "./candidateError";
+import type { ConnectivityCheckTimingOptions } from "./connectivityCheck";
 import type { MdnsLookup } from "./dns/lookup";
 import type { IceGatheringErrorInfo } from "./gatheringError";
 import type { Cancelable } from "./helper";
@@ -191,6 +192,12 @@ export class CandidatePair implements CandidatePairStats {
 
   readonly id = randomUUID().toString();
   handle?: Cancelable<void>;
+  /**
+   * Set while a check of the pair is in flight: the peer's own check arrived,
+   * so check the pair again at once (`PairCheck`).
+   * @internal
+   */
+  triggerCheck?: () => void;
   nominated = false;
   remoteNominated = false;
   /**
@@ -293,6 +300,10 @@ export class CandidatePair implements CandidatePairStats {
     return this.protocol.localCandidate;
   }
 
+  // A new tuple on every read: a caller that writes to it (an
+  // `iceFilterCandidatePair` callback, a custom Protocol) must not change where
+  // this pair sends or which source addresses it matches.
+  // Test: tests/ice/remoteAddr.test.ts "writing to a returned remoteAddr does not change the pair's next remoteAddr"
   get remoteAddr(): Address {
     return [this.remoteCandidate.host, this.remoteCandidate.port];
   }
@@ -626,6 +637,16 @@ export interface IceOptions {
    */
   incomingCheckTimeout?: number;
   /**
+   * Timing of UDP connectivity checks. A pair is checked every `intervalMs`
+   * (default 200, stretched to 20 ms × the pairs still being checked) and
+   * fails after `timeoutMs` (default 7500) without an answer, also when the
+   * check nominates. This is the fixed interval of libwebrtc and pion/ice,
+   * not the backoff from 500 ms of RFC 8445 §14.3. TCP checks are sent once
+   * with a 3 s timeout, regardless of this option.
+   * @see ConnectivityCheckTimingOptions
+   */
+  connectivityCheckTiming?: ConnectivityCheckTimingOptions;
+  /**
    * Seconds to wait for a TURN TCP/TLS connection to be established.
    * Defaults to 8.
    */
@@ -654,9 +675,14 @@ export interface IceOptions {
    *   succeeds later replaces the selection. Consent checks of the selected
    *   pair carry USE-CANDIDATE as well.
    * - `"regular"`: RFC 8445 §8.1.1 regular nomination. Checks carry no
-   *   USE-CANDIDATE; after `nominationDelayMs` (or end-of-candidates) the
-   *   best valid pair is nominated once with a separate check and never
-   *   replaced.
+   *   USE-CANDIDATE. After `nominationDelayMs` (or end-of-candidates),
+   *   the agent nominates the best valid pair and never replaces it. If all responses
+   *   are lost, it tries up to three USE-CANDIDATE transactions on that
+   *   pair before rejecting connect(), independently of incomingCheckTimeout.
+   *   With the default UDP timing (`connectivityCheckTiming`) this takes
+   *   about 22.5 s (formerly 4.65 s) from the first nomination. A failed live re-check
+   *   of an accepted provisional path takes about 7.5 s, and up to 15 s
+   *   while the peer's checks still arrive on it.
    *
    * Toward an ICE-lite peer the first valid pair is nominated in either mode.
    */
@@ -761,6 +787,28 @@ export interface IceOptions {
   useIpv6: boolean;
   useLinkLocalAddress?: boolean;
   portRange?: [number, number];
+  /**
+   * Requested OS receive buffer size (`SO_RCVBUF`), in bytes, of each UDP
+   * socket this agent opens for ICE: the host sockets, the wildcard sockets
+   * (see `stunServers`) and the TURN over UDP sockets. TCP / TLS sockets are
+   * not affected. An integer from 1 to 2147483647; anything else makes the
+   * `Connection` constructor throw a `RangeError`. Unset keeps the OS default.
+   *
+   * It is a request, not a guarantee. Linux clamps it to `net.core.rmem_max`
+   * (raise that sysctl to go beyond it), raises a very small value to its
+   * minimum, and reports twice the value it set. macOS and BSD have other
+   * limits and may refuse a value; a refusal is logged and the socket keeps
+   * the OS value. The size is per socket, so the memory it may take grows
+   * with the number of local addresses, TURN servers and agents.
+   *
+   * An ICE restart keeps the UDP host and wildcard sockets, so their sizes.
+   */
+  udpRecvBufferSize?: number;
+  /**
+   * As `udpRecvBufferSize`, for the send buffer (`SO_SNDBUF`; the Linux limit
+   * is `net.core.wmem_max`). The two are independent.
+   */
+  udpSendBufferSize?: number;
   /**
    * Local addresses to bind the UDP host sockets to, per family.
    *

@@ -21,6 +21,7 @@
 - [IceRestartedError](classes/IceRestartedError.md)
 - [Message](classes/Message.md)
 - [MissingMappedAddressError](classes/MissingMappedAddressError.md)
+- [StunIntegrityKey](classes/StunIntegrityKey.md)
 - [StunOverTurnProtocol](classes/StunOverTurnProtocol.md)
 - [StunProtocol](classes/StunProtocol.md)
 - [TcpActiveProtocol](classes/TcpActiveProtocol.md)
@@ -31,6 +32,7 @@
 ## Interfaces
 
 - [CandidatePairStats](interfaces/CandidatePairStats.md)
+- [ConnectivityCheckTimingOptions](interfaces/ConnectivityCheckTimingOptions.md)
 - [IceConnection](interfaces/IceConnection.md)
 - [IceFailoverOptions](interfaces/IceFailoverOptions.md)
 - [IceOptions](interfaces/IceOptions.md)
@@ -52,6 +54,7 @@
 - [MessageIntegrityAlgorithm](type-aliases/MessageIntegrityAlgorithm.md)
 - [MessageIntegrityMode](type-aliases/MessageIntegrityMode.md)
 - [NormalizedTurnServer](type-aliases/NormalizedTurnServer.md)
+- [StunIntegrityKeyInput](type-aliases/StunIntegrityKeyInput.md)
 - [StunServerUrl](type-aliases/StunServerUrl.md)
 - [TcpCandidateType](type-aliases/TcpCandidateType.md)
 - [TurnRedirectFailureReason](type-aliases/TurnRedirectFailureReason.md)

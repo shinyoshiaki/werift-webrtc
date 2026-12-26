@@ -192,6 +192,32 @@ describe("iceTransport", () => {
     }
   });
 
+  test("PeerConfig.iceConnectivityCheckTiming reaches the ICE agent as IceOptions.connectivityCheckTiming (unset stays unset)", async () => {
+    // Arrange: connectivity check の間隔と期限を指定した PeerConnection と未指定のもの。
+    const timing = { intervalMs: 100, timeoutMs: 3000 };
+    const configured = new RTCPeerConnection({
+      iceConnectivityCheckTiming: timing,
+    });
+    const unset = new RTCPeerConnection();
+    try {
+      // Act: offer を作って ICE transport を作らせる。
+      for (const pc of [configured, unset]) {
+        pc.createDataChannel("dc");
+        await pc.createOffer();
+      }
+
+      // Assert: 指定値だけが ICE agent の options に渡る。
+      expect(
+        firstIceTransport(configured).connection.options.connectivityCheckTiming,
+      ).toEqual(timing);
+      expect(
+        firstIceTransport(unset).connection.options.connectivityCheckTiming,
+      ).toBeUndefined();
+    } finally {
+      await Promise.all([configured.close(), unset.close()]);
+    }
+  });
+
   describe("setConfiguration iceServers", () => {
     test("gathering 前の setConfiguration が Connection に TURN を反映する", async () => {
       // Arrange: createOffer で gatherer を作るが、まだ gather していない (WHIP パス)

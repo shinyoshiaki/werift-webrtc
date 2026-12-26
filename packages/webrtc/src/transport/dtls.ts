@@ -26,7 +26,6 @@ import {
 } from "../imports/dtls";
 import {
   debug,
-  isMedia,
   isRtcp,
   type RtcpPacket,
   RtcpTransportLayerFeedback,
@@ -41,6 +40,7 @@ import { getStatsTimestamp, type RTCStats } from "../media/stats";
 import { milliTime } from "../utils";
 import { InboundApplicationGate } from "./dtls-application-gate";
 import { TransportAttempts } from "./dtls-attempt";
+import { admitIceMedia } from "./dtls-media-admission";
 import {
   createSelfSignedCertificate,
   type RTCCertificate,
@@ -1351,13 +1351,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private isFreshApplicationReceive(): boolean {
     if (this.isTerminated()) return false;
     const generation = this.liveIceGeneration;
-    if (this.state === "connected") {
-      this.syncConnectedAttempt();
-      const synced = this.attempts.current;
-      if (!synced) return false;
-      return generation === synced.iceGeneration;
-    }
     const current = this.attempts.current;
+    if (this.state === "connected") {
+      if (!current) return false;
+      if (generation !== current.iceGeneration) {
+        this.syncConnectedAttempt();
+        const synced = this.attempts.current;
+        return !!synced && generation === synced.iceGeneration;
+      }
+      return true;
+    }
     if (!current) return true;
     return generation === current.iceGeneration;
   }
@@ -1442,24 +1445,23 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isTerminated()) return;
     if (this.holdEarlyClientHello(ctx)) return;
     this.syncConnectedAttempt();
-    const current = this.attempts.current;
-    if (ctx.authenticated) this.previousPairOfReplacedAssociation = false;
-    if (ctx.generation !== this.liveIceGeneration) return;
+    // DTLS / SCTP datagrams also end the replaced association's hold on the
+    // previous selected pair, so the flag is updated before the media check.
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を
     // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。
     // Media from the replaced association's previous pair is dropped.
     // Test: tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
-    if (ctx.fromPreviousSelectedPair) {
-      if (this.previousPairOfReplacedAssociation) return;
-    } else {
-      if (!ctx.authenticated || !ctx.pair) return;
-      if (ctx.protocol !== ctx.pair.protocol) return;
-      const remote = ctx.pair.remoteAddr;
-      if (ctx.source[0] !== remote[0] || ctx.source[1] !== remote[1]) return;
-    }
-
+    // Test: tests/issue/927.test.ts "after a handover with a DataChannel-only new peer and an ICE restart, RTP the new peer sends on the previous selected pair reaches a"
+    const admission = admitIceMedia(ctx, {
+      liveIceGeneration: this.liveIceGeneration,
+      previousPairOfReplacedAssociation: this.previousPairOfReplacedAssociation,
+    });
+    this.previousPairOfReplacedAssociation =
+      admission.previousPairOfReplacedAssociation;
+    if (!admission.admitted) return;
     const data = ctx.bytes;
-    if (!isMedia(data)) return;
+    const current = this.attempts.current;
+
     this.recordReceived(data.length);
 
     if (!this.srtpAccess.canRead) {
@@ -1578,22 +1580,22 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     this.packetsReceived++;
   }
 
-  readonly sendData = async (data: Buffer) => {
-    if (this.dropForDebug("outbound")) return;
+  readonly sendData = (data: Buffer): Promise<void> => {
+    if (this.dropForDebug("outbound")) return Promise.resolve();
 
     if (!this.dtls) {
-      throw new Error("dtls not established");
+      return Promise.reject(new Error("dtls not established"));
     }
     if (
       !this.readiness.peerAuthenticated &&
       !this.isEarlyServerOutboundReady()
     ) {
-      throw new SCTPSendPermissionRevokedError(
-        "DTLS peer is not authenticated",
+      return Promise.reject(
+        new SCTPSendPermissionRevokedError("DTLS peer is not authenticated"),
       );
     }
     this.noteEarlyServerSend();
-    await this.dtls.send(data);
+    return this.dtls.send(data);
   };
 
   /**

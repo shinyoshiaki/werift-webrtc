@@ -4,16 +4,10 @@
   "version": "1.0.0",
   "description": "Benchmark tests for Werift WebRTC",
   "scripts": {
-    "simple": "ts-node datachannel-simple.ts",
-    "size": "ts-node datachannel-size.ts",
-    "options": "ts-node datachannel-options.ts",
-    "issue540": "ts-node issue540-repro.ts"
-  },
-  "dependencies": {
-    "werift": "file:../packages/webrtc"
-  },
-  "devDependencies": {
-    "ts-node": "^10.9.1",
-    "typescript": "^5.0.0"
+    "cpu": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-cpu.ts",
+    "simple": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-simple.ts",
+    "size": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-size.ts",
+    "options": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs datachannel-options.ts",
+    "issue540": "node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs issue540-repro.ts"
   }
 }

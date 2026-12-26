@@ -1,3 +1,7 @@
+import crypto from "node:crypto";
+import dgram from "node:dgram";
+import { syncBuiltinESMExports } from "node:module";
+
 import { expect, vi } from "vitest";
 import {
   DataChunk,
@@ -96,6 +100,68 @@ export function injectDataLoss(
     return send(packet);
   };
   return loss;
+}
+
+/**
+ * What this process pays per packet, counted at the Node.js boundary: UDP
+ * datagrams given to `dgram`, AEAD / cipher operations, and key conversions: a
+ * cipher given a raw key (Node.js converts anything but a `KeyObject` again on
+ * every call) or a `createSecretKey()`. Counts both peers, since they share
+ * the process.
+ */
+export function recordPacketCost() {
+  const cost = { datagrams: 0, ciphers: 0, keyConversions: 0 };
+  const countKey = (key: unknown) => {
+    cost.ciphers++;
+    if (!(key instanceof crypto.KeyObject)) cost.keyConversions++;
+  };
+  const proto = dgram.Socket.prototype as unknown as {
+    send: (...args: unknown[]) => unknown;
+  };
+  const { send } = proto;
+  const { createCipheriv, createDecipheriv, createSecretKey } = crypto;
+  const spies = [
+    vi.spyOn(proto, "send").mockImplementation(
+      wrap(send, () => {
+        cost.datagrams++;
+      }),
+    ),
+    vi
+      .spyOn(crypto, "createCipheriv")
+      .mockImplementation(
+        wrap(createCipheriv, (_algorithm, key) => countKey(key)),
+      ),
+    vi
+      .spyOn(crypto, "createDecipheriv")
+      .mockImplementation(
+        wrap(createDecipheriv, (_algorithm, key) => countKey(key)),
+      ),
+    vi.spyOn(crypto, "createSecretKey").mockImplementation(
+      wrap(createSecretKey, () => {
+        cost.keyConversions++;
+      }),
+    ),
+  ];
+  // The sources use named imports of "crypto", which follow only after a sync.
+  syncBuiltinESMExports();
+  return {
+    cost,
+    stop: () => {
+      for (const spy of spies) spy.mockRestore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+/** `original`, with `before` called on the arguments of every call. */
+function wrap<F extends (...args: any[]) => unknown>(
+  original: F,
+  before: (...args: unknown[]) => void,
+): F {
+  return function (this: unknown, ...args: unknown[]) {
+    before(...args);
+    return original.apply(this, args);
+  } as F;
 }
 
 export function holdLowerSends(pc: RTCPeerConnection) {
@@ -298,7 +364,11 @@ export function recordUserDataSends(pc: RTCPeerConnection) {
   const sctp = associationOf(pc);
   const send = sctp.send.bind(sctp);
   const sent: SentUserData[] = [];
-  sctp.send = (streamId, ppId, data, options) => {
+  const record = (
+    ppId: number,
+    data: Buffer,
+    options: SentOptions | undefined,
+  ) => {
     if (ppId !== WEBRTC_DCEP) {
       sent.push({
         data: data.toString(),
@@ -307,7 +377,33 @@ export function recordUserDataSends(pc: RTCPeerConnection) {
         expiry: options?.expiry,
       });
     }
+  };
+  sctp.send = (streamId, ppId, data, options) => {
+    record(ppId, data, options);
     return send(streamId, ppId, data, options);
+  };
+  const sendWithCallback = (sctp as any).sendWithCallback.bind(sctp);
+  (sctp as any).sendWithCallback = (
+    streamId: number,
+    ppId: number,
+    data: Buffer,
+    expiry: number | undefined,
+    maxRetransmits: number | undefined,
+    ordered: boolean | undefined,
+    onResult: (result: string) => void,
+    onError: (error: unknown) => void,
+  ) => {
+    record(ppId, data, { expiry, maxRetransmits, ordered });
+    sendWithCallback(
+      streamId,
+      ppId,
+      data,
+      expiry,
+      maxRetransmits,
+      ordered,
+      onResult,
+      onError,
+    );
   };
   return sent;
 }
@@ -496,4 +592,47 @@ export async function expectBothWays(a: RTCDataChannel, b: RTCDataChannel) {
   b.send("b-to-a");
   await expect(toB).resolves.toBe("a-to-b");
   await expect(toA).resolves.toBe("b-to-a");
+}
+
+/**
+ * Everything a rejected `send()` must leave unchanged: the channel's
+ * bufferedAmount and send statistics, the DataChannel queue, and the SCTP
+ * outbound queue and next TSN.
+ */
+export function sendStateOf(pc: RTCPeerConnection, channel: RTCDataChannel) {
+  const transport = pc.sctpTransport as any;
+  return {
+    bufferedAmount: channel.bufferedAmount,
+    messagesSent: channel.messagesSent,
+    bytesSent: channel.bytesSent,
+    queued: transport.dataChannelQueue.length,
+    outbound: transport.sctp.outboundQueue.length,
+    localTsn: transport.sctp.localTsn,
+  };
+}
+
+/**
+ * Inputs develop's `send()` rejected with a synchronous TypeError (from
+ * `Buffer.byteLength`); none of them may be sent as bytes.
+ */
+export const UNSUPPORTED_SEND_INPUTS: {
+  label: string;
+  value: () => unknown;
+}[] = [
+  { label: "Blob", value: () => new Blob(["abc"]) },
+  { label: "null", value: () => null },
+  { label: "undefined", value: () => undefined },
+  { label: "number", value: () => 3 },
+  { label: "object", value: () => ({}) },
+  { label: "array", value: () => [1, 2] },
+];
+
+/** The error develop's send() threw for `value` (Buffer.byteLength's). */
+export function developSendError(value: unknown) {
+  try {
+    Buffer.byteLength(value as string);
+  } catch (error) {
+    return error as Error & { code?: string };
+  }
+  throw new Error("Buffer.byteLength accepted the input");
 }

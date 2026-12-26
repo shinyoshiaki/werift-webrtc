@@ -1481,6 +1481,36 @@ Prefer turn URL transport parameters or turnTransport.
 
 > **iceCandidatePoolSize**: `number`
 
+##### iceConnectivityCheckTiming
+
+> **iceConnectivityCheckTiming**: \{ `intervalMs?`: `number`; `timeoutMs?`: `number`; \} \| `undefined`
+
+###### Union Members
+
+###### Type Literal
+
+\{ `intervalMs?`: `number`; `timeoutMs?`: `number`; \}
+
+###### intervalMs?
+
+> `optional` **intervalMs?**: `number`
+
+Milliseconds between two checks of one pair. Defaults to 200. The
+interval is never shorter than 20 ms × the pairs still being checked, so
+a checklist repeats about one check per 20 ms, however many pairs it has.
+
+###### timeoutMs?
+
+> `optional` **timeoutMs?**: `number`
+
+Milliseconds a pair is checked without an answer before it fails.
+Defaults to 7500. An answer to any of the checks sent in that time is
+accepted, so it is also the largest RTT a pair can have.
+
+***
+
+`undefined`
+
 ##### iceFailover
 
 > **iceFailover**: [`IceFailoverOptions`](../interfaces/IceFailoverOptions.md) \| `undefined`
@@ -1616,7 +1646,10 @@ ICE peer (`IceOptions.nomination`). `"semi-aggressive"` (default when
 undefined, as Chrome): the first pair whose check succeeds is selected at
 once and a higher-priority pair that succeeds later replaces it.
 `"regular"`: RFC 8445 regular nomination, one nomination after
-`iceNominationDelayMs`.
+`iceNominationDelayMs`. If its responses are lost it is retried on the
+same pair for up to three transactions, then the ICE transport fails,
+independently of `iceIncomingCheckTimeout`: about 22.5s after the first
+nomination with the default `iceConnectivityCheckTiming`.
 
 ##### iceNominationDelayMs
 
@@ -1688,6 +1721,41 @@ Gather passive (listening) TCP host candidates. Defaults to true.
 
 Seconds to wait for a TURN TCP/TLS connection to be established.
 Defaults to 8 when undefined.
+
+##### iceUdpRecvBufferSize
+
+> **iceUdpRecvBufferSize**: `number` \| `undefined`
+
+werift extension. Requested OS receive buffer size (`SO_RCVBUF`), in
+bytes, of each UDP socket ICE opens for this connection: the host
+sockets, the wildcard sockets of server-reflexive gathering and the TURN
+over UDP sockets. TCP / TLS sockets are not affected. Unset
+(`undefined`, the default) keeps the OS default.
+
+An integer from 1 to 2147483647; anything else makes the constructor and
+`setConfiguration()` throw a `RangeError` and changes nothing.
+
+It is a request, not a guarantee. Linux clamps it to `net.core.rmem_max`
+(raise that sysctl to go beyond it), raises a very small value to its
+minimum, and reports twice the value it set. macOS and BSD have other
+limits and may refuse a value; a refusal is logged and the socket keeps
+the OS value. The size is per socket, so the memory it may take grows
+with the number of local addresses, TURN servers and ICE transports.
+
+With `setConfiguration()`:
+- a new value applies to the ICE transports created afterwards, never to
+  an existing one;
+- an ICE restart does not apply it either: the transport keeps its UDP
+  sockets and the values it was created with;
+- an explicit `undefined` does not unset a value given before.
+
+##### iceUdpSendBufferSize
+
+> **iceUdpSendBufferSize**: `number` \| `undefined`
+
+werift extension. As `iceUdpRecvBufferSize`, for the send buffer
+(`SO_SNDBUF`; the Linux limit is `net.core.wmem_max`). The two are
+independent: either can be given or updated alone.
 
 ##### iceUseDefaultStunServer
 

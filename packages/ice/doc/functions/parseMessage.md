@@ -16,7 +16,7 @@
 
 ### integrityKey?
 
-`Buffer`\<`ArrayBufferLike`\>
+[`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
 
 ## Returns
 

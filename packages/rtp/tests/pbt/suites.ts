@@ -14,6 +14,10 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 
 const config: DeepSearchConfig = {
   suites: {
+    bufferKey: {
+      file: "tests/pbt/bufferKey/bufferKeyProperty.test.ts",
+      prefix: "WERIFT_RTP_BUFFER_KEY",
+    },
     constructorProps: {
       file: "tests/pbt/constructorProps/constructorPropsProperty.test.ts",
       prefix: "WERIFT_RTP_CONSTRUCTOR_PROPS",
@@ -21,6 +25,10 @@ const config: DeepSearchConfig = {
     jitterBuffer: {
       file: "tests/pbt/jitterBuffer/jitterBufferProperty.test.ts",
       prefix: "WERIFT_RTP_JITTER",
+    },
+    keyCache: {
+      file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
+      prefix: "WERIFT_RTP_KEY_CACHE",
     },
     headerExtensionForm: {
       file: "tests/pbt/headerExtensionForm/headerExtensionFormProperty.test.ts",

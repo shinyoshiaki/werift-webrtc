@@ -51,7 +51,7 @@ import {
   normalizeLoopbackHost,
   normalizePeerTuple,
   type PeerIdentityMode,
-  resolvePeerIdentityMode,
+  resolvePeerIdentityModeValues,
 } from "./peer";
 import { assertDtls12Mtu, createPlaintext } from "./record/builder";
 import {
@@ -63,7 +63,7 @@ import {
 import type { FragmentedHandshake } from "./record/message/fragment";
 import type { DtlsPlaintext } from "./record/message/plaintext";
 import { HandshakeReassembler } from "./record/message/reassembler";
-import { parsePacket, parsePlainText } from "./record/receive";
+import { parsePacket, parsePlainTextRecord } from "./record/receive";
 import type { Extension } from "./typings/domain";
 import {
   DtlsVersion,
@@ -75,6 +75,8 @@ import {
 export type { PeerIdentityMode } from "./peer";
 
 const { decode, types } = binaryData;
+
+const DTLS_RECORD_HEADER_LENGTH = 13;
 
 const log = debug("werift-dtls : packages/dtls/src/socket.ts : log");
 const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
@@ -644,6 +646,9 @@ export class DtlsSocket {
    */
   protected resolveInboundPeer(addr?: Address): Address | undefined {
     if (addr != null && addr[0] != null && addr[1] != null) {
+      // A copy: the handshake keeps the peer past this call (async flights, a
+      // held Finished), and the transport may reuse its tuple.
+      // Test: tests/e2e/self12_inbound_peer_copy.test.ts "the handshake keeps the source address of each message although the transport reuses the address tuple"
       return [addr[0], addr[1]];
     }
     // Some Transport implementations expose Node's AddressInfo object instead
@@ -699,12 +704,13 @@ export class DtlsSocket {
    * transport.peerAuthenticated / addressValidation for backward compatibility.
    */
   get peerIdentityMode(): PeerIdentityMode {
-    return resolvePeerIdentityMode({
-      peerIdentityMode: this.options.peerIdentityMode,
-      addressValidation: this.options.addressValidation,
-      transport: this.options.transport as { peerAuthenticated?: boolean },
-      offersDtls13: this.protocolVersions.includes(DtlsVersion.V1_3),
-    });
+    return resolvePeerIdentityModeValues(
+      this.options.peerIdentityMode,
+      (this.options.transport as { peerAuthenticated?: boolean })
+        .peerAuthenticated,
+      this.options.addressValidation,
+      this.protocolVersions.includes(DtlsVersion.V1_3),
+    );
   }
 
   /**
@@ -813,6 +819,14 @@ export class DtlsSocket {
     _peer: Address | undefined,
     _meta: DatagramRxMeta | undefined,
   ): boolean {
+    return false;
+  }
+
+  /**
+   * @internal Whether {@link routeLegacy12PeerRestartRecord} can consume a
+   * record; false lets the application-data fast path skip the packet object.
+   */
+  protected hasLegacy12PeerRestart(): boolean {
     return false;
   }
 
@@ -943,6 +957,60 @@ export class DtlsSocket {
       return;
     }
 
+    if (data.length >= DTLS_RECORD_HEADER_LENGTH) {
+      const contentType = data.readUInt8(0);
+      const contentLen = data.readUInt16BE(11);
+      if (
+        contentType === ContentType.applicationData &&
+        data.length === DTLS_RECORD_HEADER_LENGTH + contentLen &&
+        !this.hasLegacy12PeerRestart()
+      ) {
+        // Steady state: a single application-data record in the datagram.
+        // Decrypt and deliver without parsePacket's packets array,
+        // DtlsPlaintext/header objects or message array.
+        try {
+          const recordEpoch = data.readUInt16BE(3);
+          const sequenceNumber = data.readUIntBE(5, 6);
+          const version = (data.readUInt8(1) << 8) | data.readUInt8(2);
+          const decrypted = this.cipher.decryptRecord(
+            contentType,
+            version,
+            recordEpoch,
+            sequenceNumber,
+            data.subarray(DTLS_RECORD_HEADER_LENGTH),
+          );
+          this.dtls.remoteEpoch = Math.max(this.dtls.remoteEpoch, recordEpoch);
+          if (this.associationTornDown) return;
+          if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration)) {
+            return;
+          }
+          if (
+            !this.isAuthenticatedLegacy12Record(recordEpoch, "applicationData")
+          ) {
+            log(
+              this.dtls.sessionId,
+              "DTLS 1.2: drop unauthenticated application_data",
+              recordEpoch,
+            );
+            return;
+          }
+          if (!this.connected) {
+            this.holdLegacy12EarlyAppData(
+              decrypted,
+              recordEpoch,
+              meta?.rxGeneration,
+            );
+            return;
+          }
+          this.onData.executeIsolated1(this.notifyListenerError, decrypted);
+        } catch (error) {
+          // An invalid record (e.g. failed to decrypt) is discarded.
+          err(this.dtls.sessionId, "catch udpOnMessage error", error);
+        }
+        return;
+      }
+    }
+
     const packets = parsePacket(data);
 
     for (const packet of packets) {
@@ -958,11 +1026,45 @@ export class DtlsSocket {
         // the connected association (RFC 6347 §4.2.8).
         if (this.routeLegacy12PeerRestartRecord(packet, peer, meta)) continue;
         const recordEpoch = packet.recordLayerHeader.epoch;
-        const messages = parsePlainText(
+        if (
+          packet.recordLayerHeader.contentType === ContentType.applicationData
+        ) {
+          // Application data is the per-packet steady state: decrypt and
+          // deliver without the intermediate message array / object that
+          // parsePlainTextRecord builds for other record types.
+          const data = this.cipher.decryptPacket(packet);
+          this.dtls.remoteEpoch = Math.max(this.dtls.remoteEpoch, recordEpoch);
+          if (this.associationTornDown) return;
+          if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration))
+            return;
+          if (
+            !this.isAuthenticatedLegacy12Record(recordEpoch, "applicationData")
+          ) {
+            log(
+              this.dtls.sessionId,
+              "DTLS 1.2: drop unauthenticated application_data",
+              recordEpoch,
+            );
+            continue;
+          }
+          if (!this.connected) {
+            this.holdLegacy12EarlyAppData(
+              data,
+              recordEpoch,
+              meta?.rxGeneration,
+            );
+            continue;
+          }
+          this.onData.executeIsolated1(this.notifyListenerError, data);
+          if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;
+          continue;
+        }
+        const messages = parsePlainTextRecord(
           this.dtls,
           this.cipher,
+          packet,
           receiveLogs,
-        )(packet);
+        );
         for (const message of messages) {
           if (this.associationTornDown) return;
           if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration))
@@ -1064,7 +1166,10 @@ export class DtlsSocket {
                   );
                   break;
                 }
-                this.notify(this.onData, message.data as Buffer);
+                this.onData.executeIsolated1(
+                  this.notifyListenerError,
+                  message.data as Buffer,
+                );
                 // onData is synchronous and may trigger ICE restart.  Do not
                 // continue processing another record from the old datagram.
                 if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;
@@ -1145,6 +1250,9 @@ export class DtlsSocket {
     return this.ended || this.alertSent;
   }
 
+  private readonly notifyListenerError = (error: unknown) =>
+    err(this.dtls.sessionId, "event listener failed", error);
+
   /**
    * Run the listeners of an event this socket reports, each isolated
    * (`Event.executeIsolated`): a listener's exception is logged, so an
@@ -1155,10 +1263,7 @@ export class DtlsSocket {
   protected notify<T extends any[]>(event: Event<T>, ...args: T) {
     // Per listener: one that throws neither skips the later listeners (e.g.
     // werift's own, if the application subscribed first) nor this socket.
-    event.executeIsolated(
-      (error) => err(this.dtls.sessionId, "event listener failed", error),
-      ...args,
-    );
+    event.executeIsolated(this.notifyListenerError, ...args);
   }
 
   /**
@@ -1964,36 +2069,40 @@ export class DtlsSocket {
   }
 
   /**send application data */
-  send = async (buf: Buffer, addr?: Address) => {
-    // Once the connection ended (an alert sent or received, close_notify,
-    // close()), application data is dropped without rejecting.
-    if (this.alertSent || this.ended || this.associationTornDown) {
-      log(
-        this.dtls.sessionId,
-        "drop application data after the connection ended",
+  send = (buf: Buffer, addr?: Address): Promise<void> => {
+    try {
+      // Once the connection ended (an alert sent or received, close_notify,
+      // close()), application data is dropped without rejecting.
+      if (this.alertSent || this.ended || this.associationTornDown) {
+        log(
+          this.dtls.sessionId,
+          "drop application data after the connection ended",
+        );
+        return Promise.resolve();
+      }
+      this.assertReadyForApplicationApi("send");
+      if (this.engine13) {
+        return this.engine13.send(buf);
+      }
+      // Pure 1.2 only after version commit / handshake; require pin so we never
+      // fall back to spoofed last-rinfo when the caller omits addr.
+      if (!addr && !this.transport.pinnedPeer) {
+        this.pinSendPeerFromTransportRinfo("set-if-empty");
+      }
+      // Prefer explicit addr, else TransportContext.pinnedPeer (association pin).
+      // Never rely solely on last UDP rinfo (spoof hijack).
+      const record = this.cipher.encryptRecord(
+        ContentType.applicationData,
+        (this.dtls.version.major << 8) | this.dtls.version.minor,
+        this.dtls.epoch,
+        this.dtls.nextRecordSequenceNumber(),
+        buf,
       );
-      return;
+      const sending = this.transport.sendApplication(record, addr);
+      return sending ?? Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
     }
-    this.assertReadyForApplicationApi("send");
-    if (this.engine13) {
-      await this.engine13.send(buf);
-      return;
-    }
-    // Pure 1.2 only after version commit / handshake; require pin so we never
-    // fall back to spoofed last-rinfo when the caller omits addr.
-    if (!addr && !this.transport.pinnedPeer) {
-      this.pinSendPeerFromTransportRinfo("set-if-empty");
-    }
-    const pkt = createPlaintext(this.dtls)(
-      [{ type: ContentType.applicationData, fragment: buf }],
-      this.dtls.nextRecordSequenceNumber(),
-    )[0];
-    // Prefer explicit addr, else TransportContext.pinnedPeer (association pin).
-    // Never rely solely on last UDP rinfo (spoof hijack).
-    await this.transport.sendApplication(
-      this.cipher.encryptPacket(pkt).serialize(),
-      addr,
-    );
   };
 
   /**

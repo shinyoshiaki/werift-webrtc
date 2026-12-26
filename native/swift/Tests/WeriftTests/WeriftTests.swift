@@ -3,40 +3,17 @@ import XCTest
 
 @testable import Werift
 
-private let config = TurnServerConfig(
-    realm: "werift", credentials: [TurnCredential(username: "user", password: "password")]
-)
 private let loopback = TurnServerAddresses(listen: "127.0.0.1:0", relayIp: "127.0.0.1")
 
-/// A STUN message without attributes, or with REQUESTED-TRANSPORT for Allocate.
-private func request(_ type: UInt8, attributes: [UInt8] = []) -> [UInt8] {
-    [0, type, 0, UInt8(attributes.count), 0x21, 0x12, 0xa4, 0x42] + [UInt8](repeating: 7, count: 12) + attributes
-}
-private let binding = request(1)
-private let allocate = request(3, attributes: [0, 0x19, 0, 4, 17, 0, 0, 0])
-
 #if os(Linux)
+private func address(of server: TurnServer) -> Address {
+    let parts = server.localAddress.split(separator: ":")
+    return Address(ip: String(parts[0]), port: UInt16(parts[1])!)
+}
+
 /// Sends one datagram from a new loopback socket and returns the answer.
-private func exchange(_ message: [UInt8], with server: String) throws -> [UInt8] {
-    let descriptor = socket(AF_INET, Int32(SOCK_DGRAM.rawValue), 0)
-    defer { close(descriptor) }
-    var timeout = timeval(tv_sec: 5, tv_usec: 0)
-    setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-    var address = sockaddr_in()
-    address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = UInt16(server.split(separator: ":")[1])!.bigEndian
-    address.sin_addr.s_addr = inet_addr("127.0.0.1")
-    let connected = withUnsafePointer(to: &address) {
-        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-            connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-        }
-    }
-    XCTAssertEqual(connected, 0)
-    XCTAssertEqual(send(descriptor, message, message.count, 0), message.count)
-    var buffer = [UInt8](repeating: 0, count: 2048)
-    let length = recv(descriptor, &buffer, buffer.count, 0)
-    guard length > 0 else { throw POSIXError(.ETIMEDOUT) }
-    return Array(buffer[..<length])
+private func exchange(_ message: [UInt8], with server: TurnServer) throws -> [UInt8] {
+    try UdpSocket().exchange(message, with: address(of: server))
 }
 
 /// Descriptors of sockets and native threads of this process.
@@ -56,10 +33,10 @@ private func leftovers() -> (sockets: Int, threads: Int) {
 final class TurnServerTests: XCTestCase {
     func testBindingAndEventsOverUDP() async throws {
         // Arrange
-        let server = try await TurnServer.start(config: config, addresses: loopback)
+        let server = try await TurnServer.start(config: testConfig, addresses: loopback)
         // Act / Assert: Binding には success、認証なしの Allocate には error が返る
-        XCTAssertEqual(try exchange(binding, with: server.localAddress).prefix(2), [0x01, 0x01])
-        XCTAssertEqual(try exchange(allocate, with: server.localAddress).prefix(2), [0x01, 0x13])
+        XCTAssertEqual(try exchange(bindingRequest, with: server).prefix(2), [0x01, 0x01])
+        XCTAssertEqual(try exchange(firstAllocate, with: server).prefix(2), [0x01, 0x13])
         // Act / Assert: 統計と、回線の変化の通知
         server.networkChanged()
         XCTAssertEqual(server.stats().clientPacketsReceived, 2)
@@ -72,13 +49,52 @@ final class TurnServerTests: XCTestCase {
         XCTAssertEqual(events, [.stopped(error: nil)])
     }
 
+    func testAllocateAndRelayOverUDP() async throws {
+        // Arrange
+        let peer = try UdpSocket()
+        let client = try UdpSocket()
+        try await withTurnServer(config: testConfig, addresses: loopback) { server in
+            let listening = address(of: server)
+            // Act / Assert: Binding は client の送信元を返す
+            XCTAssertEqual(mappedAddress(try client.exchange(bindingRequest, with: listening)), client.address)
+            // Act / Assert: 認証付きの Allocate で relay が開く
+            let challenge = try client.exchange(firstAllocate, with: listening)
+            let credentials = try XCTUnwrap(Credentials(challenge: challenge))
+            let allocated = try client.exchange(credentials.allocate(), with: listening)
+            XCTAssertEqual(messageType(allocated), 0x0103)
+            let relayed = try XCTUnwrap(relayedAddress(allocated))
+            XCTAssertEqual(relayed.ip, "127.0.0.1")
+            // Act / Assert: permission の後は両方向に中継する
+            let permitted = try client.exchange(credentials.createPermission(peer.address), with: listening)
+            XCTAssertEqual(messageType(permitted), 0x0108)
+            try client.send(sendIndication(to: peer.address, Array("to the peer".utf8)), to: listening)
+            let (data, from) = try peer.receive()
+            XCTAssertEqual(data, Array("to the peer".utf8))
+            XCTAssertEqual(from, relayed)
+            try peer.send(Array("back".utf8), to: relayed)
+            XCTAssertEqual(indicationData(try client.receive().data), Array("back".utf8))
+            // Act / Assert: 統計に、受け取った packet と開いている relay が出る
+            let stats = server.stats()
+            XCTAssertEqual(stats.clientPacketsReceived, 5)
+            XCTAssertEqual(stats.relayPacketsReceived, 1)
+            XCTAssertEqual(stats.openRelays, 1)
+            // Act: 停止する
+            await server.stop()
+            // Assert: relay を開いたイベントで始まり、停止のイベントで stream が終わる
+            var events: [TurnServerEvent] = []
+            for await event in server.events { events.append(event) }
+            XCTAssertEqual(events.first, .relayOpened(address: "127.0.0.1:\(relayed.port)"))
+            XCTAssertEqual(events.last, .stopped(error: nil))
+        }
+    }
+
     func testFailedStartThrows() async throws {
         // Arrange
         var addresses = loopback
         addresses.relayIp = "x"
         // Act / Assert: 解釈できない relay IP では起動が例外になる
         do {
-            _ = try await TurnServer.start(config: config, addresses: addresses)
+            _ = try await TurnServer.start(config: testConfig, addresses: addresses)
             XCTFail("start must throw")
         } catch let error as WeriftError {
             XCTAssertEqual(error, .InvalidAddress(address: "x"))
@@ -92,13 +108,13 @@ final class TurnServerTests: XCTestCase {
             switch round % 3 {
             case 0:
                 // Act: stop で止める
-                let server = try await TurnServer.start(config: config, addresses: loopback)
-                _ = try exchange(binding, with: server.localAddress)
+                let server = try await TurnServer.start(config: testConfig, addresses: loopback)
+                _ = try exchange(bindingRequest, with: server)
                 await server.stop()
             case 1:
                 // Act: 動いている body の task をキャンセルする
                 let task = Task {
-                    try await withTurnServer(config: config, addresses: loopback) { server in
+                    try await withTurnServer(config: testConfig, addresses: loopback) { server in
                         for await _ in server.events {}
                     }
                 }
@@ -107,7 +123,7 @@ final class TurnServerTests: XCTestCase {
                 _ = await task.result
             default:
                 // Act: 開始の直後にキャンセルする
-                let task = Task { try await TurnServer.start(config: config, addresses: loopback) }
+                let task = Task { try await TurnServer.start(config: testConfig, addresses: loopback) }
                 task.cancel()
                 if case .success(let server) = await task.result { await server.stop() }
             }
@@ -128,13 +144,13 @@ final class TurnServerTests: XCTestCase {
 final class TurnSessionTests: XCTestCase {
     func testDatagramsInOutputsOut() throws {
         // Arrange
-        let session = try TurnSession(config: config)
+        let session = try TurnSession(config: testConfig)
         let client = Address(ip: "192.0.2.10", port: 50000)
         // Act: 応答のある packet と、壊れた packet を 1 回で渡す
         let outputs = try session.step(
             now: 0,
             inputs: [
-                .clientData(transport: .udp, address: client, data: binding),
+                .clientData(transport: .udp, address: client, data: bindingRequest),
                 .clientData(transport: .udp, address: client, data: [9]),
             ]
         )
@@ -153,33 +169,83 @@ final class TurnSessionTests: XCTestCase {
         try session.close()
         XCTAssertThrowsError(try session.step(now: 0))
     }
+
+    func testChannelRelaysAndExpires() throws {
+        // Arrange: client が認証して relay を求める
+        let session = try TurnSession(config: testConfig)
+        let client = Address(ip: "192.0.2.10", port: 50000)
+        let peer = Address(ip: "198.51.100.20", port: 40000)
+        func fromClient(_ data: [UInt8]) -> TurnInput { .clientData(transport: .udp, address: client, data: data) }
+        guard case .sendClient(_, _, let challenge) = try session.step(now: 0, inputs: [fromClient(firstAllocate)])[0]
+        else { return XCTFail("no challenge") }
+        let credentials = try XCTUnwrap(Credentials(challenge: challenge))
+        let requested = try session.step(now: 0, inputs: [fromClient(credentials.allocate())])
+        guard case .bindRelay(let allocationId, let relayId) = requested[0] else { return XCTFail("\(requested)") }
+        // Act: relay を開いたと知らせ、channel を作る
+        let bound = TurnInput.relayBound(
+            allocationId: allocationId, relayId: relayId, address: Address(ip: "203.0.113.1", port: 49152))
+        let answers = try session.step(now: 0, inputs: [bound, fromClient(credentials.channelBind(0x4000, peer))])
+        // Assert: Allocate と ChannelBind の成功の応答が返る
+        let types = answers.map { answer -> Int? in
+            guard case .sendClient(.udp, client, let data) = answer else { return nil }
+            return messageType(data)
+        }
+        XCTAssertEqual(types, [0x0103, 0x0109])
+        // Act: 両方向の packet を 1 回で渡す
+        let relayed = try session.step(
+            now: 1,
+            inputs: [
+                fromClient(channelData(0x4000, [1, 2, 3])),
+                .relayPacket(relayId: relayId, address: peer, data: [4, 5]),
+            ]
+        )
+        // Assert: 2 方向の中継が順に返る
+        XCTAssertEqual(
+            relayed,
+            [
+                .sendRelay(relayId: relayId, address: peer, data: [1, 2, 3]),
+                .sendClient(transport: .udp, address: client, data: channelData(0x4000, [4, 5])),
+            ]
+        )
+        // Act: 有効期限を過ぎた時刻で、入力なしに呼ぶ
+        let expired = try session.step(now: try XCTUnwrap(session.nextTimeout()) + 3_600_000)
+        // Assert: timer が動いて relay が閉じる
+        XCTAssertEqual(expired, [.closeRelay(relayId: relayId)])
+        try session.close()
+    }
+
+    func testZoneIsIgnored() throws {
+        // Arrange: interface 名の zone が付いた IPv6 の client
+        let session = try TurnSession(config: testConfig)
+        let client = Address(ip: "2001:db8::2%pdp_ip0", port: 50000)
+        // Act: Binding を送る
+        let outputs = try session.step(
+            now: 0, inputs: [.clientData(transport: .udp, address: client, data: bindingRequest)])
+        // Assert: 成功の応答が、zone のない client のアドレスに返る
+        guard case .sendClient(.udp, let address, let data) = outputs[0] else { return XCTFail("\(outputs)") }
+        XCTAssertEqual(address, Address(ip: "2001:db8::2", port: 50000))
+        XCTAssertEqual(messageType(data), 0x0101)
+        try session.close()
+    }
 }
 
 final class TurnServerConfigTests: XCTestCase {
     func testPasswordAlgorithmsAreOffered() throws {
         // Arrange: 401 の中の PASSWORD-ALGORITHMS（MD5 だけ）
-        let md5: [UInt8] = [0x80, 0x02, 0, 4, 0, 1, 0, 0]
-        let header = md5.prefix(2)
-        for (algorithms, offered) in [([.md5], md5), ([], [])] as [([PasswordAlgorithm], [UInt8])] {
-            var config = config
+        let md5: [UInt8] = [0, 1, 0, 0]
+        for (algorithms, offered) in [([.md5], md5), ([], nil)] as [([PasswordAlgorithm], [UInt8]?)] {
+            var config = testConfig
             config.passwordAlgorithms = algorithms
             let session = try TurnSession(config: config)
             // Act: 認証なしで Allocate する
             let outputs = try session.step(
                 now: 0,
-                inputs: [.clientData(transport: .udp, address: Address(ip: "192.0.2.10", port: 1), data: allocate)]
+                inputs: [.clientData(transport: .udp, address: Address(ip: "192.0.2.10", port: 1), data: firstAllocate)]
             )
             // Assert: 選んだ方式だけが示され、空なら属性がない
             guard case .sendClient(_, _, let data) = outputs[0] else { return XCTFail("\(outputs)") }
             XCTAssertEqual(data.prefix(2), [0x01, 0x13])
-            var found: [UInt8] = []
-            var at = 20
-            while at + 4 <= data.count {
-                let end = at + 4 + (Int(data[at + 2]) << 8 | Int(data[at + 3]))
-                if data[at..<at + 2].elementsEqual(header) { found = Array(data[at..<end]) }
-                at = (end + 3) & ~3
-            }
-            XCTAssertEqual(found, offered)
+            XCTAssertEqual(attribute(data, 0x8002), offered)
             try session.close()
         }
     }

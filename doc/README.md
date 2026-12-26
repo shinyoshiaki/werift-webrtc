@@ -267,6 +267,21 @@ timeouts are unchanged: a slow TURN server is still waited for, only not by
 `setLocalDescription()`. `createAnswer()` still gathers a new BUNDLE owner
 transport that a renegotiation needs before it returns.
 
+A UDP candidate pair is checked every 200 ms, as in libwebrtc and pion/ice
+(stretched to 20 ms × the pairs still being checked), and fails after 7.5 s
+without an answer, instead of five sends in 1.55 s (details in
+`packages/ice/README.md`). A check from the peer triggers the next check at
+once, so a delayed answer or a late NAT opening costs no extra wait. The
+werift extension `iceConnectivityCheckTiming` (`intervalMs`, `timeoutMs`)
+overrides both values. TCP checks, consent,
+backup probes, gathering and TURN allocation and refresh keep their deadlines.
+With `iceNomination: "regular"`, losing all replies to three UDP nomination
+transactions delays failure from about 4.65 s to 22.5 s after nomination
+starts, even with default grace. A failed re-check of an accepted
+provisional path takes about 7.5 s, and up to 15 s while the peer's checks
+still arrive on it. Rediscovery of a restored alternative path
+can take about 6 s longer if a pending connectivity check times out first.
+
 A peer that cannot trickle is simplest with `"blocking"`. With
 `"standard"` it waits until every transport of the description ended its
 gathering and sends the complete description then. Each transport's
@@ -351,6 +366,39 @@ gathering reached the server.
 
 `npm run wpt -- --update-baseline` records the PASS subtests of a single run.
 
+## UDP socket buffer sizes
+
+`iceUdpRecvBufferSize` / `iceUdpSendBufferSize` (werift extensions, in bytes)
+request the OS receive / send buffer size (`SO_RCVBUF` / `SO_SNDBUF`) of the UDP
+sockets one `RTCPeerConnection` opens. Both are optional and independent;
+unset keeps the OS default.
+
+```ts
+const pc = new RTCPeerConnection({
+  iceUdpRecvBufferSize: 4 * 1024 * 1024,
+  iceUdpSendBufferSize: 1024 * 1024,
+});
+```
+
+- **Sockets**: the ICE host sockets, the wildcard sockets of server-reflexive
+  gathering and the TURN over UDP sockets. TCP / TLS (ICE-TCP, `turns:`, the TCP
+  fallback of TURN) and sockets outside the ICE data path (mDNS, for example)
+  are not affected.
+- **Values**: an integer from 1 to 2147483647. Anything else makes the
+  constructor and `setConfiguration()` throw a `RangeError` and leaves the
+  configuration unchanged.
+- **Not guaranteed**: Linux clamps the value to `net.core.rmem_max` /
+  `net.core.wmem_max` (raise these sysctls to go beyond them), raises a very
+  small one to its minimum, and reports twice the value it set
+  (`getRecvBufferSize()` of Node.js, for example). macOS and BSD have other
+  limits and may refuse a value. A refusal is logged (`DEBUG=werift*`) and the
+  connection continues with the OS value.
+- **Memory**: the size is per socket. One connection opens a socket per local
+  address, wildcard family and TURN server, for each ICE transport.
+- **`setConfiguration()`**: a new value applies to the ICE transports created
+  afterwards. An existing transport keeps its sockets and values, also through
+  an ICE restart. An explicit `undefined` does not unset a value.
+
 ## Where network interfaces cannot be enumerated
 
 `os.networkInterfaces()` throws where enumerating the network interfaces is
@@ -420,8 +468,9 @@ With `"aggressive"`, the remote side (browsers included) treats an inactive port
 In `"standard"`, `inactive` m-lines are kept and not reused. To reuse an m-line position, release it explicitly: call `transceiver.stop()` on the side that owns the track (in the browser, after `pc.removeTrack(sender)`) and renegotiate. The m-line is negotiated as port 0 and both sides stop it, then the next `addTransceiver()` / `addTrack()` of the same kind (browser or werift) takes that position with a new MID, so the number of m-lines does not grow. Choose `"aggressive"` only when you cannot change the remote side to call `stop()`.
 
 - Rejected (`transceiver.rejected`): no common codec or remote port 0. No sender/receiver pipeline, router registration, `ontrack` or TWCC is set up for it.
+- Unsupported media type (an m-line other than `audio` / `video` / `application`, such as `m=text`, Issue #985): also answered with port 0 at the same position with its kind, proto and MID, but it has no transceiver, so nothing in `getTransceivers()` reports it. `remoteDescription` shows the received port. The next local offer repeats it with port 0.
 - Stopped: `transceiver.stop()` releases media immediately and is negotiated as port 0 in the next local offer; `transceiver.stopped` becomes `true` when the answer is applied. An answerer that calls `stop()` answers `inactive` first and negotiates the stop in its own next offer.
-- Reused: after the port 0 negotiation completes, `addTransceiver()` of the same kind takes that position with a new MID and a new transceiver, so the number of m-lines does not grow. Positions that are only stopping are not reused.
+- Reused: after the port 0 negotiation completes, `addTransceiver()` of the same kind takes that position with a new MID and a new transceiver, so the number of m-lines does not grow. Positions that are only stopping are not reused. The position of an unsupported media type is reused by either kind, after the stopped positions of the same kind; a DataChannel does not take it.
 - `removeTrack(sender)` only detaches the track. `sender.replaceTrack(track)` plus `transceiver.direction = "sendrecv"` resumes sending on the same sender.
 
 See [the design note](_media/705-media-rejection-and-removetrack.md) for BUNDLE, ICE candidate and rollback details.
