@@ -42,7 +42,7 @@ describe("RTCDtlsTransportTest", () => {
     ProtectionProfileAes128CmHmacSha1_80,
     ProtectionProfileAeadAes128Gcm,
   ] as const)(
-    "decryptRtp preserves extension ownership and padding (profile %i)",
+    "decryptRtp owns the payload, views the header extensions and drops padding (profile %i)",
     (profile) => {
       // Arrange: 受信バッファの途中に拡張とパディングを含むパケットを置く
       const key = Buffer.alloc(16);
@@ -72,10 +72,13 @@ describe("RTCDtlsTransportTest", () => {
       invalid[invalid.length - 1] ^= 1;
       expect(decryptRtp(receiver, invalid)).toBeUndefined();
       const packet = decryptRtp(receiver, input);
+
+      // Assert: 拡張を復元し、再利用前の受信バッファを参照する
+      expect(packet?.header.extensions).toEqual(header.extensions);
       input.fill(0);
 
-      // Assert: 拡張は壊れず、ペイロードにはパディングを含めず、再送は破棄する
-      expect(packet?.header.extensions).toEqual(header.extensions);
+      // Assert: 拡張は入力の view、ペイロードは独立でパディングを含めず、再送は破棄する
+      expect(packet?.header.extensions[0].payload).toEqual(Buffer.alloc(2));
       expect(packet?.header.paddingSize).toBe(2);
       expect(packet?.payload).toEqual(Buffer.from([7, 8]));
       expect(decryptRtp(receiver, wire)).toBeUndefined();
