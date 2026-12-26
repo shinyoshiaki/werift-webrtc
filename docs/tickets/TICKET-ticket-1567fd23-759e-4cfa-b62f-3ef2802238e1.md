@@ -110,3 +110,12 @@
   `npm run e2e`（137 件）、`pbt:deep`（rtp・ice・dtls・sctp・webrtc。確定した失敗 0）、`npm run doc` の再生成が一致。
 - `npm run test:interop-develop`: 161 件中 1 件だけ失敗。`warp SPED + DTLS 1.3/1.2 … first client-hello-1 lost` で、
   **変更前どうしの組み合わせでも 8 回中 8 回失敗する**（変更後も 8/8）。本チケットの範囲外の既存の失敗として残す。
+
+### メモリの確認（変更前 `067d43418` との比較）［事実］
+
+- `npm run memleak` の各シナリオ（1 時間相当、connection・datachannel・media・renegotiation）は変更前後とも「リークなし」で、終了時の heap の差は 0.2 MB 以内。
+- 1 本の接続を使い続ける計測（dc-small 12 万・dc-bulk 4.8 万メッセージ、rtp 24 万・sfu 9.6 万パケット）でも、GC 後のメモリは横ばい。
+- **見つけて直した問題**: `SrtpSession.decryptPacket()` のヘッダー拡張が受信データグラムのビューだったので、アプリなどが
+  パケットを保持すると暗号文も丸ごと残った（1100 バイトの payload・拡張 3 個で 1 個あたり約 2.1 → 3.3 KB）。拡張を専用の小さなバッファーに写し、
+  データ領域は変更前と同じ量に戻した（JS ヒープを含めると約 1.45 → 1.77 KB）。復号の CPU 時間の差はばらつきの範囲。
+  テスト: `packages/rtp/tests/srtp/decryptPacket.test.ts`。
