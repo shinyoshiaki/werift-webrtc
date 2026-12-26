@@ -23,7 +23,13 @@ import {
   RtpHeader,
   RtpPacket,
 } from "../../src";
+import {
+  ProtectionProfileAeadAes128Gcm,
+  SrtpSession,
+  saltLength,
+} from "../../src/imports/rtp";
 import type { RTCTransportStats } from "../../src/media/stats";
+import { decryptRtp } from "../../src/transport/dtls-srtp";
 import {
   createTestCertificate,
   dtlsTransportPair,
@@ -32,6 +38,50 @@ import {
 } from "../fixture";
 
 describe("RTCDtlsTransportTest", () => {
+  test.each([
+    ProtectionProfileAes128CmHmacSha1_80,
+    ProtectionProfileAeadAes128Gcm,
+  ] as const)(
+    "decryptRtp preserves extension ownership and padding (profile %i)",
+    (profile) => {
+      // Arrange: 受信バッファの途中に拡張とパディングを含むパケットを置く
+      const key = Buffer.alloc(16);
+      const salt = Buffer.alloc(saltLength(profile));
+      const config = {
+        profile,
+        keys: {
+          localMasterKey: key,
+          remoteMasterKey: key,
+          localMasterSalt: salt,
+          remoteMasterSalt: salt,
+        },
+      };
+      const sender = new SrtpSession(config);
+      const receiver = new SrtpSession(config);
+      const header = new RtpHeader({
+        ssrc: 42,
+        padding: true,
+        extension: true,
+        extensions: [{ id: 3, payload: Buffer.from([1, 2]) }],
+      });
+      const wire = sender.encrypt(Buffer.from([7, 8, 0, 2]), header);
+      const input = Buffer.concat([Buffer.alloc(7), wire]).subarray(7);
+
+      // Act: 認証失敗後も正しいパケットを受理し、元のバッファを再利用する
+      const invalid = Buffer.from(wire);
+      invalid[invalid.length - 1] ^= 1;
+      expect(decryptRtp(receiver, invalid)).toBeUndefined();
+      const packet = decryptRtp(receiver, input);
+      input.fill(0);
+
+      // Assert: 拡張は壊れず、ペイロードにはパディングを含めず、再送は破棄する
+      expect(packet?.header.extensions).toEqual(header.extensions);
+      expect(packet?.header.paddingSize).toBe(2);
+      expect(packet?.payload).toEqual(Buffer.from([7, 8]));
+      expect(decryptRtp(receiver, wire)).toBeUndefined();
+    },
+  );
+
   test("RTCCertificate preserves PKCS#8 PEM and signs with Node KeyObject", async () => {
     // Arrange
     const source = await createTestCertificate();
