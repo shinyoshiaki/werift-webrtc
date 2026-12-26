@@ -252,7 +252,7 @@ I/O 層が守る順序は 1 つにまとめる。
 | `type`、`test:small`、`rtp` の `test:browser`、`doc:check`、webrtc の `build` と `test:types` | 成功 |
 | `sans-io:scriptc` | 成功（229 件、実行の検査を含む）。修正前の `queue.ts` では、common の 1 件と sctp の 3 件が SC4013 で失敗することを確認 |
 | 変更前との比較（`associationOracle`） | 24,000 シードで一致。sctp の `pbt:deep` も失敗 0 件 |
-| `test:interop-develop`、`npm run e2e` | 成功（43 件、94 件） |
+| `test:interop-develop`、`npm run e2e` | 成功（161 件、137 件） |
 | `benchmark/compare.ts`（5 組） | dc-small -17.7%、dc-bulk -6.0%（負荷が高く揺れは大きい） |
 | `native:check`、`native:smoke`（C・Rust・Kotlin・Swift）、`native:package -- android`、`cargo fmt`、`cargo clippy` | 成功 |
 | ABI 越しの SCTP と JS の `SCTP`（`sctpInterop`） | 7,560 シードで成功（現在の実装と変更前の複製の両方） |
