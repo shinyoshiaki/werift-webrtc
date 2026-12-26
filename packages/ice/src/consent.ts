@@ -14,7 +14,7 @@ import {
 } from "./iceBase";
 import { type Address, debug } from "./imports/common";
 import type { MessageIntegrityMode } from "./stun/const";
-import type { Message } from "./stun/message";
+import type { Message, StunIntegrityKey } from "./stun/message";
 
 const log = debug("werift-ice : packages/ice/src/consent.ts : log");
 
@@ -40,6 +40,11 @@ export type ConsentHost = {
   /** Answers of an earlier remote generation (an ICE restart) do not count. */
   remoteGeneration: () => number;
   remotePassword: () => string;
+  /**
+   * The prepared integrity key of `password` (the agent's `StunKeyCache`),
+   * passed as `preparedIntegrityKey` next to the password bytes.
+   */
+  integrityKey?: (password: string) => StunIntegrityKey;
   /** A local ICE-lite agent sends no consent checks. */
   iceLite: () => boolean;
   integrityAlgorithm: () => MessageIntegrityMode | undefined;
@@ -168,7 +173,7 @@ export class ConsentFreshness {
   private abortRequests() {
     const controllers = [...this.outstanding];
     this.outstanding.clear();
-    for (const controller of controllers) controller.abort();
+    for (const controller of controllers) controller.abort("consent ended");
   }
 
   /**
@@ -266,7 +271,7 @@ export class ConsentFreshness {
             this.handle = undefined;
           }
           canceled = true;
-          cancelEvent.abort();
+          cancelEvent.abort("consent ended");
           // Failover: the agent takes over when a writable backup may still
           // take the selection (see Connection.updateLinkState).
           if (this.host.failover?.enabled() && this.host.failover.expired()) {
@@ -284,7 +289,7 @@ export class ConsentFreshness {
           clearConsentExpiry();
           this.abortRequests();
         }
-        cancelEvent.abort();
+        cancelEvent.abort("consent ended");
         if (this.handle === handle) {
           this.handle = undefined;
         }
@@ -357,7 +362,9 @@ export class ConsentFreshness {
         }
         return due;
       };
-      const wake = () => wakeup?.abort();
+      // A reason given to abort() saves the DOMException (and its stack) it
+      // creates otherwise; nothing reads the reason of these signals.
+      const wake = () => wakeup?.abort("wake");
       // When the request that gave the pair's current RTT was sent: a
       // response to an older request (responses out of order) counts in the
       // RTT totals but does not replace a newer estimate.
@@ -429,7 +436,7 @@ export class ConsentFreshness {
           if (this.outstanding.size > CONSENT_MAX_OUTSTANDING_REQUESTS) {
             const [oldest] = this.outstanding;
             this.outstanding.delete(oldest!);
-            oldest!.abort();
+            oldest!.abort("superseded");
           }
 
           nominated.consentRequestsSent++;
@@ -513,6 +520,7 @@ export class ConsentFreshness {
               nominated.remoteAddr,
               Buffer.from(remotePassword, "utf8"),
               {
+                preparedIntegrityKey: this.host.integrityKey?.(remotePassword),
                 retransmissions: 0,
                 responseTimeout,
                 signal: requestAbort.signal,

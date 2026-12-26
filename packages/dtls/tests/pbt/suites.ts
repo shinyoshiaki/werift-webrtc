@@ -59,6 +59,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/recordSequence/recordSequenceProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_SEQUENCE",
     },
+    keyCache: {
+      file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
+      prefix: "WERIFT_DTLS_KEY_CACHE",
+    },
     reassembler: {
       file: "tests/pbt/reassembler/reassemblerProperty.test.ts",
       prefix: "WERIFT_DTLS_REASSEMBLER",

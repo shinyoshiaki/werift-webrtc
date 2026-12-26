@@ -50,6 +50,17 @@
     "returns": "f64"
   },
   {
+    "export": "crc32cRangeOf",
+    "symbol": "werift_common_crc32c_range",
+    "params": [
+      "bytes",
+      "f64",
+      "f64",
+      "f64"
+    ],
+    "returns": "f64"
+  },
+  {
     "export": "crc32OfString",
     "symbol": "werift_common_crc32_string",
     "params": [

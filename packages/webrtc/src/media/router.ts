@@ -1016,7 +1016,9 @@ export class RtpRouter {
    */
   private endpointBySsrc(ssrc: number, transport?: RTCDtlsTransport) {
     let best: Route | undefined;
-    for (const route of [...this.routes.of(ssrc)]) {
+    // `remove` below replaces the list, so this iteration is not disturbed.
+    const routes = this.routes.of(ssrc);
+    for (const route of routes) {
       const { endpoint } = route;
       if (
         route.origin === RouteOrigin.learned &&
@@ -1034,7 +1036,12 @@ export class RtpRouter {
     // A transceiver moved into this RTP session (a BUNDLE merge) may bring a
     // learned SSRC a sender or description route of the session outranks:
     // that receiver forgets it, as at a registration.
-    if (transport && best && best.origin !== RouteOrigin.learned) {
+    if (
+      transport &&
+      best &&
+      best.origin !== RouteOrigin.learned &&
+      routes.length > 1
+    ) {
       for (const owner of this.learnedOwnersIn(ssrc, best.endpoint)) {
         if (owner.dtlsTransport === transport) {
           this.releaseLearnedSsrc(owner, ssrc);

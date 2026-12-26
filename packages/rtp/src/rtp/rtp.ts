@@ -1,6 +1,6 @@
 // werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
-import { BitWriter, getBit } from "../../../common/src/bits";
+import { getBit } from "../../../common/src/bits";
 
 export type Extension = { id: number; payload: Buffer };
 
@@ -139,7 +139,8 @@ export class RtpHeader {
   /**deserialize only */
   extensionLength?: number;
   extensions: Extension[] = [];
-  constructor(props: Partial<RtpHeader> = {}) {
+  constructor(props?: Partial<RtpHeader>) {
+    if (!props) return;
     const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
     // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
@@ -330,18 +331,13 @@ export class RtpHeader {
     const buf = Buffer.alloc(size);
     let offset = 0;
 
-    const v_p_x_cc = new BitWriter(8);
-    v_p_x_cc.set(2, 0, this.version);
-    if (this.padding) v_p_x_cc.set(1, 2, 1);
     if (this.extensions.length > 0) this.extension = true;
-    if (this.extension) v_p_x_cc.set(1, 3, 1);
-    v_p_x_cc.set(4, 4, this.csrc.length);
-    buf.writeUInt8(v_p_x_cc.value, offset++);
-
-    const m_pt = new BitWriter(8);
-    if (this.marker) m_pt.set(1, 0, 1);
-    m_pt.set(7, 1, this.payloadType);
-    buf.writeUInt8(m_pt.value, offset++);
+    buf[offset++] =
+      ((this.version & 0x03) << 6) |
+      (this.padding ? 0x20 : 0) |
+      (this.extension ? 0x10 : 0) |
+      (this.csrc.length & 0x0f);
+    buf[offset++] = (this.marker ? 0x80 : 0) | (this.payloadType & 0x7f);
 
     buf.writeUInt16BE(this.sequenceNumber, seqNumOffset);
     offset += 2;

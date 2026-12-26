@@ -200,6 +200,7 @@ import type { CipherAesBase } from "../../../packages/rtp/src/srtp/cipher/index.
 import type {
   SrtpAeadSealed,
   SrtpAesProvider,
+  SrtpKeyHandle,
 } from "../../../packages/rtp/src/srtp/cipher/provider.ts";
 import {
   keyLength,
@@ -501,6 +502,10 @@ export function muteCallbackAvailable(): number {
  * `createCipheriv` (SC4005).
  */
 class FacadeXorAes implements SrtpAesProvider {
+  importKey(key: Buffer): SrtpKeyHandle {
+    return key;
+  }
+
   ecbEncryptBlock(key: Buffer, block: Buffer): Buffer {
     const out = Buffer.alloc(block.length);
     for (let i = 0; i < block.length; i++) {
@@ -509,8 +514,8 @@ class FacadeXorAes implements SrtpAesProvider {
     return out;
   }
 
-  ctr(key: Buffer, counter: Buffer, data: Buffer): Buffer {
-    const stream = this.ecbEncryptBlock(key, counter);
+  ctr(key: SrtpKeyHandle, counter: Buffer, data: Buffer): Buffer {
+    const stream = this.ecbEncryptBlock(key as Buffer, counter);
     const out = Buffer.alloc(data.length);
     for (let i = 0; i < data.length; i++) {
       out[i] = data[i] ^ stream[i % stream.length];
@@ -519,26 +524,44 @@ class FacadeXorAes implements SrtpAesProvider {
   }
 
   gcmSeal(
-    key: Buffer,
+    key: SrtpKeyHandle,
     iv: Buffer,
     aad: Buffer,
     plaintext: Buffer,
   ): SrtpAeadSealed {
     const ciphertext = this.ctr(key, iv, plaintext);
-    return { ciphertext, tag: this.tag(key, aad, ciphertext) };
+    return { ciphertext, tag: this.tag(key as Buffer, aad, ciphertext) };
   }
 
   gcmOpen(
-    key: Buffer,
+    key: SrtpKeyHandle,
     iv: Buffer,
     aad: Buffer,
     ciphertext: Buffer,
     tag: Buffer,
   ): Buffer | undefined {
-    if (Buffer.compare(this.tag(key, aad, ciphertext), tag) !== 0) {
+    if (Buffer.compare(this.tag(key as Buffer, aad, ciphertext), tag) !== 0) {
       return undefined;
     }
     return this.ctr(key, iv, ciphertext);
+  }
+
+  hmacSha1(key: SrtpKeyHandle, ...parts: Buffer[]): Buffer {
+    const bytes = key as Buffer;
+    const mac = Buffer.alloc(20);
+    let h = 0x811c9dc5;
+    for (const part of parts) {
+      for (let i = 0; i < part.length; i++) {
+        h = (h ^ part[i]) >>> 0;
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+    }
+    for (let i = 0; i < bytes.length; i++) {
+      h = (h ^ bytes[i]) >>> 0;
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    mac.writeUInt32BE(h, 0);
+    return mac;
   }
 
   private tag(key: Buffer, aad: Buffer, ciphertext: Buffer): Buffer {
