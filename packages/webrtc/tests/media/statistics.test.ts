@@ -141,6 +141,33 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     },
   );
 
+  test("jitter stays positive when the transit difference is 2^31 ticks", () => {
+    // Arrange: 停止中に送信側の時計が 1 tick しか進まず、timestamp が一周する
+    const clockRate = 90000;
+    const counter = new StreamStatistics(clockRate);
+    const packets = createRtpPackets(2);
+    packets[0].header.timestamp = 0xffffffff;
+    packets[1].header.timestamp = 0;
+
+    // Act: 2^31 + 1 tick 後に次のパケットを受信する
+    counter.add(packets[0], 0);
+    counter.add(packets[1], (2 ** 31 + 1) / clockRate);
+
+    // Assert: 符号が反転せず、Receiver Report に直列化できる
+    expect(counter.jitter_q4).toBe(2 ** 31);
+    expect(counter.jitter).toBe(2 ** 27);
+    const report = new RtcpReceiverInfo({
+      ssrc: 1234,
+      fractionLost: 0,
+      packetsLost: 0,
+      highestSequence: 0,
+      jitter: counter.jitter,
+      lsr: 0,
+      dlsr: 0,
+    });
+    expect(report.serialize().readUInt32BE(12)).toBe(2 ** 27);
+  });
+
   test("test_with_jitter", () => {
     const counter = new StreamStatistics(8000);
     const packets = createRtpPackets(3, 0);

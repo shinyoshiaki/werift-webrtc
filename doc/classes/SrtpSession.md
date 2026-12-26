@@ -100,7 +100,7 @@
 
 Authenticate and decrypt `buf` into a packet: `RtpPacket.deSerialize` of
 [decrypt](#decrypt), without copying the payload or parsing the header again.
-The header extensions are views of `buf`.
+The packet keeps no reference to `buf`.
 
 #### Parameters
 

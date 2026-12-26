@@ -62,7 +62,8 @@ export class StreamStatistics {
           (this.last_arrival ?? 0) -
           (packet.header.timestamp - (this.last_timestamp ?? 0));
         const diff = Math.abs(transitDelta | 0);
-        this.jitter_q4 += diff - ((this.jitter_q4 + 8) >> 4);
+        // Not `>> 4`: jitter_q4 can reach 2^35, past the int32 range.
+        this.jitter_q4 += diff - Math.floor((this.jitter_q4 + 8) / 16);
       }
 
       this.last_arrival = arrival;
@@ -84,7 +85,7 @@ export class StreamStatistics {
   }
 
   get jitter() {
-    return this.jitter_q4 >> 4;
+    return Math.floor(this.jitter_q4 / 16);
   }
 
   get packets_expected() {

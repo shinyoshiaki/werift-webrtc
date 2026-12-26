@@ -424,6 +424,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/datachannelSend/datachannelSendProperty.test.ts",
       prefix: "WERIFT_DATACHANNEL_SEND",
     },
+    receiverJitter: {
+      file: "tests/pbt/receiverJitter/receiverJitterProperty.test.ts",
+      prefix: "WERIFT_RECEIVER_JITTER",
+    },
   },
 };
 
