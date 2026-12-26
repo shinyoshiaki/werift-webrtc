@@ -139,7 +139,9 @@ export class RtpHeader {
   /**deserialize only */
   extensionLength?: number;
   extensions: Extension[] = [];
-  constructor(props: Partial<RtpHeader> = {}) {
+  constructor(props: Partial<RtpHeader> | undefined = undefined) {
+    if (props === undefined) return;
+
     const keys = Object.keys(props);
     // Declared fields only (scriptc --lib cannot lower Object.assign);
     // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
