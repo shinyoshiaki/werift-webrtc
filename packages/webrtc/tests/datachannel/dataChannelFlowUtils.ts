@@ -8,16 +8,15 @@ import {
   ForwardTsnChunk,
   parsePacket,
 } from "../../../sctp/src/chunk";
+import { internalsOf } from "../../../sctp/tests/internals";
 import {
   type RTCDataChannel,
   type RTCDataChannelMessageData,
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
 } from "../../src";
-
 import { createConnectedVideoPeers } from "../negotiation/harness/negotiationTransactionUtils";
 import { createDataChannelPair } from "../utils";
-import { internalsOf } from "../../../sctp/tests/internals";
 
 export type ChannelOptions = Parameters<typeof createDataChannelPair>[0];
 

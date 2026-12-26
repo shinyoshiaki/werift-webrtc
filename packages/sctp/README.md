@@ -46,6 +46,11 @@ client.send(0, WEBRTC_PPID.STRING, Buffer.from("ping"));
 
 The optional `mtu` is the maximum outbound SCTP packet size, including SCTP and DATA chunk headers and padding. It defaults to 1191 bytes, which yields a maximum DATA payload of 1160 bytes per fragment.
 
+# Structure
+
+- `src/sctp.ts` has `SctpAssociation`, the whole protocol without I/O: packets, sends and the time go in; packets, events and the next timeout come out. It has the `// werift:sans-io` marker, and the native library (`native/`) runs the same code. It is internal; use `SCTP`.
+- `src/socket.ts` has `SCTP`, the public class: the `Transport`, the timers, the event subscribers and the Promises around one `SctpAssociation`. No protocol decision belongs here.
+
 # reference
 
 -

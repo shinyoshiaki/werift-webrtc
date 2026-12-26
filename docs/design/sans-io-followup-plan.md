@@ -57,6 +57,7 @@
 | DataChannel の CPU 削減 | 1bf45505 | 220 件（+2） | sctp `bundle.ts`（バンドリングの純粋な計算）と ice `internal/stunKeyCache.ts` を、マーカー付きで新設。SRTP の provider に鍵の取り込みと HMAC-SHA1 を追加（3.2） |
 | 第 6 段階 | 93a5c1ff | 223 件（+3） | ネイティブライブラリの基盤と、最初の 2 つの縦切り（8 章、`native/README.md`）。<br>・N1: 製品 facade、生成器、C と Rust、TURN / STUN server<br>・W1: dtls `alert.ts`、`record/builder.ts`、`record/receive.ts`<br>・7-N2: UDP の I/O、Kotlin と Swift、Android の AAR と iOS の script<br>・7-N3: SRTP / SRTCP（rtp の「計画」「確定」と Rust の暗号） |
 | ワーカープール | c0308a14 | 225 件（+2） | common の `crc.ts` から `crc32c.ts` と `crcCore.ts` を分け、`isIPv4` / `isIPv6` を文字の走査にした（ネイティブの instance に残るメモリの削減、8.2）。`crc32c.ts` は、使わない archive に表を作らせないために、Sans-I/O barrel に入れていない |
+| 第 7 段階 | f2bd4c2e | 229 件（+4） | SCTP の縦切り（7-N6、8 章）。<br>・sctp `chunk.ts` と `sctp.ts`。`sctp.ts` は `SctpAssociation`（状態機械。timer と送信を持たない）になり、JS の公開クラス `SCTP` は `socket.ts`（I/O だけ）に移した。ネイティブと JS は同じ状態機械を使う<br>・ネイティブの `werift_sctp_*` と Rust の `SctpSession`<br>・`sans-io:scriptc` に実行の検査を追加（1 章）。`FifoQueue` はクラスの要素でも動くようにした（4.6）<br>・ice `connectivityCheck.ts` と webrtc `media/rtpHeaderExtensionMode.ts`（facade から呼ぶだけで通った） |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -68,16 +69,17 @@
 - `isIPv4` / `isIPv6` を足した。
 - SRTP の context に AES の実装を引数で渡すようにした。
 - DTLS の `createAlertRecord` の引数を、使うメンバーだけの interface に広げた。
+- sctp `chunk.ts` のクラスで、継承したフィールドの再宣言をやめ、型を直した。これらは werift-sctp の entry から export していないので、影響するのは `lib/` のファイルを直接読む使い方だけである。
 
-### 2.2 現状の件数（2026-12-26、第 6 段階・1bf45505・c0308a14 を合わせた状態、`npm run sans-io:inventory`）
+### 2.2 現状の件数（2026-12-26、第 7 段階の後、`npm run sans-io:inventory`）
 
-`packages/*/src` には 481 件のファイルがある。マーカー付きは 225 件で、パッケージ別には common 12、dtls 64、ice 22、ice-server 10、rtp 76、sctp 4、webrtc 37 になる。未マーカーは 256 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 250 件である。
+`packages/*/src` には 482 件のファイルがある。マーカー付きは 229 件で、パッケージ別には common 12、dtls 64、ice 23、ice-server 10、rtp 76、sctp 6、webrtc 38 になる。未マーカーは 253 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 247 件である。
 
-製品コード 250 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。さらに webrtc の `negotiation/unsupportedMedia.ts` で C が 1 件増えた。
+製品コード 247 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。さらに webrtc の `negotiation/unsupportedMedia.ts` で C が 1 件増えた。第 7 段階で A が 3 件（`chunk.ts`、`connectivityCheck.ts`、`rtpHeaderExtensionMode.ts`）減った。D は、`sctp.ts` が抜けて `socket.ts` が入ったので変わらない。
 
 | 区分 | 件数 | 内容 | 行き先 |
 | --- | --- | --- | --- |
-| A: 静的検査の閉包が閉じている（scriptc だけが障害） | 22 | 5.1 の表 | 計画 2（波 5） |
+| A: 静的検査の閉包が閉じている（scriptc だけが障害） | 19 | 5.1 の表 | 計画 2（波 5） |
 | B: 自身に違反がなく、full barrel から `Event` / `debug` を取るためだけに閉じない | 7（と full barrel 6 件） | 5.2 の表。full barrel は `common/src/index.ts` と、dtls / ice / rtp / sctp / webrtc の `imports/common.ts` | 計画 3 |
 | C: 自身に違反がなく、別の未マーカーのファイルを経由して閉じない | 69 | webrtc の `utils.ts`（直接の依存元 8 件）・`sdp.ts`（6 件）・`media/codecCompatibility.ts`（6 件）などを経由するもの | 計画 3 |
 | D: 自身に違反がある | 146 | 次の表 | 計画 4・5 |
@@ -94,13 +96,13 @@
 
 閉じない原因の「根」（それ自身に違反があり、ほかのファイルが実行時に経由するファイル）を、経由する未マーカーの製品コードのファイル数で数えると、次のとおりになる。件数は根そのものを含む。
 
-| 根 | 経由する件数（250 件中、根を含む） |
+| 根 | 経由する件数（247 件中、根を含む） |
 | --- | --- |
-| `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 176〜177 |
-| rtp の `srtp/cipher/nodeAes.ts` | 106 |
-| rtp の `helper.ts` と `rtp/mediaClock.ts`（timer） | 104 |
-| `rtp/src/index.ts`（`import "buffer"`） | 103 |
-| dtls の `cipher/ec.ts` などの暗号 | 79〜85 |
+| `common/src/{event,log,network,promise,transport}.ts`（full barrel が re-export する） | 178〜179 |
+| rtp の `srtp/cipher/nodeAes.ts` | 109 |
+| rtp の `helper.ts` と `rtp/mediaClock.ts`（timer） | 107 |
+| `rtp/src/index.ts`（`import "buffer"`） | 106 |
+| dtls の `cipher/ec.ts` などの暗号 | 82〜88 |
 
 dtls の暗号を経由するファイルの多くは、DTLS の flight や engine である。これらは自身も `async` を持つので、暗号を外しても閉じない。
 
@@ -266,7 +268,7 @@ coverage と `--lib` を通っても、その行を実行した時点で trap �
 
 ## 5. 残りのファイル
 
-### 5.1 scriptc だけが障害のもの（区分 A、22 件）
+### 5.1 scriptc だけが障害のもの（区分 A、19 件）
 
 診断は static-only coverage（0.6.0）の結果で、行は現在のファイルの行である。2026-12-23 に `npm run sans-io:inventory -- --coverage` で取り直した。「段階」の列は 6.2 の割り当てである。
 
@@ -275,11 +277,8 @@ coverage と `--lib` を通っても、その行を実行した時点で trap �
 | dtls `objectSummary.ts` | 取り直した coverage では error 0（以前は SC2020（`Object.entries`））。`--lib` は未確認 | facade から呼んで `--lib` を試す。落ちれば明示的な集計に分けるか、非 Sans-I/O のままにする | 後回し（6.2 の 7c） |
 | ice `exceptions.ts`、`candidateError.ts` | SC2009 reached（field `response?: Message`）、SC1090（`TransactionError` / `TransactionFailed` を継承するクラス、`instanceof` の対象）。`Message` を実行時に import しても、基底から field を消しても閉じない（4.1。基底から消すと、派生の `response: Message` の SC2009 と、`addr` の再宣言の SC1090 が出る） | field に必要な値だけを持たせ、継承したフィールドを再宣言しない。案は 6.2 の W3 の項 | 7-N4（ICE の状態機械とあわせて。6.2） |
 | rtp `extra/processor/{interface,dtxCallback,jitterBufferCallback,ntpTimeCallback}.ts` | SC2008 unreached（mixin の交差型 `(new (...args: any[]) => SimpleProcessorCallbackMixin<…>) & typeof XxxBase`）。`interface.ts` 自身は error 0 | mixin をやめ、`muteCallback.ts` と同じ明示的なクラスにする。試作（`dtxCallback.ts`）で coverage の error 0 を確認した。公開の `SimpleProcessorCallbackBase` は残す | 後回し（6.2。ネイティブからは、マーカー付きの `XxxBase` を使う） |
-| ice `connectivityCheck.ts`（develop で入ったファイル） | static-only coverage は error 0。`--lib` は未確認 | facade から呼んで `--lib` を試し、通ればマーカーを付ける | 後回し（6.2 の 7a） |
 | rtp `transport.ts` | SC2009 / SC2001（`rinfo: Partial<…>`） | 明示した型で受ける。ただし `UdpTransport` は `dgram` の socket を包む I/O の adapter で、`import type` した `Socket` のメソッド呼び出しが `--lib` で通るかは未確認。通らなければ対象外にする | 後回し（6.2 の 7c） |
-| sctp `chunk.ts` | SC1090（継承したフィールドの再宣言、`BaseInitChunk` / `BaseParamsChunk` の継承、クラス値経由の static `type`） | 公開のクラス階層なので、影響を見て個別にチケットにする | 7d（7-N6 の前。6.2） |
 | webrtc `media/stats.ts`、`media/receiver/statistics.ts`、`media/sender/mediaSourceRegistry.ts`（`stats.ts` を import するため。2026-12-24 に develop で入った） | SC1090 unreached（`RTCStatsReport extends Map` とクラス値による生成）、SC2009 deferred（field の `RtpHeader`） | `Map` を field に持つ形にし、`RtpHeader` は実行時に import する。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が false になる。着手前に互換の方針を決める | 後回し（6.2 の 7b） |
-| webrtc `media/rtpHeaderExtensionMode.ts` | 取り直した coverage では error 0。`--lib` は未確認（develop で入ったファイル） | facade から呼んで `--lib` を試し、通ればマーカーを付ける | 後回し（6.2 の 7a） |
 | webrtc `media/routing/{headerExtensionTable,pendingRoutes,routeTable,unknownSsrc}.ts` | SC2009 / SC1090（`RTCRtpReceiver` / `RTCRtpTransceiver` / `RTCRtpCodecParameters` を要素や引数に持つ。分割代入の束縛） | routing が使う値（SSRC・RID・payload type・codec の判定）だけを持つ interface で受ける（第 6 段階で dtls `record/builder.ts` に使った手法） | 後回し（6.2 の 7a） |
 | webrtc `negotiation/{offerMunging,transceiverPairing}.ts` | SC2009 / SC2001（`RTCRtpTransceiver`、`RTCRtpCodecParameters`、SDP の `GroupDescription`） | 同上。SDP 側の型は構造的な型にする | 後回し（6.2 の 7a） |
 | webrtc `overconstrainedError.ts`、`polyfill/selectSettings.ts` | `DOMException` の継承、ブラウザー API の表面 | 対象外 | — |
@@ -416,7 +415,7 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 | buffer を返す回避策 | 計算を頼む callback（戻り値は長さ、失敗は -1）と、結果を 6 バイトずつ `f64` で読む callback の 2 つに分けると、同期のまま buffer を受け取れる。werift の `SrtpContext` を、この方式の `SrtpAesProvider` と Rust の AES で `--lib` にして動かし、次を確かめた（payload 1201 バイト、AES-CM と AES-GCM）。<br>・出力が Node.js と同じバイト列になり、往復でき、改ざんを拒否する<br>・protect は 1 パケット約 4.3 µs（同じホストの Node.js では 19〜33 µs）<br>時間の大半は結果の読み戻しである（下の計測）。そのため、この方式は handshake と鍵導出だけに使う（8.5 の D2） |
 | `--ffi`（TS から C の関数を呼ぶ） | `mutable-bytes` で buffer を受け取れるが、実行ファイルのビルド専用で、`--lib` とは併用できない（公式ドキュメントと CLI の検査） |
 | 例外 | export から例外が外に出ると、sink に通知が 1 回届き、sink が戻るとプロセスが abort する（exit 134）。その後、その instance は使えない。sink の中で thread を止めて戻らなければ、プロセスは生き残る（専用の thread で確かめた）。製品 facade は、すべての例外を TS の中で捕まえ、結果のコードとして返す |
-| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らなかった。`common` の正規表現と CRC32C の表を外して約 51 KiB に減らし、thread はワーカープールで使い回す（8.3） |
+| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らなかった。`common` の正規表現と CRC32C の表を外して約 51 KiB に減らし（SCTP を入れた後は約 123 KiB。下の「SCTP の計測」）、thread はワーカープールで使い回す（8.3） |
 | 複数の archive | 同じバイナリに 2 つの archive をリンクすると、runtime の symbol が衝突する（`scr_library_trap_overlays` の multiple definition）。`abi.localize_runtime` で避けられるが、ビルドに `clang` が要り、runtime が archive の数だけ重複する |
 | entry の構成 | entry の module が、別の module の関数を re-export するだけでもビルドでき、呼べた |
 | C ヘッダ | `scriptc build --lib` は C ヘッダを出力しない（`.lib.a` と `.lib.ll` だけ）。ヘッダは profile から自分で生成する |
@@ -475,7 +474,7 @@ TURN / STUN server（Rust、payload 1200 バイト）:
 
 1 組ごとの変化率はもっと広く、2 回目の AES-GCM SRTP 送信で -25.0% 〜 +10.5% だった。
 
-まだ測っていないもの: DTLS の record、SCTP、Android と iOS の実機。
+まだ測っていないもの: DTLS の record、Android と iOS の実機。SCTP は、下の「SCTP の計測」にある。
 
 #### 残留の削減とワーカープールの計測（2026-12-26）
 
@@ -551,6 +550,27 @@ x64 Linux（16 コア、コンテナの割り当ては 13 CPU なので既定の
 - UDP の受信から送信までは 1 本のワーカーで行い、packet ごとの thread 間の受け渡しはない。
 - レビュー後に、命令（開始・停止・番の依頼）の処理を 1 周 32 件までにした。前後を同じホストで交互に測ると（`bench_sessions`、各 9〜120 回の中央値、load 約 50）、スループット・CPU 時間・p99 に差はなかった（例: driver、16、32 件は 120 回で 693k → 694k packets/s）。
 
+#### SCTP の計測（2026-12-26）
+
+2 つの `SctpSession` を 1 つの thread の中で直接つなぎ、両端の処理と、その間の ABI の呼び出しをすべて含めて測った（`rust/examples/bench_sctp.rs`、11 回の中央値）。DTLS と socket は含まない。Node.js の値は、同じ手順を同じ facade で動かしたものである（`native/tests/benchSctp.mts`、Node.js @NODE@）。x64 Linux、load average 約 10。
+
+| メッセージ | ネイティブ: µs / packet | Node.js: µs / packet | ネイティブ: Mbit/s | Node.js: Mbit/s |
+| --- | --- | --- | --- | --- |
+@SCTPROWS@
+
+- packet には SACK だけのものも数える。小さいメッセージは 1 packet に約 10 件入るので、メッセージ 1 件あたりでは約 1 µs になる。
+- 残るメモリ（`rust/examples/leak.rs`）: 接続して双方向に 3000 バイトを送る `SctpSession` を、最初の 100 個の後に 1,000 個作って捨てても、RSS は増えなかった（-48 KiB）。
+- thread を作って `Library` を開き、終えたときに残るメモリは、1 回あたり約 51 KiB から約 123 KiB に増えた（C だけで測ると 48.6 → 121.0 KiB）。内訳は、CRC32C の表が 17 KiB で、残りの大半は、scriptc が chunk の 18 クラスごとに起動時に作る表である（`chunk.ts` の初期化で確保する量は、途中で捨てるものを含めて約 43 KiB）。SCTP を使わない host にもかかるが、thread の数はワーカープールの上限で決まるので、増え続けはしない。減らすなら、SCTP を含まない profile を足す（8.5 の D3）。
+
+JS への影響（`benchmark/compare.ts`、変更前と後を別のプロセスで交互に 5 回、中央値）:
+
+| 条件 | 変更前 | 変更後 | 変化率 |
+| --- | --- | --- | --- |
+| `dc-small`（CPU µs / 件） | 66.57 | 54.81 | -17.7% |
+| `dc-bulk`（CPU ms / MB） | 27.01 | 25.39 | -6.0% |
+
+測定の間の負荷が高く、値の揺れは大きい。悪化が 5% 以内であることだけを読み取れる。
+
 #### 設計のときの試作の計測（2026-12-22）
 
 8.5 の決定の根拠である。SRTP の AES-GCM、ヘッダ 12 バイトと payload 1200 バイトの 1 パケットあたりの時間を、Rust（`aws-lc-rs` 1.20）と JNI（JDK 17）から測った。ほかの処理で負荷のある x64 Linux で測ったので、比率を目安にする。
@@ -582,6 +602,7 @@ x64 Linux（16 コア、コンテナの割り当ては 13 CPU なので既定の
   - `<slice>_poll_output(id) -> bytes`（エンコードした出力 1 件。空なら出力なし）
   - `<slice>_poll_timeout(id) -> f64`（次の timer の時刻。なければ負の値）
   - `<slice>_free(id)`
+  - `sctp_poll_output` は、イベントをすべて返してから、パケットを 1 つずつ作って返す。packet は取り出すときに作られるので、直前のイベントを受けて host が送ったメッセージも、同じ packet に入る（JS の `SCTP` と同じ順）
   - パケットごとに計算の結果だけが要る縦切り（SRTP）は、poll 型にせず、計画を `bytes` で直接返す（8.5 の D2）
 - **出力とイベントのエンコード**: 送信先アドレス・イベントの種類などを、8.5 の D3 の形式で `bytes` に詰める。TS の encoder と Rust の decoder は、1 つのスキーマから生成する。
 - **例外**: 製品 facade のすべての export は、本体を `try` / `catch` で包み、結果のコードと、`poll_output` で取れるエラーのイベントに変える。例外を ABI の外に出さない（8.2）。
@@ -589,7 +610,7 @@ x64 Linux（16 コア、コンテナの割り当ては 13 CPU なので既定の
 - **thread**: 1 つの instance には、1 つの thread からしか入れない（8.2 の契約）。socket の送受信・timer・ライブラリの呼び出し・暗号を、同じ thread（以下「駆動 thread」）で行い、パケットごとの受け渡しをなくす。
   - **既定**: Rust の crate が駆動 thread（ワーカー）を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
   - **外から駆動**: 利用者が用意した専用の thread で、datagram を渡して呼べるようにする。UI の thread や、coroutine・Swift concurrency の共有の thread pool では呼ばない（trap のときに thread が止まるため）。
-  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を終えても 1 本ごとに約 51 KiB が残るので、セッションごとに thread を作らない。Rust の crate の `WorkerPool` が、長寿命のワーカーを上限（既定は CPU の数）まで必要に応じて作り、上限を超えたセッションは最少のワーカーに同居させる。scriptc に instance の破棄が入るまでの回避策で、trap したワーカーの作り直しにも上限がある（`native/README.md` の「ワーカープール」）。
+  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を終えても 1 本ごとに約 123 KiB が残るので、セッションごとに thread を作らない。Rust の crate の `WorkerPool` が、長寿命のワーカーを上限（既定は CPU の数）まで必要に応じて作り、上限を超えたセッションは最少のワーカーに同居させる。scriptc に instance の破棄が入るまでの回避策で、trap したワーカーの作り直しにも上限がある（`native/README.md` の「ワーカープール」）。
 - **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続は、同居していたものも含めてすべて失われる。同じプロセスでも、新しい thread で作り直せば使い続けられる（テストで確かめた）。
 - **UDP の I/O**: Linux と Android では `libc` の `recvmmsg` / `sendmmsg` でまとめて送受信し、ほかでは 1 件ずつにする。待ち受けには `mio` を使う。`quinn-udp`（0.6.3）は使わない。`send` が宛先ごとに 1 回の `sendmsg` で（GSO でまとめられるのは同じ宛先だけ）、1 つの socket から多数の相手に送る TURN / ICE では、まとめて送れないためである。
 - **置き場所**: `native/` にまとめる。

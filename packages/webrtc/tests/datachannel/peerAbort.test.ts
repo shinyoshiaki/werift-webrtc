@@ -1,9 +1,9 @@
 import { vi } from "vitest";
 
 import { AbortChunk, ErrorChunk } from "../../../sctp/src/chunk";
+import { internalsOf } from "../../../sctp/tests/internals";
 import { type RTCDataChannel, RTCError, RTCErrorEvent } from "../../src";
 import { closed, openChannelPair } from "./dataChannelFlowUtils";
-import { internalsOf } from "../../../sctp/tests/internals";
 
 type Recorded = { events: string[]; errors: unknown[] };
 

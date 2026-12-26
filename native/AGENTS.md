@@ -19,9 +19,9 @@ Instructions for coding agents working in `native/` and `tools/native/`.
 7. Pin Rust dependencies exactly, commit `Cargo.lock`, and list a new license in `README.md`.
 8. Write tests as Arrange / Act / Assert with Japanese Act / Assert comments.
 9. What `NodeTurnServer` adds around the protocol belongs in the slice when every host needs it (e.g. stream padding), else in `rust/src/server.rs`. Extend `tests/pbt/turnNodeHost`, which compares the two hosts, on IPv4 and IPv6. Addresses go through `TurnSession.address` in the slice, because the protocol compares them as text; `tests/pbt/turnAddress` covers the forms.
-
-10. Run sessions that outlive a call on a worker of `rust/src/pool.rs`, never on a thread of their own: an ended thread leaves its instance behind. A new kind of session implements `Session` and `Hooks` (`rust/src/worker.rs`); it does a bounded amount of work per turn and never calls the library with a lock of the worker, the pool or its hooks held, because the trap handler takes them.
-11. Tests that trap use a `WorkerPool` of their own: a trap in the default pool ends the sessions of other tests.
+10. The SCTP slice runs the association of `packages/sctp/src/sctp.ts`, which `werift-sctp` uses too. Fix the protocol there; `slices/sctp.mts` maps types, IDs and errors only. `tests/pbt/sctpInterop` connects it to the JavaScript `SCTP`, `rust/tests/sctp.rs` two of them.
+11. Run sessions that outlive a call on a worker of `rust/src/pool.rs`, never on a thread of their own: an ended thread leaves its instance behind. A new kind of session implements `Session` and `Hooks` (`rust/src/worker.rs`); it does a bounded amount of work per turn and never calls the library with a lock of the worker, the pool or its hooks held, because the trap handler takes them.
+12. Tests that trap use a `WorkerPool` of their own: a trap in the default pool ends the sessions of other tests.
 
 ## Don't
 
@@ -52,9 +52,10 @@ Run them from the repository root.
 * Rust: `cargo fmt --all --check` and `cargo clippy --workspace --all-targets` in `rust/`.
 * Swift sources: `npm run native:smoke -- swift`. JNI, Rust or Kotlin packaging: `npm run native:package -- android`.
 * `advertised_source` or `local_ips.rs`: the `ip_nonlocal_bind` test in `README.md` (Docker). The default sysctl hides a wrong answer.
-* The path of a packet, the pool or the worker: `npm run native:bench` and the example `bench_sessions` before and after on the same host, taking turns, and update 8.2 of the plan.
+* The path of a packet, the pool or the worker: `npm run native:bench` and the example `bench_sessions` (SCTP: `bench_sctp` and `native/tests/benchSctp.mts`, which must keep the same steps) before and after on the same host, taking turns, and update 8.2 of the plan.
 
 ## Maintenance
 
+* A new slice or module constant grows what every ended thread leaves behind: measure it with the example `leak` and update the number in `README.md`, `library.rs` and `pool.rs`.
 * When a command, an entry point or what was confirmed changes, update `README.md` and this file in the same change.
 * Keep the section order of the root `AGENTS.md`.

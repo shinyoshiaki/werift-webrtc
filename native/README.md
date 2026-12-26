@@ -35,7 +35,7 @@
 | `npm run native:package -- jvm` | `build/kotlin/jvm/libs/` に jar を作る | JDK 17、Gradle |
 | `npm run native:package -- android` | `build/kotlin/android/outputs/aar/` に arm64 の AAR を作る | Android SDK 36、NDK 27、`cargo-ndk`、zig 0.15.2 |
 | `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode、`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
-| `npm run native:bench` | 1 パケットあたりの時間を測る | 同上 |
+| `npm run native:bench` | 1 パケットあたりの時間を測る。SCTP を同じ手順で Node.js で測るのは `node --import ./tools/node-ts/register.mjs native/tests/benchSctp.mts` | 同上 |
 | `cargo run --release --example bench_sessions -- <udp\|driver> <セッション数> <件数>`（`rust/` で） | 複数のセッションのスループット・遅延・CPU 時間・メモリ・thread 数を測る。`bench_workers -- <上限> …` はプールの上限を変える。`leak` は残るメモリを測る | archive、Rust |
 | `npm run native:vectors` | SRTP の test vector を、Node.js の `packages/rtp` から記録し直す | Node.js |
 | `npm run native:fixtures` | C の smoke の期待値を、Node.js で動かした製品 facade から記録し直す | Node.js |
@@ -57,7 +57,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 - archive は `abi.instance_per_thread` でビルドする。**1 つの thread に 1 つの独立した instance** があり、セッションは作った thread からしか使えない。
 - 各 thread で、最初に `werift_sink` を登録し、`werift_init` を呼ぶ。`werift_init` をもう一度呼ぶと、その thread のセッションと戻り値はすべて消える。
 - 次に `werift_schema_hash` を `WERIFT_SCHEMA_HASH` と比べる。違えば、ヘッダと archive の版が食い違っているので使わない。
-- thread を終えても、その instance の定数など約 51 KiB は戻らない（scriptc 0.6.0 に破棄の関数がない）。thread を短い間隔で作り直さず、専用の thread を使い回す。セッションは `*_free` で終えれば、いくつ作り直しても増えない。Rust の `UdpTurnServer` と `TurnServerDriver` は、下の「ワーカープール」が使い回す。
+- thread を終えても、その instance の定数など約 123 KiB は戻らない（scriptc 0.6.0 に破棄の関数がない）。thread を短い間隔で作り直さず、専用の thread を使い回す。セッションは `*_free` で終えれば、いくつ作り直しても増えない。Rust の `UdpTurnServer` と `TurnServerDriver` は、下の「ワーカープール」が使い回す。
 - UI の thread や、共有の thread pool（coroutine、Swift concurrency）から呼ばない。致命的なエラーのとき、その thread が止まるためである（下の「例外と sink」）。
 
 ### セッション ID
@@ -71,12 +71,12 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 
 | 値 | 意味 |
 | --- | --- |
-| 0 以上 | 成功。`*_poll_output` で取り出せる出力の件数 |
+| 0 以上 | 成功。TURN の入力では、`*_poll_output` で取り出せる出力の件数。SCTP では 0 で、`werift_sctp_send` だけは送信の ID（1 以上） |
 | -1 `WERIFT_RESULT_FAILED` | プロトコルのコードが例外を投げた。出力に `error` が積まれている。セッションは使い続けられる |
 | -2 `WERIFT_RESULT_UNKNOWN_SESSION` | ID のセッションがない |
 | -3 `WERIFT_RESULT_INVALID_ARGUMENT` | 引数が範囲外（時刻が負か非有限、port が 65535 を超える、未知の transport、IP アドレスでない文字列）。何も処理していない |
 
-受け取った datagram が壊れているのはエラーではなく、`ignored` の出力になる。
+受け取った datagram が壊れているのはエラーではなく、TURN では `ignored` の出力になる。SCTP では `WERIFT_RESULT_FAILED` と `error` の出力になり、association はそのまま使える。
 
 ### 時刻と timer
 
@@ -144,12 +144,27 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 - `keyExhausted` は、その SSRC で ROC（SRTP）か 31-bit の index（SRTCP）を使い切ったことを示す。続けると同じ鍵で IV を再利用するので、新しい鍵でセッションを作り直す。返すのは protect だけである。ROC を使い切った後の番号に見える受信パケットは `failed` になる。まだ認証していないので偽造と区別できず、鍵の更新のきっかけにしてはいけないためである。
 - 正しさは、Node.js で記録した `smoke/srtp_vectors.txt`（`npm run native:vectors`、テスト専用の鍵）と、Rust の出力をバイト単位で比べて確かめる。
 
+## SCTP
+
+SCTP の association 1 つを 1 つのセッションとして動かす。プロトコルは JS の `werift-sctp` と同じ `SctpAssociation`（`packages/sctp/src/sctp.ts`）で、`slices/sctp.mts` は ID・型の変換・例外の処理だけを持つ。DTLS は含まない。host が DTLS で運び、**認証した相手のパケットだけを渡す**（後続プラン 6.2 の「SCTP の長さ 0 のパラメータ」）。
+
+- `werift_sctp_start` は両側で呼ぶ。`SctpConfig` の `client` が真の側が INIT を送る。
+- 入力（`packet`・`send`・`reset_streams`・`timer`・`abort`・`start`）のたびに、`werift_sctp_poll_output` を空になるまで呼び、出力を 1 件ずつ処理してから次を取り出す。`packet` は取り出すときに作られる。`connected` の `state` を受けてすぐに送ったメッセージは、ハンドシェイクを終えるパケットに同乗する。
+- `werift_sctp_poll_timeout` が過ぎた時刻を返すのは、SACK を返す必要があるときである。すでに届いているパケットを先に渡すと、1 つの SACK で済む。
+- `werift_sctp_send` は ID を返し、`sendResult` が 1 回だけ届く。`sent` はネットワークに渡したことを示し、相手に届いたことは示さない。`abandoned` は `lifetime` で一度も送らずに諦めたもの、`discarded` は association が先に閉じたもの。
+- 送信のキューに上限はない。`sendResult` を待っている件数か量を host が制限する。
+- `lifetime`（ms）と `max_retransmits` は、負なら制限なし。両方とも、相手が PR-SCTP に対応しているときだけ効く。
+- `reset_streams` の引数は、stream ID（big-endian の `u16`）を並べたものである。相手が受け入れると `streamReset` が届く。相手から来たリセットの stream で自分も送っていれば、自分の向きもリセットする（DataChannel を閉じる手順、RFC 8831）。同じ stream のリセットが、両方の向きや 2 回以上で通知されることがある。
+- DCEP（DataChannel の開始）は含まない。`message` の `ppid` が 50 のものが DCEP である。
+- 正しさは、JS の `SCTP`（現在のものと、分割前に凍結したもの）と、損失・重複・入れ替えのある経路でつないで確かめる（`tests/pbt/sctpInterop`）。Rust どうしでは `rust/tests/sctp.rs` で確かめる。
+
 ## Rust の crate
 
 - `Library::load()` で、その thread の instance を得る。`Send` でないので、別の thread には移せない。同じ thread で 2 つ目を作ると `Error::AlreadyLoaded` になる。
 - `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
 - `TurnServerDriver`: 核をワーカーの thread で動かし、どの thread からも使えるようにしたもの。`handle_batch` が途中の入力で失敗しても、それまでの出力は `out` に残る（server の状態は進んでいるので、実行する）。
 - `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
+- `SctpSession`: SCTP の association。`Library` と同じ thread で使い、`poll` に渡した closure で出力を 1 件ずつ読む（コピーしない）。driver・UDP の I/O・Kotlin / Swift の API はまだない。
 - `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本のワーカーが、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、socket はすべて閉じ、`Stopped` が届いている（同時に trap したときだけ、`Stopped` は少し遅れうる）。ワーカーの thread は次のセッションのために残る。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
   - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。
@@ -170,8 +185,8 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 - **多重化すると、障害も共有する**: `max_workers` を超えて同じワーカーに入ったセッションは、1 つの trap ですべて失われる。設定の誤りや panic は、そのセッションだけを終える。
 - **trap**: そのワーカーは止めたままにし、以後は使わない。作り直しの上限に達すると、残りのワーカーに多重化する。1 本も残っていなければ、開始は `Error::NoWorker` になる。
 - **待ち時間**: 1 回の番で処理する量には上限がある（UDP は 32 件の batch を 4 socket 分、driver は 32 件）。開始と停止などの命令も、1 周に 32 件までである。1 つのセッションに大量の packet や巨大な batch が来ても、開始と停止が集中しても、同居するセッションと timer は進む。`stop` は、同居するセッションの番と handler が終わるのを待つことがある。
-- **プールの破棄**: 作ったプールをすべて捨てると、最後のセッションの後にワーカーの thread が終わる。1 本あたり約 51 KiB は戻らないので、プールを短い間隔で作り直さない。既定のプールは、プロセスの終了まで残る。
-- 呼び出し側の thread で動く `Library`・`TurnServer`・`SrtpSession` と、Kotlin / Swift の `TurnSession`・`SrtpSession` は、プールを使わない。
+- **プールの破棄**: 作ったプールをすべて捨てると、最後のセッションの後にワーカーの thread が終わる。1 本あたり約 123 KiB は戻らないので、プールを短い間隔で作り直さない。既定のプールは、プロセスの終了まで残る。
+- 呼び出し側の thread で動く `Library`・`TurnServer`・`SrtpSession`・`SctpSession` と、Kotlin / Swift の `TurnSession`・`SrtpSession` は、プールを使わない。
 
 ## Kotlin と Swift
 
