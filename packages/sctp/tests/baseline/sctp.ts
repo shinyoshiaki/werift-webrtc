@@ -921,6 +921,8 @@ export class SCTP {
   private receiveChunk(chunk: Chunk): Promise<ChunkResult> | undefined {
     switch (chunk.type) {
       case DataChunk.type:
+        // Repeated from src: nothing before the handshake fixed the TSN.
+        if (this.isBeforeHandshake) return;
         this.receiveDataChunk(chunk as DataChunk);
         return;
       case SackChunk.type:
@@ -928,6 +930,8 @@ export class SCTP {
           | Promise<undefined>
           | undefined;
       case ForwardTsnChunk.type:
+        // Repeated from src, as for DATA.
+        if (this.isBeforeHandshake) return;
         this.receiveForwardTsnChunk(chunk as ForwardTsnChunk);
         return;
       case AbortChunk.type:
@@ -1009,7 +1013,7 @@ export class SCTP {
           ack.advertisedRwnd = this.advertisedRwnd;
           ack.outboundStreams = this._outboundStreamsCount;
           ack.inboundStreams = this._inboundStreamsCount;
-          ack.initialTsn = this.localTsn;
+          ack.initialTsn = this.initialTsn();
           this.setExtensions(ack.params);
 
           // cookie timestamp は秒単位の整数 (小数を混入させない)
@@ -3216,6 +3220,8 @@ export class SCTP {
   }
 
   private timerHeartbeatExpired = async () => {
+    // Repeated from src: nothing but the ABORT once a stop began.
+    if (this.isStopped) return;
     this.timerHeartbeatHandle = undefined;
     if (this.associationState !== SCTP_STATE.ESTABLISHED) return;
 
@@ -3418,6 +3424,14 @@ export class SCTP {
     }
   }
 
+  /** Repeated from src. */
+  private get isBeforeHandshake() {
+    return (
+      this.associationState === SCTP_STATE.CLOSED ||
+      this.associationState === SCTP_STATE.COOKIE_WAIT
+    );
+  }
+
   /** Waiting for INIT_ACK / COOKIE_ACK of our own INIT. */
   private get isInitiating() {
     return (
@@ -3455,7 +3469,7 @@ export class SCTP {
     init.advertisedRwnd = this.advertisedRwnd;
     init.outboundStreams = this._outboundStreamsCount;
     init.inboundStreams = this._inboundStreamsMax;
-    init.initialTsn = this.localTsn;
+    init.initialTsn = this.initialTsn();
     this.setExtensions(init.params);
     log("send init", init);
 
@@ -3483,6 +3497,11 @@ export class SCTP {
       this.setState(SCTP_STATE.CLOSED);
       throw error;
     }
+  }
+
+  /** Repeated from src: the first TSN ever until the association was up. */
+  private initialTsn(): number {
+    return this.wasEstablished ? this.localTsn : this.reconfigRequestSeq;
   }
 
   private setExtensions(params: [number, Buffer][]) {
@@ -3550,6 +3569,10 @@ export class SCTP {
       this.isClosed = false;
       this.setConnectionState("connected");
       this.heartbeatStart();
+      // Repeated from src: a reset asked before the handshake ended.
+      if (this.reconfigQueue.length > 0 && !this.reconfigRequest) {
+        this.reconfigRequestWanted = true;
+      }
     } else if (state === SCTP_STATE.CLOSED) {
       this.isClosed = true;
       this.timer1Cancel();

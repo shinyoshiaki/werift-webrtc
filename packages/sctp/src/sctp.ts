@@ -853,6 +853,9 @@ export class SctpAssociation {
 
   /** {@link nextTimeoutAt} without the SACK, for a host with event-loop turns. */
   get nextTimerAt(): number | undefined {
+    // Nothing is due any more once a stop began: it only hands over its ABORT.
+    // Test: tests/associationTimers.test.ts "no timer waits while the ABORT of a stop() is pending in the transport"
+    if (this.isStopped) return undefined;
     const timer = this.earliestTimer(0);
     return timer === TIMER_NONE ? undefined : this.timerAt(timer);
   }
@@ -1227,6 +1230,12 @@ export class SctpAssociation {
   private receiveChunk(chunk: Chunk): number {
     switch (chunk.type) {
       case DataChunk.type:
+        // RFC 9260 §8.4: DATA means nothing before the association has the
+        // peer's TSN for good: an INIT ACK (COOKIE-WAIT), or a repeated INIT
+        // (CLOSED), sets it anew, and a chunk kept from before failed in
+        // reassembly when it came again. The peer retransmits it.
+        // Test: tests/associationTimers.test.ts "DATA that arrives before the handshake fixed the peer's TSN is ignored (%s)"
+        if (this.isBeforeHandshake) return CHUNK_DONE;
         this.receiveDataChunk(chunk as DataChunk);
         return CHUNK_DONE;
       case SackChunk.type:
@@ -1237,6 +1246,8 @@ export class SctpAssociation {
           ? CHUNK_YIELD
           : CHUNK_DONE;
       case ForwardTsnChunk.type:
+        // As for DATA: there is no cumulative TSN to move yet.
+        if (this.isBeforeHandshake) return CHUNK_DONE;
         this.receiveForwardTsnChunk(chunk as ForwardTsnChunk);
         return CHUNK_DONE;
       case AbortChunk.type:
@@ -1323,7 +1334,7 @@ export class SctpAssociation {
           ack.advertisedRwnd = this.advertisedRwnd;
           ack.outboundStreams = this._outboundStreamsCount;
           ack.inboundStreams = this._inboundStreamsCount;
-          ack.initialTsn = this.localTsn;
+          ack.initialTsn = this.initialTsn();
           this.setExtensions(ack.params);
 
           // cookie timestamp は秒単位の整数 (小数を混入させない)
@@ -3009,9 +3020,11 @@ export class SctpAssociation {
   }
 
   private timer1Expired() {
+    // An expired deadline goes first, whatever follows: one that stays in the
+    // past would make the host call handleTimeout() for ever.
+    this.timer1At = undefined;
     if (this.isStopped) return;
     this.timer1Failures++;
-    this.timer1At = undefined;
     if (this.timer1Failures > SCTP_MAX_INIT_RETRANS) {
       this.setState(SCTP_STATE.CLOSED);
       return;
@@ -3052,9 +3065,11 @@ export class SctpAssociation {
   }
 
   private timer2Expired() {
+    // An expired deadline goes first, whatever follows: one that stays in the
+    // past would make the host call handleTimeout() for ever.
+    this.timer2At = undefined;
     if (this.isStopped) return;
     this.timer2Failures++;
-    this.timer2At = undefined;
     if (this.timer2Failures > SCTP_MAX_ASSOCIATION_RETRANS) {
       this.setState(SCTP_STATE.CLOSED);
       return;
@@ -3100,8 +3115,8 @@ export class SctpAssociation {
   }
 
   private timer3Expired() {
-    if (this.isStopped) return;
     this.timer3At = undefined;
+    if (this.isStopped) return;
 
     // # mark retransmit or abandoned chunks
     // RFC 9260 §6.3.3 (E3): only outstanding chunks; gap-acked ones are kept
@@ -3149,9 +3164,12 @@ export class SctpAssociation {
     // The rest of the lifetime, measured on the wall clock, runs on the clock
     // of the timers. Clamped for setTimeout, which overflows above
     // 2^31 - 1 ms; a later expiry re-arms on fire.
+    // Rounded up: with a fraction left, rounding down would give "now" again
+    // and again.
+    // Test: tests/associationTimers.test.ts "a lifetime of %s ms expires when the host advances to nextTimeoutAt"
     this.outboundExpiryTimerAt =
       this.monotonicNow() +
-      Math.floor(Math.min(Math.max(0, expiry - this.now()), 0x7fffffff));
+      Math.ceil(Math.min(Math.max(0, expiry - this.now()), 0x7fffffff));
   }
 
   /**
@@ -3442,11 +3460,14 @@ export class SctpAssociation {
 
   /**
    * Starts the association: an initiator sends INIT, a responder waits for it.
-   * Only the first call does anything.
+   * Only the first call does anything, and nothing once a stop began: a closed
+   * association stays closed.
+   * Test: tests/associationTimers.test.ts "start() after close() sends nothing and the association stays closed"
    */
   start(remotePort?: number): void {
     if (!this.started) {
       this.started = true;
+      if (this.isStopped) return;
       // Keep "connected" when the peer's INIT already established it.
       if (this.associationState !== SCTP_STATE.ESTABLISHED) {
         this.setConnectionState("connecting");
@@ -3462,6 +3483,14 @@ export class SctpAssociation {
         this.init();
       }
     }
+  }
+
+  /** CLOSED or COOKIE-WAIT: the peer's Initial TSN may still change. */
+  private get isBeforeHandshake(): boolean {
+    return (
+      this.associationState === SCTP_STATE.CLOSED ||
+      this.associationState === SCTP_STATE.COOKIE_WAIT
+    );
   }
 
   /** Waiting for INIT_ACK / COOKIE_ACK of our own INIT. */
@@ -3501,7 +3530,7 @@ export class SctpAssociation {
     init.advertisedRwnd = this.advertisedRwnd;
     init.outboundStreams = this._outboundStreamsCount;
     init.inboundStreams = this._inboundStreamsMax;
-    init.initialTsn = this.localTsn;
+    init.initialTsn = this.initialTsn();
     this.setExtensions(init.params);
     this.log?.("send init", init);
 
@@ -3513,6 +3542,19 @@ export class SctpAssociation {
     this.setState(SCTP_STATE.COOKIE_WAIT);
     // Except when its permission was revoked (packetFailed).
     this.sendDirect([init], SctpPacketKind.init);
+  }
+
+  /**
+   * The Initial TSN of an INIT or INIT ACK. Until the association was up it is
+   * the first TSN ever, in every one of them: messages sent before have their
+   * TSNs already and the peer still has to get them (announcing a later TSN
+   * would make it drop them as duplicates), and stream resets count their
+   * sequence numbers from it (RFC 6525 §5.1), which is where
+   * reconfigRequestSeq stays until a request is made.
+   * Test: tests/associationTimers.test.ts "a message sent before the handshake is delivered and a later reset completes (%s first)"
+   */
+  private initialTsn(): number {
+    return this.wasEstablished ? this.localTsn : this.reconfigRequestSeq;
   }
 
   private setExtensions(params: [number, Buffer][]) {
@@ -3536,6 +3578,12 @@ export class SctpAssociation {
       this.isClosed = false;
       this.setConnectionState("connected");
       this.heartbeatStart();
+      // A reset asked before the handshake ended goes out with the next
+      // transmission, which every caller of this starts.
+      // Test: tests/associationTimers.test.ts "a reset asked before the handshake is sent once connected (%s)"
+      if (this.reconfigQueue.length > 0 && !this.reconfigRequest) {
+        this.reconfigRequestWanted = true;
+      }
     } else if (state === SCTP_STATE.CLOSED) {
       this.isClosed = true;
       this.timer1Cancel();
@@ -3547,7 +3595,10 @@ export class SctpAssociation {
       this.cancelSackAtTurnEnd();
       // Drop a deferred incoming stream reset and the DATA held for it.
       this.deferredReset = undefined;
-      this.setConnectionState("closed");
+      // Reported once: a second close(), or a stop() of a closed association,
+      // changes nothing.
+      // Test: tests/associationTimers.test.ts "closed is reported once"
+      if (this.state !== "closed") this.setConnectionState("closed");
       this.releaseSendWaiters();
     }
   }

@@ -419,8 +419,8 @@ export async function runWorld(
     }
     await pass(9_000);
     const state = {
-      a: summarize(endpoints[0].sctp),
-      b: summarize(endpoints[1].sctp),
+      a: summarize(endpoints[0].sctp, held),
+      b: summarize(endpoints[1].sctp, held),
     };
     for (const endpoint of endpoints) operate(endpoint, "stop", script);
     await pass(100);
@@ -445,7 +445,7 @@ function wholeMillisecondRto(internal: any) {
 }
 
 /** The state both implementations keep. */
-function summarize(sctp: SCTP | BaselineSCTP) {
+function summarize(sctp: SCTP | BaselineSCTP, held: boolean) {
   const internal = internalsOf(sctp);
   const running = (handle: string, at: string) =>
     (internal[handle] ?? internal[at]) !== undefined;
@@ -470,6 +470,10 @@ function summarize(sctp: SCTP | BaselineSCTP) {
     t3: running("timer3Handle", "timer3At"),
     reconfigTimer: running("timerReconfigHandle", "timerReconfigAt"),
     expiryTimer: running("outboundExpiryHandle", "outboundExpiryTimerAt"),
-    heartbeatTimer: running("timerHeartbeatHandle", "timerHeartbeatAt"),
+    // Not compared while sends stay pending: the old SCTP started the next
+    // interval only once the HEARTBEAT had left (seed 47761).
+    heartbeatTimer: held
+      ? undefined
+      : running("timerHeartbeatHandle", "timerHeartbeatAt"),
   };
 }

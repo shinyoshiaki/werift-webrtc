@@ -37,6 +37,9 @@ const RESULT = /^(send|callback) .*->|->/;
  * (how many microtasks a Promise takes compared with another is no contract).
  * `flush` until the association is up is left out: it used to wait for the
  * COOKIE ECHO to leave the transport, and nothing can be sent on it yet.
+ * A `flush` right after another one of the same millisecond counts as one: the
+ * old SCTP could report the empty queue twice between the response to an
+ * incoming stream reset and the request for its own (seed 4209).
  */
 function comparable(trace: Trace, tieAt: number) {
   const connected = trace.find(({ entry }) => entry === "state connected");
@@ -50,6 +53,7 @@ function comparable(trace: Trace, tieAt: number) {
   for (const { at, entry } of trace) {
     if (at >= tieAt) break;
     if (entry === "flush" && at <= up) continue;
+    if (entry === "flush" && lists.wire.at(-1) === `${at} flush`) continue;
     const kind = RESULT.exec(entry);
     const list = !kind
       ? lists.wire

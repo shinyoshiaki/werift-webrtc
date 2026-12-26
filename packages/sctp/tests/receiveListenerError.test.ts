@@ -1,3 +1,4 @@
+import { debug } from "../src/imports/common";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { SackChunk, serializePacket } from "../src/chunk";
@@ -120,6 +121,40 @@ describe("SCTP receive / T3 error handling", () => {
       expect(sentDataTsns(transport, before)).toContain(tsn);
     } finally {
       process.off("unhandledRejection", onUnhandled);
+      await disposeMockSctp(sctp);
+    }
+  });
+
+  test("an exception of a flush subscriber on a timer is logged", async () => {
+    // Arrange: 確立済みで DATA を 1 件送り、log の出力を集める
+    const { sctp } = createMockSctp({ established: true });
+    const lines: unknown[][] = [];
+    const output = vi
+      .spyOn(console, "log")
+      .mockImplementation((...args) => void lines.push(args));
+    const errorOutput = vi
+      .spyOn(console, "error")
+      .mockImplementation((...args) => void lines.push(args));
+    debug.enable("werift/sctp/sctp");
+    try {
+      void sctp.send(0, 51, Buffer.from("a")).catch(() => {});
+      await settle();
+      sctp.flush.subscribe(() => {
+        throw new Error("flush subscriber failed");
+      });
+
+      // Act: T3 を Node の timer から満了させる
+      internalsOf(sctp).rto = 0.02;
+      internalsOf(sctp).timer3Restart();
+
+      // Assert: 例外の内容が log に残る
+      await vi.waitFor(() =>
+        expect(String(lines)).toContain("flush subscriber failed"),
+      );
+    } finally {
+      debug.disable();
+      output.mockRestore();
+      errorOutput.mockRestore();
       await disposeMockSctp(sctp);
     }
   });

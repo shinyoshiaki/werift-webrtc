@@ -15,6 +15,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/associationOracle/associationOracleProperty.test.ts",
       prefix: "WERIFT_SCTP_ASSOCIATION_ORACLE",
     },
+    associationOps: {
+      file: "tests/pbt/associationOps/associationOpsProperty.test.ts",
+      prefix: "WERIFT_SCTP_ASSOCIATION_OPS",
+    },
     loss: {
       file: "tests/pbt/loss/lossProperty.test.ts",
       prefix: "WERIFT_SCTP_LOSS",

@@ -305,3 +305,68 @@ fn associations_share_one_library_and_leave_nothing_behind() {
     let numbers: Vec<u32> = second.peers[SERVER].seen.messages.iter().map(number).collect();
     assert_eq!(numbers, [2]);
 }
+
+#[test]
+fn an_output_stays_as_it_is_while_its_reader_uses_other_sessions() {
+    // Arrange: 2 組の接続と、a の client に送信待ちのメッセージ
+    let library = Library::load().unwrap();
+    let mut a = Network::connected(&library, Path::default(), 1);
+    let mut b = Network::connected(&library, Path::default(), 2);
+    let mut random = Random::new(3);
+    let now = a.now.max(b.now);
+
+    for n in 0..200 {
+        let message = numbered(0, n, 1 + random.below(3000) as usize);
+        let other = numbered(1, n, 1 + random.below(3000) as usize);
+        let [client, server] = &mut a.peers;
+        let (sender, receiver) = (&mut client.session, &mut server.session);
+        sender
+            .send(
+                now,
+                message.stream_id,
+                message.ppid,
+                &message.data,
+                Default::default(),
+            )
+            .unwrap();
+        let relay = &mut b.peers[CLIENT].session;
+
+        // Act: 出力を読んでいる間に、ほかの session を任意に使う
+        while sender
+            .poll(|output| {
+                let before = format!("{output:?}");
+                if let SctpOutput::Packet { data } = output {
+                    receiver.handle_packet(now, data).unwrap();
+                }
+                while receiver.poll(|_| ()).is_some() {}
+                relay
+                    .send(now, other.stream_id, other.ppid, &other.data, Default::default())
+                    .unwrap();
+                while relay.poll(|_| ()).is_some() {}
+                if random.below(2) == 0 {
+                    relay.handle_timer(now + 10_000.0).unwrap();
+                    while relay.poll(|_| ()).is_some() {}
+                }
+                // Assert: 借用している出力は変わらない
+                assert_eq!(format!("{output:?}"), before);
+            })
+            .is_some()
+        {}
+    }
+}
+
+#[test]
+fn a_closed_association_stays_closed() {
+    // Arrange: 開始前に中断した client
+    let library = Library::load().unwrap();
+    let mut session = SctpSession::new(&library, &config(true)).unwrap();
+    session.abort(1.0).unwrap();
+    while session.poll(|_| ()).is_some() {}
+
+    // Act: 開始する
+    session.start(2.0, PORT).unwrap();
+
+    // Assert: 出力も timer もない
+    assert_eq!(session.poll(|output| format!("{output:?}")), None);
+    assert_eq!(session.next_timeout(), None);
+}

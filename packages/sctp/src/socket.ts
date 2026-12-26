@@ -590,13 +590,18 @@ export class SCTP {
   };
 
   /**
-   * Nobody waits for what a timer does. An exception of a transmission was
+   * Nobody waits for what a timer does. An exception of a transmission is
    * logged, and T3 retries; one of a subscriber is an uncaught exception, as
    * in any timer callback.
    * Test: tests/receiveListenerError.test.ts "a transmit failure after T3 expiry is not an unhandled rejection and T3 is armed again"
    */
   private reportTimerOutcome(outcome: Outcome | undefined) {
-    if (outcome?.listenerError) throw outcome.listenerError.error;
+    if (!outcome) return;
+    const failed = (error: unknown) =>
+      log("transmit on timer failed", errorMessage(error));
+    if (outcome.transmitError) failed(outcome.transmitError.error);
+    for (const pending of outcome.pending) pending.catch(failed);
+    if (outcome.listenerError) throw outcome.listenerError.error;
   }
 
   // # receive

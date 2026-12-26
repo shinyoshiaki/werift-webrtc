@@ -148,7 +148,8 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 
 SCTP の association 1 つを 1 つのセッションとして動かす。プロトコルは JS の `werift-sctp` と同じ `SctpAssociation`（`packages/sctp/src/sctp.ts`）で、`slices/sctp.mts` は ID・型の変換・例外の処理だけを持つ。DTLS は含まない。host が DTLS で運び、**認証した相手のパケットだけを渡す**（後続プラン 6.2 の「SCTP の長さ 0 のパラメータ」）。
 
-- `werift_sctp_start` は両側で呼ぶ。`SctpConfig` の `client` が真の側が INIT を送る。
+- `werift_sctp_start` は両側で呼ぶ。`SctpConfig` の `client` が真の側が INIT を送る。閉じた association への `start` は何もしない。
+- 接続前の `reset_streams` は、接続したときに送る。
 - 入力（`packet`・`send`・`reset_streams`・`timer`・`abort`・`start`）のたびに、`werift_sctp_poll_output` を空になるまで呼び、出力を 1 件ずつ処理してから次を取り出す。`packet` は取り出すときに作られる。`connected` の `state` を受けてすぐに送ったメッセージは、ハンドシェイクを終えるパケットに同乗する。
 - `werift_sctp_poll_timeout` が過ぎた時刻を返すのは、SACK を返す必要があるときである。すでに届いているパケットを先に渡すと、1 つの SACK で済む。
 - `werift_sctp_send` は ID を返し、`sendResult` が 1 回だけ届く。`sent` はネットワークに渡したことを示し、相手に届いたことは示さない。`abandoned` は `lifetime` で一度も送らずに諦めたもの、`discarded` は association が先に閉じたもの。
@@ -164,7 +165,7 @@ SCTP の association 1 つを 1 つのセッションとして動かす。プロ
 - `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
 - `TurnServerDriver`: 核をワーカーの thread で動かし、どの thread からも使えるようにしたもの。`handle_batch` が途中の入力で失敗しても、それまでの出力は `out` に残る（server の状態は進んでいるので、実行する）。
 - `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
-- `SctpSession`: SCTP の association。`Library` と同じ thread で使い、`poll` に渡した closure で出力を 1 件ずつ読む（コピーしない）。driver・UDP の I/O・Kotlin / Swift の API はまだない。
+- `SctpSession`: SCTP の association。`Library` と同じ thread で使い、`poll` に渡した closure で出力を 1 件ずつ読む。出力は session が持つバッファにコピーしてから渡すので、closure の中でほかの session を使える。driver・UDP の I/O・Kotlin / Swift の API はまだない。
 - `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本のワーカーが、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、socket はすべて閉じ、`Stopped` が届いている（同時に trap したときだけ、`Stopped` は少し遅れうる）。ワーカーの thread は次のセッションのために残る。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
   - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。

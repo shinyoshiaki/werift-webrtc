@@ -106,7 +106,9 @@ impl Library {
     /// result and releases it.
     ///
     /// # Safety
-    /// `call` must pass both pointers to such an export and nothing else.
+    /// `call` must pass both pointers to such an export and nothing else. `read`
+    /// must not enter the library, and so must not run code of the caller: the
+    /// `werift_reset` of a nested call would release the bytes it reads.
     pub(crate) unsafe fn read_buffer<T>(
         &self,
         call: impl FnOnce(*mut *const u8, *mut i64),

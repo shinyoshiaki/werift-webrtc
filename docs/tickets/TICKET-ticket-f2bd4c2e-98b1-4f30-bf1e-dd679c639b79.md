@@ -243,7 +243,14 @@ I/O 層が守る順序は 1 つにまとめる。
 - 同じ ms に満了した timer は、決まった順（T1、T2、RE-CONFIG、T3、期限、heartbeat）で処理する。INIT と COOKIE ECHO の再送は、余分な `setImmediate` を挟まない。
 - `stateChanged` の購読者の例外で、パケットの処理が止まらない（例外は今までどおり報告される）。
 
-比較の property test は、この 4 点が現れない条件に入力を絞っている（`associationOracle/world.ts` のコメント）。
+レビュー対応で足した差（`changelog.md` の「SCTP before the handshake and after a close」）:
+
+- 接続前に送ったメッセージが失われない。確立前の INIT / INIT ACK の Initial TSN を、最初の TSN にする（変更前からの不具合で、以後の stream のリセットもすべて拒否されていた）。
+- ハンドシェイクで相手の TSN が決まる前（CLOSED、COOKIE-WAIT）の DATA と FORWARD-TSN は捨てる（変更前は、分割の重複で例外になった）。
+- 接続前に頼んだ stream のリセットは、接続したときに送る。
+- `stop()` の後の `start()` は何もしない。`closed` の通知は 1 回だけ。`stop()` の ABORT を送っている間に HEARTBEAT を送らない。
+
+このうち比較の入力に現れる 4 点（Initial TSN、TSN が決まる前の DATA / FORWARD-TSN、接続前のリセット、停止中の HEARTBEAT）は、固定した複製にも同じ変更を入れた。比較は、同じ ms に続く `flush` を 1 回と数える。比較の property test は、最初の 4 点が現れない条件に入力を絞っている（`associationOracle/world.ts` のコメント）。
 
 ### 検証
 
@@ -258,6 +265,32 @@ I/O 層が守る順序は 1 つにまとめる。
 | ABI 越しの SCTP と JS の `SCTP`（`sctpInterop`） | 7,560 シードで成功（現在の実装と変更前の複製の両方） |
 | セッションの作成と破棄 1,000 回 | RSS の増加なし（-48 KiB） |
 | `bench_sctp` | Node.js の約 1.5〜2.1 倍の速さ（計画書 8.2） |
+
+### レビュー対応（2026-12-26）
+
+指摘の 6 件を直した。
+
+| 指摘 | 対応 |
+| --- | --- |
+| `SctpSession::poll` の closure からほかの session を使うと、借用中の出力が解放される | 出力を session が持つバッファにコピーしてから渡す。`rust/tests/sctp.rs` に再入のテストを足した。`bench_sctp` は 100 / 1000 / 16384 バイトで 5.77 / 1.67 / 1.44 µs/packet（8.2 の load average 約 10 の回は 5.79 / 1.72 / 1.50。条件が違うので悪化していないことの目安） |
+| 停止中に満了した timer が残って回る | 期限を先に消し、停止を始めた後は `nextTimerAt` を返さない |
+| 閉じた後の `start()` | 何もしない |
+| 接続前の `reset_streams` が送られない | 接続したときに送る |
+| 小数の `lifetime` で timer が進まない | 切り上げる |
+| timer 経由の送信の例外がログに残らない | ログに出す |
+
+操作列の property test（`tests/pbt/associationOps`、`pbt:deep` にも登録）を足した。任意の順の入力で、timer が進むこと、`closed` の後に ABORT 以外が出ないこと、送信とリセットが完了することを検査する。これで見つかった変更前からの不具合（接続前の送信の消失、ハンドシェイク前の DATA での例外、`closed` の重複通知）も直した（上の「意図した差」）。回帰テストは `tests/associationTimers.test.ts`。レビューが提案した `associationOracle` への長い保留などの追加は、していない（進行の条件は操作列の検査が見る）。
+
+| 検証（レビュー対応後） | 結果 |
+| --- | --- |
+| `type`、`test:small`、`rtp` の `test:browser`、`doc:check`、webrtc の `build` と `test:types`、webrtc の全テスト | 成功 |
+| `sans-io:scriptc`、`native:check`、`native:smoke`（C・Rust・Kotlin）、`cargo fmt`、`cargo clippy` | 成功 |
+| `test:interop-develop`、`npm run e2e` | 成功 |
+| `packages/sctp` の全テスト（`--retry=0`）、`pbt:deep` | 2,881 件成功、失敗 0 件 |
+| 操作列の property test | 200,000 シードで失敗 0 件（その後の変更はテストだけ） |
+| 変更前との比較（`associationOracle`） | 150,000 シード中 2 件が不一致（65928、69043）。パケットは同じで、`flush` の位置だけが違う。送信が保留になる条件の「意図した差」の 1 点目で、69043 はレビュー対応前の版でも失敗する。比較の入力は直していない |
+
+Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.ts`、`native:bench` の TURN / SRTP）は、レビュー対応後には実行していない。
 
 ### 予定と違った点
 

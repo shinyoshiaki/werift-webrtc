@@ -54,6 +54,9 @@ impl Default for SctpSendOptions {
 pub struct SctpSession {
     library: Library,
     id: f64,
+    /// The output `poll` shows, copied out of the library: its buffers live
+    /// until the next call of any session of the thread releases them.
+    output: Vec<u8>,
 }
 
 impl SctpSession {
@@ -68,6 +71,7 @@ impl SctpSession {
         Ok(Self {
             library: library.clone(),
             id,
+            output: Vec::new(),
         })
     }
 
@@ -125,7 +129,9 @@ impl SctpSession {
     }
 
     /// Resets outgoing streams (RFC 6525), as WebRTC does to close a data
-    /// channel. A [`SctpOutput::StreamReset`] follows when the peer agreed.
+    /// channel. A [`SctpOutput::StreamReset`] follows when the peer agreed; a
+    /// reset asked before the association is connected is sent once it is. A
+    /// closed association reports nothing.
     pub fn reset_streams(&mut self, now_ms: f64, stream_ids: &[u16]) -> Result<(), Error> {
         let encoded: Vec<u8> = stream_ids.iter().flat_map(|id| id.to_be_bytes()).collect();
         // SAFETY: `encoded` outlives the call.
@@ -156,21 +162,22 @@ impl SctpSession {
         self.done(unsafe { ffi::werift_sctp_abort(self.id, now_ms) })
     }
 
-    /// Lets `read` see the next output; `None` when there is none. `read` must
-    /// not use the library.
+    /// Lets `read` see the next output; `None` when there is none. `read` may
+    /// use every other session of the thread, for example to pass a packet on.
     pub fn poll<T>(&mut self, read: impl FnOnce(SctpOutput<'_>) -> T) -> Option<T> {
         let id = self.id;
-        // SAFETY: the signature of a `bytes` result.
+        let output = &mut self.output;
+        output.clear();
+        // SAFETY: the signature of a `bytes` result, and the closure only copies it.
         unsafe {
             self.library.read_buffer(
                 |data, len| ffi::werift_sctp_poll_output(id, data, len),
-                |encoded| {
-                    SctpOutput::read(&mut Reader::new(encoded))
-                        .expect("the library encodes its outputs")
-                        .map(read)
-                },
+                |encoded| output.extend_from_slice(encoded),
             )
         }
+        SctpOutput::read(&mut Reader::new(output))
+            .expect("the library encodes its outputs")
+            .map(read)
     }
 
     fn done(&self, result: f64) -> Result<(), Error> {
