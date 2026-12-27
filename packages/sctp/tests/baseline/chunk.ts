@@ -1,6 +1,6 @@
 // Frozen copy of packages/sctp/src/chunk.ts at a05d1807e, before the association
 // became a Sans-I/O state machine. The oracle of tests/pbt/associationOracle and
-// tests/pbt/bundleOracle, and the old peer of native/tests/pbt/sctpPeer. Only the
+// tests/pbt/bundleOracle, and the old peer of native/tests/pbt/sctpInterop. Only the
 // import paths differ. Change it only to repeat an intended protocol change.
 // ID Value    Chunk Type
 // -----       ----------

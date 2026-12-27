@@ -134,6 +134,10 @@ impl SctpSession {
     /// channel. A [`SctpOutput::StreamReset`] follows when the peer agreed; a
     /// reset asked before the association is connected is sent once it is. A
     /// closed association reports nothing.
+    ///
+    /// Messages may be sent on the stream without waiting: they are held back
+    /// until the peer agreed and arrive after the reset. Their lifetime goes
+    /// on meanwhile.
     pub fn reset_streams(&mut self, now_ms: f64, stream_ids: &[u16]) -> Result<(), Error> {
         let encoded: Vec<u8> = stream_ids.iter().flat_map(|id| id.to_be_bytes()).collect();
         // SAFETY: `encoded` outlives the call.

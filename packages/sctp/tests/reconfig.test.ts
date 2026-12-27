@@ -11,6 +11,7 @@ import {
   createResetRequestChunk,
   dropDataPacketsAt,
   dropReconfigSuccessResponses,
+  internalsOf,
   recordSctpEvents,
 } from "./utils";
 
@@ -619,6 +620,189 @@ describe("stream reset overtaking a retransmitted DATA chunk", () => {
       await pair.stop();
     }
   }, 30_000);
+});
+
+describe("send() on a stream whose reset waits for its answer (RFC 6525 section 5.1.2)", () => {
+  const performed = (request: { requestSequence: number }) =>
+    createReconfigResponseChunk(
+      request.requestSequence,
+      reconfigResult.ReconfigResultSuccessPerformed,
+    );
+  const isSettled = async (sending: Promise<unknown>) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    return Promise.race([sending.then(() => true), Promise.resolve(false)]);
+  };
+
+  test.each([
+    ["ordered", { ordered: true }],
+    ["unordered", { ordered: false }],
+  ])(
+    "messages sent while a reset waits for its answer arrive after it, in order (%s)",
+    async (_name, options) => {
+      // Arrange: stream 1 で送信済みのペア
+      const pair = await createConnectedSctpPair();
+      const events = recordSctpEvents(pair.server);
+      const send = (streamId: number, text: string) =>
+        pair.client.send(streamId, 51, Buffer.from(text), options);
+      try {
+        await send(1, "before");
+
+        // Act: リセットを要求し、応答の前に同じ stream と別の stream へ送る
+        pair.client.reconfigQueue.push(1);
+        const transmitted = pair.client.transmitReconfigRequest();
+        expect(pair.client.reconfigRequest).toBeDefined();
+        const sending = [send(1, "during 1"), send(2, "other")];
+        sending.push(send(1, "during 2"));
+        await transmitted;
+        await vi.waitFor(() =>
+          expect(pair.client.isOutgoingResetPending(1)).toBe(false),
+        );
+        sending.push(send(1, "after"));
+
+        // Assert: すべて sent になり、リセットの通知の後に送信順で届く
+        expect(await Promise.all(sending)).toEqual(sending.map(() => "sent"));
+        await vi.waitFor(() => expect(events).toHaveLength(6));
+        const onStream1 = events.filter(
+          (e) => e.type === "reset" || e.streamId === 1,
+        );
+        expect(
+          onStream1.map((e) => (e.type === "reset" ? "reset" : e.data)),
+        ).toEqual(["before", "reset", "during 1", "during 2", "after"]);
+
+        // Assert: 受信側に、配信できないデータが残らない
+        const receiver = internalsOf(pair.server);
+        expect(receiver.advertisedRwnd).toBe(1024 * 1024);
+      } finally {
+        await pair.stop();
+      }
+    },
+  );
+
+  test("a held message keeps no TSN, expires by its lifetime and is discarded by stop()", async () => {
+    // Arrange: リセットの応答を待つ association
+    const { sctp, internal } = createEstablishedMockSctp();
+    sctp.remotePartialReliability = true;
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const tsn = internal.localTsn;
+
+    // Act: 寿命のあるものとないものを送り、寿命を過ぎるまで待つ
+    const kept = sctp.send(1, 51, Buffer.from("kept"));
+    const short = sctp.send(1, 51, Buffer.from("short"), {
+      expiry: Date.now() + 20,
+    });
+
+    // Assert: 寿命のあるものだけが abandoned になり、TSN は使わず FORWARD-TSN も要らない
+    expect(await short).toBe("abandoned");
+    expect(await isSettled(kept)).toBe(false);
+    expect(internal.localTsn).toBe(tsn);
+    expect(internal.forwardTsnChunk).toBeUndefined();
+
+    // Act / Assert: 止めると、残りは discarded になる
+    await sctp.stop();
+    expect(await kept).toBe("discarded");
+    expect(internal.heldMessages).toHaveLength(0);
+  });
+
+  test("a refused reset sends nothing and reports no result until the association gives up", async () => {
+    // Arrange: リセットの応答を待つ間に 1 件送る
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const { requestSequence } = sctp.reconfigRequest!;
+    const sending = sctp.send(1, 51, Buffer.from("held"));
+
+    // Act: 相手が拒否する
+    await inject(
+      createReconfigResponseChunk(requestSequence, reconfigResult.Denied),
+    );
+
+    // Assert: sent にはならず、要求の再送が続く
+    expect(await isSettled(sending)).toBe(false);
+    expect(sctp.isOutgoingResetPending(1)).toBe(true);
+    expect(internal.timerReconfigAt).toBeDefined();
+
+    // Act: 応答のないまま、再送の上限に達する
+    while (sctp.associationState !== SCTP_STATE.CLOSED) {
+      internal.timerReconfigExpired();
+    }
+
+    // Assert: association が閉じ、discarded になる
+    expect(await sending).toBe("discarded");
+  });
+
+  test("a second reset asked meanwhile covers the held messages", async () => {
+    // Arrange: stream 1 のリセットの応答を待つ間に 1 件送り、もう一度リセットを頼む
+    const { sctp, inject, internal, resetRequests } =
+      createEstablishedMockSctp();
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const sending = sctp.send(1, 51, Buffer.from("held"));
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const tsn = internal.localTsn;
+
+    // Act: 1 回目が受け入れられる
+    await inject(performed(sctp.reconfigRequest!));
+
+    // Assert: 保留していたメッセージが出て、2 回目の境界はそれを含む
+    expect(await sending).toBe("sent");
+    expect(resetRequests()).toHaveLength(2);
+    expect(resetRequests()[1].lastTsn).toBe(tsn);
+    await sctp.stop();
+  });
+
+  test("a FORWARD-TSN after a reset does not name the old SSN of the stream", async () => {
+    // Arrange: stream 1 の古いメッセージ（SSN 5）が、SACK の届かないまま残っている
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    sctp.remotePartialReliability = true;
+    internal.outboundStreamSeq.set(1, 5);
+    await sctp.send(1, 51, Buffer.from("old"), {
+      ordered: true,
+      maxRetransmits: 0,
+    });
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+
+    // Act: リセットが受け入れられた後に、T3 の満了で古いメッセージを諦める
+    await inject(performed(sctp.reconfigRequest!));
+    await internal.timer3Expired();
+
+    // Assert: 飛ばす TSN は伝えるが、新しい番号の列を進める SSN は載せない
+    expect(internal.forwardTsnChunk.streams).toEqual([]);
+
+    await sctp.stop();
+  });
+
+  test("an unacknowledged FORWARD-TSN forgets the SSN of a stream that was reset", async () => {
+    // Arrange: stream 1（SSN 5）と 2（SSN 7）を飛ばす FORWARD-TSN が、未確認で残っている
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    sctp.remotePartialReliability = true;
+    for (const [streamId, ssn] of [
+      [1, 5],
+      [2, 7],
+    ]) {
+      internal.outboundStreamSeq.set(streamId, ssn);
+      await sctp.send(streamId, 51, Buffer.from("old"), {
+        ordered: true,
+        maxRetransmits: 0,
+      });
+    }
+    await internal.timer3Expired();
+    expect(internal.forwardTsnChunk.streams).toEqual([
+      [1, 5],
+      [2, 7],
+    ]);
+
+    // Act: stream 1 のリセットが受け入れられる
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    await inject(performed(sctp.reconfigRequest!));
+
+    // Assert: リセットしていない stream だけが残る
+    expect(internal.forwardTsnChunk.streams).toEqual([[2, 7]]);
+    await sctp.stop();
+  });
 });
 
 describe("onReconfigStreams direction and isOutgoingResetPending", () => {

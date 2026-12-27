@@ -225,6 +225,45 @@ fn a_stream_reset_is_reported_on_both_sides_and_the_stream_works_again() {
 }
 
 #[test]
+fn messages_sent_before_the_reset_completes_arrive_after_it() {
+    // Arrange: stream 1 で 1 件送り終えた association
+    let library = Library::load().unwrap();
+    let mut network = Network::connected(&library, Path::default(), 1);
+    send(&mut network, CLIENT, &numbered(1, 1, 10), Default::default());
+    network.run_for(1_000.0);
+
+    // Act: リセットを要求してパケットを取り出し、応答が届く前に同じ stream と別の stream へ送る
+    let now = network.now;
+    network.peers[CLIENT].session.reset_streams(now, &[1]).unwrap();
+    network.carry(CLIENT);
+    let short_lived = SctpSendOptions {
+        lifetime_ms: Some(0.0),
+        ..Default::default()
+    };
+    let held = send(&mut network, CLIENT, &numbered(1, 2, 3000), Default::default());
+    let expired = send(&mut network, CLIENT, &numbered(1, 3, 10), short_lived);
+    let other = send(&mut network, CLIENT, &numbered(2, 1, 10), Default::default());
+
+    // Assert: 別の stream だけが送られ、リセット中の stream のものは結果がまだない
+    let results = &network.peers[CLIENT].seen.results;
+    assert_eq!(results.last(), Some(&(other, SctpSendResult::Sent)));
+    assert!(results.iter().all(|(id, _)| *id != held));
+
+    // Act: リセットの完了を待ち、もう 1 件送る
+    network.run_for(10_000.0);
+    send(&mut network, CLIENT, &numbered(1, 4, 10), Default::default());
+    network.run_for(10_000.0);
+
+    // Assert: 期限の切れたもの以外は、sent になり、送った順に届く
+    let results = &network.peers[CLIENT].seen.results;
+    assert!(results.contains(&(held, SctpSendResult::Sent)));
+    assert!(results.contains(&(expired, SctpSendResult::Abandoned)));
+    let got = network.peers[SERVER].seen.messages.iter();
+    let numbers: Vec<u32> = got.filter(|m| m.stream_id == 1).map(number).collect();
+    assert_eq!(numbers, [1, 2, 4]);
+}
+
+#[test]
 fn an_abort_closes_the_peer() {
     // Arrange: つながった 2 つの association
     let library = Library::load().unwrap();

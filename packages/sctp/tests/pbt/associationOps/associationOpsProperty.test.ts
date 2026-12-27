@@ -19,8 +19,12 @@ vi.mock("crypto", async (importOriginal) => {
  * - nothing is queued after `closed` (what already was, such as the ABORT of
  *   a stop, still follows it),
  * - every send() gets one result, and a reset completes once loss stops,
- * - on a path without loss, and without a stop, every message reported `sent`
- *   arrives.
+ * - every reliable message reported `sent` arrives, and without loss also the
+ *   others, on every stream, also when it was sent while a reset of the
+ *   stream waited for its answer,
+ * - ordered messages arrive in the order of their send(), none twice, and
+ *   once the path is quiet no receiver keeps an undelivered message or lacks
+ *   a part of its window.
  *
  * CI runs `WERIFT_SCTP_ASSOCIATION_OPS_SEEDS` (default 300) seeds from
  * `WERIFT_SCTP_ASSOCIATION_OPS_SEED` (default 1), each
@@ -74,6 +78,7 @@ describe(
         "reset outgoing",
         "reset incoming",
         "delivery checked",
+        "send during a reset",
       ]) {
         expect(coverage[what] ?? 0, what).toBeGreaterThan(0);
       }

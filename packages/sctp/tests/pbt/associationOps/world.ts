@@ -37,6 +37,14 @@ const LOSSLESS_OPERATIONS = OPERATIONS.filter(
   (name) => !["beginStop", "close", "cancelStart", "remotePort"].includes(name),
 );
 
+type Message = {
+  tag: number;
+  stream: number;
+  ordered: boolean;
+  /** Without a lifetime or a limit on retransmissions. */
+  reliable: boolean;
+};
+
 type Side = {
   name: "a" | "b";
   association: SctpAssociation;
@@ -50,15 +58,12 @@ type Side = {
   queuedAtClose: number;
   /** IDs of the send() calls, and how often each got a result. */
   results: Map<number, number>;
-  /** ID and payload tag of the non-empty messages reported `sent`. */
+  /** IDs of the messages reported `sent`. */
   sent: number[];
-  tags: Map<number, number>;
-  /** Streams a reset was ever asked for: the application may not reuse them. */
-  resetStreams: Set<number>;
-  /** Stream of each send() ID. */
-  streams: Map<number, number>;
-  /** Payload tags of the messages that arrived. */
-  received: Set<number>;
+  /** The non-empty messages by send() ID. */
+  messages: Map<number, Message>;
+  /** Payload tags of the messages that arrived, by stream in their order. */
+  received: Map<number, number[]>;
   resets: Set<number>;
 };
 
@@ -113,10 +118,8 @@ export function runOperations(
       queuedAtClose: 0,
       results: new Map(),
       sent: [],
-      tags: new Map(),
-      resetStreams: new Set(),
-      streams: new Map(),
-      received: new Set(),
+      messages: new Map(),
+      received: new Map(),
       resets: new Set(),
     };
   };
@@ -157,7 +160,9 @@ export function runOperations(
           self.results.set(event.id, (self.results.get(event.id) ?? 0) + 1);
           if (event.result === "sent") self.sent.push(event.id);
         } else if (event.type === "message") {
-          self.received.add(event.data.readUInt32BE(0));
+          const tags = self.received.get(event.streamId) ?? [];
+          tags.push(event.data.readUInt32BE(0));
+          self.received.set(event.streamId, tags);
         } else if (event.type === "streamsReset") {
           count(`reset ${event.direction}`);
         }
@@ -232,27 +237,43 @@ export function runOperations(
         if (payload.length > 0) payload.writeUInt32BE(tag);
         const stream = random.int(0, 4);
         // send() may report the result before it returns: only after drain().
+        const expiry = random.chance(0.4)
+          ? START + time + random.pick(LIFETIMES)
+          : undefined;
+        const maxRetransmits = random.chance(0.2)
+          ? random.int(0, 3)
+          : undefined;
+        const ordered = random.chance(0.7);
+        if (
+          !association.isStopped &&
+          association.reconfigRequest?.streams.includes(stream)
+        ) {
+          count("send during a reset");
+        }
         const id = association.send(
           stream,
           53,
           payload,
-          random.chance(0.4)
-            ? START + time + random.pick(LIFETIMES)
-            : undefined,
-          random.chance(0.2) ? random.int(0, 3) : undefined,
-          random.chance(0.7),
+          expiry,
+          maxRetransmits,
+          ordered,
         );
         if (id !== before) violations.push(`${self.name}: send ID ${id}`);
         if (!self.results.has(id)) self.results.set(id, 0);
-        if (payload.length > 0) self.tags.set(id, tag);
-        self.streams.set(id, stream);
+        if (payload.length > 0) {
+          self.messages.set(id, {
+            tag,
+            stream,
+            ordered,
+            reliable: expiry === undefined && maxRetransmits === undefined,
+          });
+        }
         break;
       }
       case "reset": {
         const streamId = random.int(0, 4);
         // Nothing is promised for a closed association.
         if (!association.isStopped) self.resets.add(streamId);
-        self.resetStreams.add(streamId);
         association.resetStreams([streamId]);
         break;
       }
@@ -310,20 +331,31 @@ export function runOperations(
   // # The path gets well: no loss, nothing held, the host sleeps and wakes.
   lossy = false;
   for (const self of sides) self.association.setRemotePort(5000);
-  /** IDs of the non-empty messages reported `sent` that did not arrive. */
+  /**
+   * IDs of the messages reported `sent` that did not arrive and have to: all
+   * of them without loss, else the reliable ones.
+   */
   const undelivered = (self: Side) =>
     self.sent.filter((id) => {
-      const tag = self.tags.get(id);
+      const message = self.messages.get(id);
       return (
-        tag !== undefined &&
-        !self.resetStreams.has(self.streams.get(id)!) &&
-        !peerOf(self).resetStreams.has(self.streams.get(id)!) &&
-        !peerOf(self).received.has(tag)
+        message !== undefined &&
+        (lossless || message.reliable) &&
+        !peerOf(self).received.get(message.stream)?.includes(message.tag)
       );
     });
+  /** What a receiver still keeps of messages it did not deliver. */
+  const leftover = ({ association }: Side) => {
+    const internal = association as any;
+    let chunks = 0;
+    internal.inboundStreams.forEach((stream: any) => {
+      chunks += stream.reassembly.length;
+    });
+    return { chunks, taken: 1024 * 1024 - internal.advertisedRwnd };
+  };
   const pending = (self: Side) =>
     [...self.results.values()].some((n) => n === 0) ||
-    (lossless && undelivered(self).length > 0) ||
+    undelivered(self).length > 0 ||
     [...self.resets].some((id) => self.association.isOutgoingResetPending(id));
   // Only two ends that are both up, or closed, owe anything.
   const owes = (self: Side) =>
@@ -359,13 +391,36 @@ export function runOperations(
   }
 
   for (const self of sides) {
+    // Ordered messages arrive in the order of their send(), and none twice.
+    const { received } = peerOf(self);
+    const ordered = new Set<number>();
+    for (const message of self.messages.values()) {
+      if (message.ordered) ordered.add(message.tag);
+    }
+    for (const [stream, tags] of received) {
+      if (new Set(tags).size !== tags.length) {
+        violations.push(`${self.name}: stream ${stream} got a message twice`);
+      }
+      const inOrder = tags.filter((tag) => ordered.has(tag));
+      if (inOrder.some((tag, i) => i > 0 && tag < inOrder[i - 1])) {
+        violations.push(
+          `${self.name}: stream ${stream} got its messages as ${inOrder}`,
+        );
+      }
+    }
     // A handshake that failed (a stale cookie) delivers nothing.
-    if (lossless && sides.every((end) => end.connected && !end.closed)) {
+    if (sides.every((end) => end.connected && !end.association.isStopped)) {
       for (const id of self.sent) {
-        if (self.tags.has(id)) count("delivery checked");
+        if (self.messages.has(id)) count("delivery checked");
       }
       for (const id of undelivered(self)) {
         violations.push(`${self.name}: send ${id} was sent but never arrived`);
+      }
+      const { chunks, taken } = leftover(self);
+      if (chunks !== 0 || taken !== 0) {
+        violations.push(
+          `${self.name}: ${chunks} chunks stay undelivered, ${taken} bytes of the window are gone`,
+        );
       }
     }
     for (const [id, n] of self.results) {

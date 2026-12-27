@@ -359,6 +359,10 @@ JS とネイティブの実装は、可能な限り共通化する（同日、�
 | 7-N7: RTP / RTCP のメディアの縦切り | packet・codec の depacketizer・jitter buffer・NACK・TWCC など、すでにマーカー付きのものを、セッション単位の製品 facade にまとめる | ・セッションの単位（SSRC ごと、transceiver ごと）<br>・RTCP の feedback だけの試験用の entry は、`--lib` は成功したが、リンクで未定義の symbol（`scr_promise_*`）が出た（2026-12-26）。原因は調べていない。着手前に調べる |
 | TURN server の堅牢化 | チケット 9c8684d4 で扱う（nonce の上限、peer のアドレス種別、IPv4-mapped の client） | 9c8684d4 を参照 |
 | SCTP の長さ 0 のパラメータ | `decodeParams` は、長さが 0 のパラメータを読むと先へ進まない。JS にもネイティブにも同じ処理が入っている。SCTP のセキュリティの修正として別に扱う | 直すまでは、信頼できない相手のパケットを native の `SctpSession` に渡さない（DTLS で認証した相手に限る） |
+| SCTP の RTO の測り方 | gap ack で確認された chunk の往復時間を、後から届いた累積 ACK の時刻で測る（`receiveSackChunk` / `updateRto`）。損失があると RTO が長くなりすぎる（レビューで 5.6 秒の例）。変更前からの動作 | 送信の速さに影響するので、変更前との比較（`associationOracle`）と、損失のある経路のベンチマークを先に決める |
+| SCTP の相手の再起動 | 相手だけが association を作り直すと（RFC 9260 5.2.4）、こちらの送信とリセットが完了しない。変更前からの動作 | 作り直しを、待っている送信（`sent` / `discarded`）と利用者にどう知らせるか。直すときは `associationOps` の入力に加える |
+| SCTP の heartbeat 間隔の上限 | `3_000_000` 秒のような大きな間隔を渡すと、待たずに HEARTBEAT を送り続ける（レビューで 3.6 秒に 434 個）。変更前からの動作 | 上限を超えた値を拒否するか、丸めるか |
+| SCTP の未知の chunk | 未知の chunk（例: PAD、0x84）があると、同じパケットの DATA も捨てる（`decodePacket`）。変更前からの動作 | 型の上位 2 bit に従う処理（RFC 9260 3.2）のうち、どこまで実装するか。直すときは `associationOps` の入力に加える |
 | 後回し（JS の API 側の整理） | W2、7a（webrtc の routing・negotiation）、7b（stats。`RTCStatsReport` は W3C の maplike の公開 API で、合成にすると `instanceof Map` が変わる）、7c（rtp `transport.ts`・dtls `objectSummary.ts`）、計画 3 の `Event` の 6 件 | 縦切りで必要になったときに起票する |
 
 ## 7. 見直し条件

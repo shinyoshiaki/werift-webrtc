@@ -159,6 +159,7 @@ SCTP の association 1 つを 1 つのセッションとして動かす。プロ
 - 長さ 0 の `send` は何も送らない。すぐに `sent` が届くが、相手には何も届かない。範囲外の `stream_id` は、長さ 0 でも `WERIFT_RESULT_INVALID_ARGUMENT` になる。
 - 送信のキューに上限はない。`sendResult` を待っている件数か量を host が制限する。
 - `lifetime`（ms）と `max_retransmits` は、負なら制限なし。両方とも、相手が PR-SCTP に対応しているときだけ効く。
+- リセットの完了（`outgoing` の `streamReset`）を待たずに、同じ stream へ `send` してよい。相手がリセットを受け入れるまで送らずに待たせ、その後に送った順で届ける。待つ間も `lifetime` は進む。`sendResult` は送ったときに届き、association が先に閉じれば `discarded` になる。
 - `reset_streams` の引数は、stream ID（big-endian の `u16`）を並べたものである。相手が受け入れると `streamReset` が届く。相手から来たリセットの stream で自分も送っていれば、自分の向きもリセットする（DataChannel を閉じる手順、RFC 8831）。同じ stream のリセットが、両方の向きや 2 回以上で通知されることがある。
 - DCEP（DataChannel の開始）は含まない。`message` の `ppid` が 50 のものが DCEP である。
 - 正しさは、JS の `SCTP`（現在のものと、分割前に凍結したもの）と、損失・重複・入れ替えのある経路でつないで確かめる（`tests/pbt/sctpInterop`）。Rust どうしでは `rust/tests/sctp.rs` で確かめる。

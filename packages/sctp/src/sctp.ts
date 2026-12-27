@@ -393,6 +393,17 @@ type ReconfigRequestPlan = {
   rest: number[];
 };
 
+/** A send() on a stream whose reset the peer has not answered yet. */
+interface HeldMessage {
+  readonly id: number;
+  readonly streamId: number;
+  readonly protocol: number;
+  readonly userData: Buffer;
+  readonly expiry: number | undefined;
+  readonly maxRetransmits: number | undefined;
+  readonly ordered: boolean;
+}
+
 /** A send() waiting for its last chunk to leave outboundQueue. */
 interface SendWaiter {
   readonly chunk: DataChunk;
@@ -550,6 +561,14 @@ export class SctpAssociation {
    * leave outboundQueue. Resolved head-first, so completion is O(1) per call.
    */
   private sendWaiters = new FifoQueue<SendWaiter>();
+  /**
+   * Messages for the streams of the outstanding `reconfigRequest`, in send()
+   * order. They get their TSN and SSN when the peer performed the reset (RFC
+   * 6525 §5.1.2): with the old SSNs it could never deliver them. Those of an
+   * unordered message wait too, as the reset drops incomplete messages.
+   * Test: tests/reconfig.test.ts "messages sent while a reset waits for its answer arrive after it, in order (%s)"
+   */
+  private heldMessages: HeldMessage[] = [];
   private outboundStreamSeq = new Map<number, number>();
   _outboundStreamsCount = MAX_STREAMS;
   /**local transmission sequence number */
@@ -1592,6 +1611,12 @@ export class SctpAssociation {
           nextExpiry = chunk.expiry;
         }
       }
+      for (const { expiry } of this.heldMessages) {
+        if (expiry === undefined) continue;
+        if (nextExpiry === undefined || expiry < nextExpiry) {
+          nextExpiry = expiry;
+        }
+      }
       if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
     }
   }
@@ -1668,8 +1693,10 @@ export class SctpAssociation {
 
   /** The peer answered our outstanding reset request with Success - Performed. */
   private completeOutgoingReset() {
-    const streamIds = this.reconfigRequest!.streams.slice();
+    const request = this.reconfigRequest!;
+    const streamIds = request.streams.slice();
     for (const streamId of streamIds) this.outboundStreamSeq.delete(streamId);
+    this.forgetOldSequenceNumbers(request);
 
     this.pushEvent({ type: "streamsReset", streamIds, direction: "outgoing" });
 
@@ -1679,8 +1706,46 @@ export class SctpAssociation {
     // Reset RTO backoff on successful reconfiguration
     this.rto = SCTP_RTO_INITIAL;
     this.timerReconfigFailures = 0;
+    // Before the next request, whose boundary (Sender's Last Assigned TSN)
+    // then covers them when it resets one of these streams again.
+    const held = this.heldMessages;
+    this.heldMessages = [];
+    for (const message of held) {
+      this.enqueue(
+        message.id,
+        message.streamId,
+        message.protocol,
+        message.userData,
+        message.expiry,
+        message.maxRetransmits,
+        message.ordered,
+      );
+    }
     if (this.reconfigQueue.length > 0) {
       this.transmitReconfigRequest();
+    } else if (held.length > 0) {
+      this.transmit();
+    }
+  }
+
+  /**
+   * The peer performed `request`, so it has all DATA up to the boundary, but
+   * the SACK for it may be lost. A later FORWARD-TSN must not name the SSN of
+   * such DATA: it would move the expected SSN of the new sequence.
+   * Test: tests/reconfig.test.ts "a FORWARD-TSN after a reset does not name the old SSN of the stream"
+   */
+  private forgetOldSequenceNumbers(request: OutgoingSSNResetRequestParam) {
+    for (const chunk of this.sentQueue) {
+      if (uint32Gt(chunk.tsn, request.lastTsn)) break;
+      // An unordered chunk has no SSN to skip; it is not needed any more.
+      if (request.streams.includes(chunk.streamId)) {
+        chunk.flags |= SCTP_DATA_UNORDERED;
+      }
+    }
+    if (this.forwardTsnChunk) {
+      this.forwardTsnChunk.streams = this.forwardTsnChunk.streams.filter(
+        (entry) => !request.streams.includes(entry[0]),
+      );
     }
   }
 
@@ -2256,6 +2321,11 @@ export class SctpAssociation {
    * `expiry` is an absolute time of the wall clock and `maxRetransmits` an
    * upper bound on retransmissions (PR-SCTP, RFC 3758); undefined is no limit.
    *
+   * On a stream whose reset waits for the peer's answer the message is held
+   * back until then (see `heldMessages`): its lifetime goes on, and it is
+   * `discarded` if the association ends first, as it does when the peer keeps
+   * refusing the reset.
+   *
    * Checks every argument before it changes any state: a call that throws uses
    * no ID, TSN or stream sequence number and queues nothing.
    * Test: tests/pbt/sendInput/sendInputProperty.test.ts "a sent message arrives byte for byte, a rejected one changes nothing"
@@ -2285,6 +2355,46 @@ export class SctpAssociation {
       expiryInput === undefined || Number.isNaN(expiryInput)
         ? undefined
         : expiryInput;
+    const id = this.nextSendId++;
+    if (
+      this.reconfigRequest !== undefined &&
+      this.reconfigRequest.streams.includes(streamId)
+    ) {
+      this.heldMessages.push({
+        id,
+        streamId,
+        protocol,
+        userData,
+        expiry,
+        maxRetransmits,
+        ordered,
+      });
+      if (expiry !== undefined) this.armOutboundExpiry(expiry);
+      return id;
+    }
+    this.enqueue(
+      id,
+      streamId,
+      protocol,
+      userData,
+      expiry,
+      maxRetransmits,
+      ordered,
+    );
+    this.transmit();
+    return id;
+  }
+
+  /** Cuts a message into chunks and gives them their TSNs and SSN. */
+  private enqueue(
+    id: number,
+    streamId: number,
+    protocol: number,
+    userData: Buffer,
+    expiry: number | undefined,
+    maxRetransmits: number | undefined,
+    ordered: boolean,
+  ) {
     const streamSeqNum = ordered
       ? (this.outboundStreamSeq.get(streamId) ?? 0)
       : 0;
@@ -2329,10 +2439,7 @@ export class SctpAssociation {
     // sentQueue), not when the whole outboundQueue drains, so N queued sends
     // do not wake N waiters on every transmit.
     // Test: tests/sendResult.test.ts "a send() resolves when its own message is handed over, not when a later message's transport send completes"
-    const id = this.nextSendId++;
     this.sendWaiters.push({ chunk: lastChunk!, id, done: false });
-    this.transmit();
-    return id;
   }
 
   /** A send() that ends at once. */
@@ -2392,6 +2499,15 @@ export class SctpAssociation {
       // A waiter settled out of order (done) keeps its result.
       if (!waiter.done) this.settleSendWaiter(waiter, SctpSendResult.discarded);
     }
+    const held = this.heldMessages;
+    this.heldMessages = [];
+    for (const { id } of held) {
+      this.pushEvent({
+        type: "sendResult",
+        id,
+        result: SctpSendResult.discarded,
+      });
+    }
   }
 
   /** Whether a transmission has a chunk or control packet to send. */
@@ -2422,7 +2538,7 @@ export class SctpAssociation {
         this.associationState !== SCTP_STATE.COOKIE_WAIT &&
         this.associationState !== SCTP_STATE.COOKIE_ECHOED
       ) {
-        this.outboundExpiryCancel();
+        this.outboundExpiryCancelIfIdle();
         this.pushEvent(FLUSH_EVENT);
       }
       return false;
@@ -2530,7 +2646,7 @@ export class SctpAssociation {
     // A SACK or a window update with nothing to send (the common case for an
     // acknowledgement-only peer) must not build packet objects.
     if (!this.hasPendingTransmission()) {
-      this.outboundExpiryCancel();
+      this.outboundExpiryCancelIfIdle();
       this.roundEnded = true;
       this.pushEvent(FLUSH_EVENT);
       return false;
@@ -2559,7 +2675,7 @@ export class SctpAssociation {
       // Send the FORWARD-TSN in the next round.
       if (this.forwardTsnPending) this.transmitRequested = true;
     }
-    if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
+    this.outboundExpiryCancelIfIdle();
     this.pushEvent(FLUSH_EVENT);
   }
 
@@ -2951,7 +3067,7 @@ export class SctpAssociation {
     }
     this.sendDirect(chunks, SctpPacketKind.cookieEcho);
     if (this.isStopped) return;
-    if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
+    this.outboundExpiryCancelIfIdle();
     this.pushEvent(FLUSH_EVENT);
   }
 
@@ -3255,7 +3371,8 @@ export class SctpAssociation {
    * Abandons every expired message still in outboundQueue, wherever it is.
    * Chunks stay in place so TSN order is kept: transmit() moves them to
    * sentQueue unsent when they reach the head, and FORWARD-TSN skips them.
-   * Their send() resolves now, without waiting for earlier messages.
+   * Their send() resolves now, without waiting for earlier messages. An
+   * expired message in heldMessages has no TSN yet and is just dropped.
    */
   private outboundExpiryExpired() {
     this.outboundExpiryCancel();
@@ -3283,8 +3400,36 @@ export class SctpAssociation {
         this.settleSendWaiter(waiter, SctpSendResult.abandoned);
       }
     }
+    if (this.heldMessages.length > 0) {
+      const held = this.heldMessages;
+      this.heldMessages = [];
+      for (const message of held) {
+        const { expiry } = message;
+        if (expiry !== undefined && expiry <= now) {
+          this.pushEvent({
+            type: "sendResult",
+            id: message.id,
+            result: SctpSendResult.abandoned,
+          });
+          continue;
+        }
+        this.heldMessages.push(message);
+        if (
+          expiry !== undefined &&
+          (nextExpiry === undefined || expiry < nextExpiry)
+        ) {
+          nextExpiry = expiry;
+        }
+      }
+    }
     if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
     this.transmit();
+  }
+
+  /** Once no message that may expire waits to be sent. */
+  private outboundExpiryCancelIfIdle() {
+    if (this.outboundQueue.length > 0 || this.heldMessages.length > 0) return;
+    this.outboundExpiryCancel();
   }
 
   private outboundExpiryCancel() {

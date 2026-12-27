@@ -4,8 +4,14 @@
  * baseline`), over a path that loses, repeats and reorders packets. Whatever
  * both sides send reliably arrives once, unchanged and, if ordered, in order;
  * what has a limit arrives in order or not at all; every send of the facade
- * ends with one result; stream resets are reported on both sides; damaged and
+ * ends with one result; stream resets are reported on both sides, also when
+ * messages are sent on the stream before the reset completes; damaged and
  * foreign packets change nothing.
+ *
+ * An association gives up after a number of lost packets in a row, and backs
+ * off up to a minute. That is correct but not what this test is about, so the
+ * handshake loses at most HANDSHAKE_LOSSES packets and the path stops losing
+ * packets before the deliveries are checked.
  *
  * CI defaults: 60 seeds, 40 steps. Variables: WERIFT_NATIVE_SCTP_INTEROP_SEED,
  * _SEEDS, _STEPS.
@@ -46,6 +52,7 @@ const STREAMS = [
   { ordered: true, lifetime: 80 },
 ];
 const RELIABLE = [0, 1, 2];
+const HANDSHAKE_LOSSES = 3;
 
 type Message = { streamId: number; number: number; text: string };
 
@@ -72,6 +79,10 @@ class World {
   readonly resets = { native: [] as string[], js: [] as string[] };
   readonly results = new Map<number, string[]>();
   readonly sendIds: number[] = [];
+  /** Streams the facade was asked to reset, until it reports the reset. */
+  readonly resetting = new Set<number>();
+  /** How many packets the path may still lose. */
+  lossesLeft = HANDSHAKE_LOSSES;
   errors = 0;
   private readonly flying: { at: number; order: number; run: () => void }[] =
     [];
@@ -133,7 +144,8 @@ class World {
         order: this.order++,
         run: () => deliver(data),
       });
-    if (random.chance(this.path.loss)) {
+    if (random.chance(this.path.loss) && this.lossesLeft > 0) {
+      this.lossesLeft--;
       count("lost");
       return;
     }
@@ -177,6 +189,9 @@ class World {
         break;
       case "streamReset":
         this.resets.native.push(`${output.direction} ${output.streamId}`);
+        if (output.direction === "outgoing") {
+          this.resetting.delete(output.streamId);
+        }
         break;
       case "error":
         this.errors++;
@@ -196,17 +211,41 @@ class World {
     });
     const { ordered, lifetime, maxRetransmits } = STREAMS[streamId];
     if (side === "native") {
+      if (this.resetting.has(streamId)) count("nativeSendDuringReset");
       const id = this.native.send(streamId, PPID, data, STREAMS[streamId]);
       expect(id).toBeGreaterThan(0);
       this.sendIds.push(id);
       this.carry();
       return;
     }
+    if (this.js.reconfigRequest?.streams.includes(streamId)) {
+      count("jsSendDuringReset");
+    }
     void this.js.send(streamId, PPID, data, {
       ordered,
       expiry: lifetime === undefined ? undefined : Date.now() + lifetime,
       maxRetransmits,
     });
+  }
+
+  async reset(side: "native" | "js", streamId: number) {
+    if (side === "native") {
+      this.resetting.add(streamId);
+      expect(this.native.resetStreams([streamId])).toBe(0);
+      this.carry();
+      return;
+    }
+    this.js.reconfigQueue.push(streamId);
+    await this.js.transmitReconfigRequest();
+  }
+
+  /** Long enough for everything to arrive, at last without loss. */
+  async settle() {
+    const { loss } = this.path;
+    await this.pass(60_000);
+    this.path.loss = 0;
+    await this.pass(300_000);
+    this.path.loss = loss;
   }
 
   async pass(ms: number) {
@@ -283,8 +322,19 @@ describe(
           expect(world.states.native).toEqual(["connecting", "connected"]);
           expect(js.state).toBe("connected");
 
-          // Act: 両側から、種類と大きさを混ぜて送る
+          world.lossesLeft = Number.POSITIVE_INFINITY;
+
+          // Act: 両側から、種類と大きさを混ぜて送る。途中で stream をリセットし、
+          // その完了を待たずに送り続ける
+          const asked: ["native" | "js", number][] = [];
           for (let step = 0; step < steps; step++) {
+            if (random.chance(0.15)) {
+              const side = random.pick(["native", "js"] as const);
+              const streamId = random.int(0, STREAMS.length);
+              asked.push([side, streamId]);
+              await world.reset(side, streamId);
+              if (random.chance(0.5)) world.send(side, streamId, 100);
+            }
             const messages = random.chance(0.2) ? random.int(2, 12) : 1;
             for (let i = 0; i < messages; i++) {
               world.send(
@@ -297,21 +347,28 @@ describe(
             }
             await world.pass(random.pick([0, 1, 10, 30, 120, 1_100]));
           }
-          await world.pass(300_000);
+          await world.settle();
+
+          // Assert: 頼んだリセットは、両側に通知されている
+          for (const [side, streamId] of asked) {
+            const other = side === "native" ? "js" : "native";
+            expect(world.resets[side]).toContain(`outgoing ${streamId}`);
+            expect(world.resets[other]).toContain(`incoming ${streamId}`);
+          }
 
           // Assert: 信頼性のあるものは 1 回ずつ、制限のあるものは順序を保って届く
-          expectDelivered(world, "before the resets");
+          expectDelivered(world, "with resets on the way");
 
           // Act: それぞれが 1 本ずつ stream をリセットし、終わってからまた送る
-          expect(native.resetStreams([0])).toBe(0);
-          world.carry();
-          js.reconfigQueue.push(1);
-          await js.transmitReconfigRequest();
-          await world.pass(300_000);
+          world.resets.native.length = 0;
+          world.resets.js.length = 0;
+          await world.reset("native", 0);
+          await world.reset("js", 1);
+          await world.settle();
           for (const side of ["native", "js"] as const) {
             for (const streamId of RELIABLE) world.send(side, streamId, 2_000);
           }
-          await world.pass(300_000);
+          await world.settle();
 
           // Assert: リセットは両側に通知され、その後のメッセージも届く。受けた側は、
           // 自分も送っていた stream なら自分の向きもリセットする（RFC 8831）
@@ -365,6 +422,8 @@ describe(
         "abandoned",
         "gaveUp",
         "mirrored",
+        "nativeSendDuringReset",
+        "jsSendDuringReset",
       ]) {
         expect(covered[what] ?? 0, what).toBeGreaterThan(0);
       }

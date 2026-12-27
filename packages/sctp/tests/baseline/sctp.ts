@@ -1,6 +1,6 @@
 // Frozen copy of packages/sctp/src/sctp.ts at a05d1807e, before the association
 // became a Sans-I/O state machine. The oracle of tests/pbt/associationOracle and
-// tests/pbt/bundleOracle, and the old peer of native/tests/pbt/sctpPeer. Only the
+// tests/pbt/bundleOracle, and the old peer of native/tests/pbt/sctpInterop. Only the
 // import paths differ. Change it only to repeat an intended protocol change.
 import { createHmac, randomBytes } from "crypto";
 
@@ -482,6 +482,12 @@ export class SCTP {
     /** Callback delivery (internal sendWithCallback) settles in a microtask. */
     deferred?: boolean;
   }>();
+  /** Repeated from src: sends on a stream whose reset is unanswered. */
+  private heldMessages: {
+    expiry: number | undefined;
+    enqueue: () => void;
+    settle: (result: SctpSendResult) => void;
+  }[] = [];
   private outboundStreamSeq: { [streamId: number]: number } = {};
   _outboundStreamsCount = MAX_STREAMS;
   /**local transmission sequence number */
@@ -1247,6 +1253,10 @@ export class SCTP {
           nextExpiry = chunk.expiry;
         }
       }
+      for (const { expiry } of this.heldMessages) {
+        if (expiry === undefined) continue;
+        nextExpiry = Math.min(nextExpiry ?? expiry, expiry);
+      }
       if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
     }
   }
@@ -1321,10 +1331,23 @@ export class SCTP {
 
   /** The peer answered our outstanding reset request with Success - Performed. */
   private async completeOutgoingReset() {
-    const streamIds = this.reconfigRequest!.streams.map((streamId) => {
+    const request = this.reconfigRequest!;
+    const streamIds = request.streams.map((streamId) => {
       delete this.outboundStreamSeq[streamId];
       return streamId;
     });
+    // Repeated from src: no FORWARD-TSN names the old SSNs any more.
+    for (const chunk of this.sentQueue) {
+      if (uint32Gt(chunk.tsn, request.lastTsn)) break;
+      if (streamIds.includes(chunk.streamId)) {
+        chunk.flags |= SCTP_DATA_UNORDERED;
+      }
+    }
+    if (this.forwardTsnChunk) {
+      this.forwardTsnChunk.streams = this.forwardTsnChunk.streams.filter(
+        ([streamId]) => !streamIds.includes(streamId),
+      );
+    }
 
     this.onReconfigStreams.execute(streamIds, "outgoing");
 
@@ -1334,8 +1357,13 @@ export class SCTP {
     // Reset RTO backoff on successful reconfiguration
     this.rto = SCTP_RTO_INITIAL;
     this.timerReconfigFailures = 0;
+    const held = this.heldMessages;
+    this.heldMessages = [];
+    for (const message of held) message.enqueue();
     if (this.reconfigQueue.length > 0) {
       await this.transmitReconfigRequest();
+    } else if (held.length > 0) {
+      await this.transmit();
     }
   }
 
@@ -2006,6 +2034,43 @@ export class SCTP {
       else resolve(SctpSendResult.sent);
       return;
     }
+    const enqueue = () =>
+      this.enqueueChunks(
+        streamId,
+        protocol,
+        userData,
+        expiry,
+        maxRetransmits,
+        ordered,
+        resolve,
+        deferred,
+      );
+    if (this.reconfigRequest?.streams.includes(streamId)) {
+      const waiter = { resolve, deferred };
+      this.heldMessages.push({
+        expiry,
+        enqueue,
+        settle: (result) => this.settleSendWaiter(waiter, result),
+      });
+      if (expiry !== undefined) this.armOutboundExpiry(expiry);
+      return;
+    }
+    enqueue();
+    // A send() rejects only when the transmit() it started fails (an
+    // already-running one belongs to another send); await it otherwise.
+    this.transmit(onTransmitError);
+  }
+
+  private enqueueChunks(
+    streamId: number,
+    protocol: number,
+    userData: Buffer,
+    expiry: number | undefined,
+    maxRetransmits: number | undefined,
+    ordered: boolean | undefined,
+    resolve: (result: SctpSendResult) => void,
+    deferred: boolean,
+  ) {
     const streamSeqNum = ordered ? this.outboundStreamSeq[streamId] || 0 : 0;
 
     const fragments = Math.ceil(userData.length / this.maxPayloadSize);
@@ -2053,9 +2118,6 @@ export class SCTP {
       resolve,
       deferred,
     });
-    // A send() rejects only when the transmit() it started fails (an
-    // already-running one belongs to another send); await it otherwise.
-    this.transmit(onTransmitError);
   }
 
   /**
@@ -2120,6 +2182,9 @@ export class SCTP {
       // A waiter settled out of order (done) keeps its result.
       if (!waiter.done) this.settleSendWaiter(waiter, SctpSendResult.discarded);
     }
+    const held = this.heldMessages;
+    this.heldMessages = [];
+    for (const message of held) message.settle(SctpSendResult.discarded);
   }
 
   /** Whether transmitOnce() has a chunk or control packet to send. */
@@ -2149,7 +2214,7 @@ export class SCTP {
         this.associationState !== SCTP_STATE.COOKIE_WAIT &&
         this.associationState !== SCTP_STATE.COOKIE_ECHOED
       ) {
-        this.outboundExpiryCancel();
+        this.outboundExpiryCancelIfIdle();
         this.flush.execute();
       }
       return;
@@ -2239,7 +2304,7 @@ export class SCTP {
       // A SACK or a window update with nothing to send (the common case for an
       // acknowledgement-only peer) must not build packet objects.
       if (!this.hasPendingTransmission()) {
-        this.outboundExpiryCancel();
+        this.outboundExpiryCancelIfIdle();
         this.flush.execute();
         return;
       }
@@ -2360,7 +2425,7 @@ export class SCTP {
         // Send the FORWARD-TSN in the next round of transmit().
         if (this.forwardTsnPending) this.transmitRequested = true;
       }
-      if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
+      this.outboundExpiryCancelIfIdle();
       this.flush.execute();
     } catch (error) {
       if (!this.transmitSuspended) {
@@ -2682,7 +2747,7 @@ export class SCTP {
       this.cancelStartIfPermissionRevoked(err);
     }
     if (this.isStopped) return;
-    if (this.outboundQueue.length === 0) this.outboundExpiryCancel();
+    this.outboundExpiryCancelIfIdle();
     this.flush.execute();
   }
 
@@ -3104,6 +3169,16 @@ export class SCTP {
         this.settleSendWaiter(waiter, SctpSendResult.abandoned);
       }
     }
+    this.heldMessages = this.heldMessages.filter((message) => {
+      const { expiry } = message;
+      if (expiry === undefined) return true;
+      if (expiry <= now) {
+        message.settle(SctpSendResult.abandoned);
+        return false;
+      }
+      nextExpiry = Math.min(nextExpiry ?? expiry, expiry);
+      return true;
+    });
     if (nextExpiry !== undefined) this.armOutboundExpiry(nextExpiry);
     const sending = this.transmit();
     if (sending) {
@@ -3112,6 +3187,11 @@ export class SCTP {
       });
     }
   };
+
+  private outboundExpiryCancelIfIdle() {
+    if (this.outboundQueue.length > 0 || this.heldMessages.length > 0) return;
+    this.outboundExpiryCancel();
+  }
 
   private outboundExpiryCancel() {
     if (this.outboundExpiryHandle) {

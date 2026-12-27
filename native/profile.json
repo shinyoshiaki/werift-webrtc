@@ -237,7 +237,7 @@
       "symbol": "werift_sctp_reset_streams",
       "params": [["id", "f64"], ["now_ms", "f64"], ["stream_ids", "bytes"]],
       "returns": "f64",
-      "doc": "Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another."
+      "doc": "Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another. A message queued on such a stream before the peer agreed waits until then and arrives after the reset."
     },
     {
       "export": "sctpTimer",
