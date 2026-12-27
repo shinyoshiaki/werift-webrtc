@@ -12,7 +12,7 @@ Only two source files differ: `receiver/statistics.ts` and `receiver/receiverTwc
 
 - **#994, extended during review**: the transit difference is a signed 32-bit value, and `jitter_q4` is divided instead of shifted. Jitter no longer goes negative after a timestamp wrap, a long idle period or a difference of exactly 2^31. Before, serializing the Receiver Report could throw a `RangeError`.
 - **#993**: feedback is sent at the same points with the same range; only the cost per arrival changes.
-- **#997**: each delta is measured from the time the peer reconstructs and rounded to the nearest 250 µs tick. The error stays within 125 µs instead of accumulating. This changes the delta values the sender's bandwidth estimation receives.
+- **#997**: each delta is measured from the time the peer reconstructs and rounded to the nearest 250 µs tick. For deltas that fit int16, the error stays within 125 µs instead of accumulating. This changes the delta values the sender's bandwidth estimation receives.
 - **#992 / #995**: `develop` gained its own implementation of the same improvements while this branch was open, and the merge kept that one. Only their tests remain in this diff.
 
 `changelog.md` and the README describe the jitter and TWCC changes.
@@ -21,7 +21,7 @@ Only two source files differ: `receiver/statistics.ts` and `receiver/receiverTwc
 
 - Unit tests for the jitter wrap, long idle periods, 2^31 differences, TWCC counting and TWCC receive times
 - Property test `receiverJitter`: the jitter matches a BigInt reference model and fits a Receiver Report
-- Property test in `receiver`: receive times read back from the serialized feedback are within 125 µs over sub-tick gaps, reordering, losses, duplicates, both wraps and gaps beyond the int16 delta range
+- Property test in `receiver`: receive times read back from the serialized feedback are within 125 µs whenever the delta fits int16, over sub-tick gaps, reordering, losses, duplicates and both wraps; a larger gap is clamped and the rest is carried into the following deltas
 
 ### Known limits, unchanged from `develop`
 

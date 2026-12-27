@@ -117,9 +117,9 @@ develop に対するソースの変更は `statistics.ts` と `receiverTwcc.ts` 
 - 一周した直後の早着と遅着: [packages/webrtc/tests/media/statistics.test.ts:71](review-diff:packages/webrtc/tests/media/statistics.test.ts:71)
 - 6〜27 時間の無送信: [packages/webrtc/tests/media/statistics.test.ts:98](review-diff:packages/webrtc/tests/media/statistics.test.ts:98)
 - 差がちょうど 2^31: [packages/webrtc/tests/media/statistics.test.ts:144](review-diff:packages/webrtc/tests/media/statistics.test.ts:144)
-- 桁あふれのない BigInt の計算と毎回照合する PBT（ランダム入力のテスト）: [packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:107](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:58)
+- 桁あふれのない BigInt の計算と毎回照合する PBT（ランダム入力のテスト）: [packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:58](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:58)
 
-**差分の読み順**: [statistics.ts:60](review-diff:packages/webrtc/src/media/receiver/statistics.ts:60) → [statistics.ts:88](review-diff:packages/webrtc/src/media/receiver/statistics.ts:88) → [statistics.test.ts:71](review-diff:packages/webrtc/tests/media/statistics.test.ts:71) → [PBT の参照モデル:30](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:27) → [suites.ts:427](review-diff:packages/webrtc/tests/pbt/suites.ts:429)
+**差分の読み順**: [statistics.ts:60](review-diff:packages/webrtc/src/media/receiver/statistics.ts:60) → [statistics.ts:88](review-diff:packages/webrtc/src/media/receiver/statistics.ts:88) → [statistics.test.ts:71](review-diff:packages/webrtc/tests/media/statistics.test.ts:71) → [PBT の参照モデル:27](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:27) → [suites.ts:429](review-diff:packages/webrtc/tests/pbt/suites.ts:429)
 
 ## 2章 TWCC の未報告パケットをカウンタで数える（#993）
 
