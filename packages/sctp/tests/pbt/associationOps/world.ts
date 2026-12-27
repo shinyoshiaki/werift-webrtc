@@ -147,7 +147,9 @@ export function runOperations(
             self.closed = true;
             // Events are taken before packets: an ABORT, or a SACK of the
             // turn a timer then closed in (seed 66474), is still to come.
-            self.queuedAtClose = (association as any).directPackets.length;
+            const { firstDirectPacket, directPackets } = association as any;
+            self.queuedAtClose =
+              (firstDirectPacket ? 1 : 0) + directPackets.length;
           }
           if (event.state === "connected") self.connected = true;
         } else if (event.type === "sendResult") {

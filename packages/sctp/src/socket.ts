@@ -57,12 +57,10 @@ const SCTPConnectionStates = [
 /**
  * Resolves once every microtask queued so far, and the ones they queue, ran:
  * what happens anyway between two datagrams. A `nextTick` callback set from
- * synchronous code runs before the microtasks, hence the first await.
+ * synchronous code runs before the microtasks, hence the microtask first.
  */
-const microtasksDrained = async () => {
-  await undefined;
-  await new Promise<void>((resolve) => nextTick(resolve));
-};
+const microtasksDrained = () =>
+  new Promise<void>((resolve) => queueMicrotask(() => nextTick(resolve)));
 
 const ignore = () => {};
 
@@ -100,6 +98,7 @@ const toNumber = (value: unknown): number => {
 
 /** Who waits for the `sendResult` event of a send. */
 interface SendCallback {
+  readonly id: number;
   readonly resolve: (result: SctpSendResult) => void;
   /** The result is reported in a microtask (sendWithCallback). */
   readonly deferred: boolean;
@@ -111,7 +110,7 @@ interface SendCallback {
  * first exception.
  */
 interface Outcome {
-  pending: Promise<unknown>[];
+  pending: Promise<void>[];
   /** Thrown by a subscriber, or by `onSackReceived`. */
   listenerError?: HeldError;
   /** Thrown while a transmission ran. */
@@ -147,9 +146,14 @@ export class SCTP {
   onSackReceived: () => void | Promise<void> = () => {};
 
   private readonly association: SctpAssociation;
+  /** The send that runs now: most get their result before it returns. */
+  private currentSend?: SendCallback;
+  /** The other sends that wait for their result, by ID. */
   private readonly sendCallbacks = new Map<number, SendCallback>();
   /** Of the operation that runs now; undefined while it left nothing. */
   private outcome?: Outcome;
+  /** An operation runs: one inside it leaves the timers to it. */
+  private operating = false;
   /** continueTransmission() runs the association: it awaits the next send. */
   private continuing = false;
   /** The send continueTransmission() awaits next. */
@@ -358,7 +362,9 @@ export class SCTP {
    */
   private operate(operation: () => void): Outcome | undefined {
     const outer = this.outcome;
+    const nested = this.operating;
     this.outcome = undefined;
+    this.operating = true;
     try {
       operation();
       return this.outcome;
@@ -368,7 +374,8 @@ export class SCTP {
       throw error;
     } finally {
       this.outcome = outer;
-      this.schedule();
+      this.operating = nested;
+      if (!nested) this.schedule();
     }
   }
 
@@ -385,10 +392,12 @@ export class SCTP {
     return this.outcome;
   }
 
-  /** Lets the caller of the current operation wait for `pending`. */
-  private leavePending(pending: Promise<unknown>) {
-    // Whoever does not wait for it must not get an unhandled rejection.
-    pending.catch(ignore);
+  /**
+   * Lets the caller of the current operation wait for `pending`. Every caller
+   * of {@link operate} handles its rejection in the same turn (settle, logHeld,
+   * reportOutcome), so none is reported as unhandled.
+   */
+  private leavePending(pending: Promise<void>) {
     this.currentOutcome().pending.push(pending);
   }
 
@@ -421,21 +430,21 @@ export class SCTP {
   }
 
   /** Waits for the sends in `outcome` and throws its first exception. */
-  private async settle(outcome: Outcome | undefined): Promise<void> {
-    if (!outcome) return;
+  private settle(outcome: Outcome | undefined): Promise<void> {
+    if (!outcome) return Promise.resolve();
     const failure = this.failureOf(outcome);
-    if (failure) throw failure.error;
+    if (failure) return Promise.reject(failure.error);
     const { pending } = outcome;
-    if (pending.length > 1) {
-      let thrown = false;
-      for (const each of pending) {
-        each.catch((error) => {
-          if (thrown) logUnthrown(error);
-          thrown = true;
-        });
-      }
+    // Nearly every packet comes here with one send: no promise around it.
+    if (pending.length === 1) return pending[0];
+    let thrown = false;
+    for (const each of pending) {
+      each.catch((error) => {
+        if (thrown) logUnthrown(error);
+        thrown = true;
+      });
     }
-    await Promise.all(pending);
+    return Promise.all(pending).then(ignore);
   }
 
   // # outputs of the association
@@ -447,7 +456,9 @@ export class SCTP {
   private takeOutputs() {
     const { association } = this;
     for (;;) {
-      this.takeEvents();
+      if (association.hasEvent) this.takeEvents();
+      // Asked first: most calls come for an event alone.
+      if (!association.hasPacketWork) return;
       let packet: Buffer | undefined;
       try {
         packet = association.pollPacket();
@@ -457,10 +468,8 @@ export class SCTP {
       }
       if (packet) {
         const kind = association.polledPacketKind;
-        this.takeEvents();
+        if (association.hasEvent) this.takeEvents();
         this.sendPacket(packet, kind);
-      } else if (!association.hasEvent) {
-        return;
       }
     }
   }
@@ -526,13 +535,19 @@ export class SCTP {
   }
 
   private settleSend(id: number, result: SctpSendResult) {
-    const callback = this.sendCallbacks.get(id);
-    if (!callback) return;
-    this.sendCallbacks.delete(id);
-    if (callback.deferred) {
-      queueMicrotask(() => callback.resolve(result));
+    let callback = this.currentSend;
+    if (callback?.id === id) {
+      this.currentSend = undefined;
     } else {
-      callback.resolve(result);
+      callback = this.sendCallbacks.get(id);
+      if (!callback) return;
+      this.sendCallbacks.delete(id);
+    }
+    const { resolve } = callback;
+    if (callback.deferred) {
+      queueMicrotask(() => resolve(result));
+    } else {
+      resolve(result);
     }
   }
 
@@ -551,7 +566,14 @@ export class SCTP {
       } else {
         this.leavePending(this.continueTransmission(sending));
       }
-    } else if (!isImmediateUdpSend(sending)) {
+    } else if (isImmediateUdpSend(sending)) {
+      return;
+    } else if (kind === SctpPacketKind.sack) {
+      // A lost SACK is only logged: nobody waits for it.
+      sending.catch((error) => {
+        this.association.packetFailed(kind, toError(error));
+      });
+    } else {
       this.leavePending(
         sending.catch((error) => {
           const outcome = this.operate(() => {
@@ -581,20 +603,25 @@ export class SCTP {
       } catch (error) {
         association.packetFailed(SctpPacketKind.transmission, toError(error));
       }
-      const outcome = this.operate(() => {
-        association.packetSent();
-        this.continuing = true;
-        this.takeOutputs();
-        this.continuing = false;
-      });
-      const next = failure || !outcome ? undefined : this.failureOf(outcome);
-      if (!next) this.logHeld(outcome);
-      failure ??= next;
+      const outcome = this.operate(this.transmitNext);
+      if (outcome) {
+        const next = failure ? undefined : this.failureOf(outcome);
+        if (!next) this.logHeld(outcome);
+        failure ??= next;
+      }
       sending = this.continuedSend;
       this.continuedSend = undefined;
     }
     if (failure) throw failure.error;
   }
+
+  /** The operation of continueTransmission(): one for all packets. */
+  private readonly transmitNext = () => {
+    this.association.packetSent();
+    this.continuing = true;
+    this.takeOutputs();
+    this.continuing = false;
+  };
 
   // # time
 
@@ -634,10 +661,10 @@ export class SCTP {
 
   private readonly turnEnded = () => {
     this.turnEnd = undefined;
-    this.reportTimerOutcome(
-      this.operate(() => this.association.handleTurnEnd()),
-    );
+    this.reportTimerOutcome(this.operate(this.sendOwedSack));
   };
+
+  private readonly sendOwedSack = () => this.association.handleTurnEnd();
 
   private readonly timerFired = () => {
     this.timer = undefined;
@@ -685,27 +712,32 @@ export class SCTP {
     packet: PartlyReceivedPacket,
     first: Outcome | undefined,
   ): Promise<void> {
-    const outcomes = [first];
+    const outcomes: Outcome[] = [];
+    let outcome = first;
     let rest: PartlyReceivedPacket | undefined = packet;
     try {
-      while (rest) {
+      for (;;) {
+        if (outcome) {
+          // Settled only after the last chunk; no unhandled rejection until then.
+          for (const pending of outcome.pending) pending.catch(ignore);
+          outcomes.push(outcome);
+        }
+        if (!rest) break;
         const next: PartlyReceivedPacket = rest;
         await microtasksDrained();
-        outcomes.push(
-          this.operate(() => {
-            rest = this.association.resumeReceive(next);
-          }),
-        );
+        outcome = this.operate(() => {
+          rest = this.association.resumeReceive(next);
+        });
       }
     } catch (error) {
       for (const outcome of outcomes) this.logHeld(outcome);
       throw error;
     }
-    for (const [index, outcome] of outcomes.entries()) {
+    for (let i = 0; i < outcomes.length; i++) {
       try {
-        await this.settle(outcome);
+        await this.settle(outcomes[i]);
       } catch (error) {
-        for (const later of outcomes.slice(index + 1)) this.logHeld(later);
+        for (const later of outcomes.slice(i + 1)) this.logHeld(later);
         throw error;
       }
     }
@@ -763,7 +795,8 @@ export class SCTP {
         options.expiry,
         options.maxRetransmits,
         options.ordered,
-        { resolve, deferred: false },
+        resolve,
+        false,
         reject,
       );
     });
@@ -800,7 +833,8 @@ export class SCTP {
       expiry,
       maxRetransmits,
       ordered,
-      { resolve: onResult, deferred: true },
+      onResult,
+      true,
       onError,
     );
   };
@@ -813,7 +847,8 @@ export class SCTP {
     expiry: number | undefined,
     maxRetransmits: number | undefined,
     ordered: boolean | undefined,
-    callback: SendCallback,
+    resolve: (result: SctpSendResult) => void,
+    deferred: boolean,
     onTransmitError: (error: unknown) => void,
   ) {
     const userData = toPayload(message);
@@ -822,7 +857,11 @@ export class SCTP {
       maxRetransmits == undefined ? undefined : Number(maxRetransmits);
     // The result can come before send() returns the ID.
     const id = this.association.nextSendId;
-    this.sendCallbacks.set(id, callback);
+    const callback: SendCallback = { id, resolve, deferred };
+    // A send() inside the operation of another one (a subscriber sends).
+    const outer = this.currentSend;
+    if (outer) this.sendCallbacks.set(outer.id, outer);
+    this.currentSend = callback;
     let outcome: Outcome | undefined;
     try {
       outcome = this.operate(() => {
@@ -836,8 +875,13 @@ export class SCTP {
         );
       });
     } catch (error) {
+      if (this.currentSend === callback) this.currentSend = undefined;
       this.sendCallbacks.delete(id);
       throw error;
+    }
+    if (this.currentSend === callback) {
+      this.currentSend = undefined;
+      this.sendCallbacks.set(id, callback);
     }
     if (!outcome) return;
     // A send() rejects only when the transmission it started fails (an

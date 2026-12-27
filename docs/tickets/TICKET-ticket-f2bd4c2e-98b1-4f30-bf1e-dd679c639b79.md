@@ -260,7 +260,7 @@ I/O 層が守る順序は 1 つにまとめる。
 | `sans-io:scriptc` | 成功（229 件、実行の検査を含む）。修正前の `queue.ts` では、common の 1 件と sctp の 3 件が SC4013 で失敗することを確認 |
 | 変更前との比較（`associationOracle`） | 24,000 シードで一致。sctp の `pbt:deep` も失敗 0 件 |
 | `test:interop-develop`、`npm run e2e` | 成功（161 件、137 件） |
-| `benchmark/compare.ts`（5 組） | dc-small -17.7%、dc-bulk -6.0%（負荷が高く揺れは大きい） |
+| `benchmark/compare.ts`（5 組） | dc-small -17.7%、dc-bulk -6.0%（負荷が高く揺れは大きい）。その後の測り直しでは再現せず、回帰を直した（「打開策」の「JS の CPU の回帰」） |
 | `native:check`、`native:smoke`（C・Rust・Kotlin・Swift）、`native:package -- android`、`cargo fmt`、`cargo clippy` | 成功 |
 | ABI 越しの SCTP と JS の `SCTP`（`sctpInterop`） | 7,560 シードで成功（現在の実装と変更前の複製の両方） |
 | セッションの作成と破棄 1,000 回 | RSS の増加なし（-48 KiB） |
@@ -373,6 +373,50 @@ Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.
 
 レビュー 4 回目の対応に書いた「信頼性ありのメッセージが `sent` のまま届かない」3 件は、レビュー 5 回目が信頼性ありに絞った 600,000 シードで違反 0 件だったと報告している。再送制限か期限による正しい破棄だった可能性が高い（こちらでは再実行していない）。
 
+#### JS の CPU の回帰
+
+打開策の後の `ce95aa9ee` で `benchmark/compare.ts` を測り直すと、dc-small の悪化が 2 回とも 5% を超えた。原因は最初の分割（`2b8be0e44`）からあり、パケットごとに増えた割り当てと処理だった。datagram、timer、immediate の数は変更前と同じである。
+
+| ファイル | 直したこと |
+| --- | --- |
+| `sctp.ts` | 出力の 1 件目を配列に入れずに持つ。`nextTimerAt` のループをなくす。時刻はパケットか SACK ごとに 1 回だけ読む。途中の fragment では、組み立ての走査をしない |
+| `socket.ts` | パケットごとの Promise と closure、送信ごとの Map への出し入れを減らす。入れ子の処理で timer を設定し直さない |
+
+公開 API は変えていない。fragment の走査を省いたので、5 個の fragment の全 120 通りの順序を調べるテスト（`tests/reassembly.test.ts`）を足した。条件をわざと壊すと失敗する。
+
+`benchmark/compare.ts` の結果（各回 5 組の中央値、変更前は `a05d1807e`）:
+
+| 測ったコード | dc-small（CPU µs / 件） | dc-bulk（CPU ms / MB） | load average（1 / 5 / 15 分、開始 → 終了） |
+| --- | --- | --- | --- |
+| `ce95aa9ee`、1 回目 | 101.99 → 109.65（+7.5%） | 39.15 → 40.74（+4.1%） | 8.89 / 11.86 / 18.67 → 22.89 / 17.48 / 18.90 |
+| `ce95aa9ee`、2 回目 | 101.32 → 111.94（+10.5%） | 42.17 → 43.39（+2.9%） | 27.43 / 18.62 / 19.25 → 39.00 / 27.66 / 22.65 |
+| 修正の途中、1 回目 | 49.2 → 87.2（+77.2%。変更前の値も 35〜81 と揺れた） | 41.32 → 42.98（+4.0%） | 21.08 / 15.50 / 16.82 → 22.47 / 16.86 / 16.68 |
+| 修正の途中、2 回目 | 106.39 → 109.31（+2.7%） | 41.65 → 44.5（+6.8%） | 36.27 / 33.76 / 26.25 → 31.19 / 33.01 / 28.33 |
+| 修正の途中、3 回目（コードは 2 回目と同じ） | 64.88 → 58.65（-9.6%） | 40.47 → 43.86（+8.4%） | 6.24 / 21.80 / 24.97 → 20.58 / 16.94 / 21.37 |
+| **最終のコード** | **83.57 → 77.14（-7.7%）** | **41.1 → 42.26（+2.8%）** | 14.81 / 21.35 / 23.41 → 20.28 / 18.27 / 21.07 |
+
+最終のコードは、両方の条件で悪化 5% 以内に入った。ただし最終のコードで測ったのは 1 回で、dc-small は同じコードでも回ごとに 10% 以上揺れる。速くなったとは言えない。
+
+揺れを減らすため、変更前と後を同時に動かす比較も補助として行った。
+
+| 条件 | 修正前 | 修正後 |
+| --- | --- | --- |
+| dc-small | +8.1% | +6.1%（95% 区間 4.1〜8.2）。別の測り方では +3.7% |
+| dc-bulk | +5.6〜6.6%（修正の途中） | +0.9%（95% 区間 -1.7〜3.6。最後の、時刻の読み取りを減らす変更の前） |
+
+dc-small には約 4〜6% の悪化が残っていて、5% の線の上にあると見ている。
+
+| 検証（回帰の修正の後） | 結果 |
+| --- | --- |
+| `type`、`doc:check`、`sans-io:scriptc`、`native:check`、`native:smoke`（C・Rust・Kotlin） | 成功 |
+| `packages/sctp` の全テスト（`--retry=0`） | 成功（3,199 件） |
+| `test:small` | 成功。時間の上限のため、webrtc は 3 つに分けて実行した。1 件（足したコメントのテストへのリンク）が失敗し、直してそのファイルだけを再実行した |
+| `test:interop-develop`、`npm run e2e` | 成功（161 件、137 件） |
+| sctp の `pbt:deep` | 失敗 0 件。最初の実行では `associationOracle` の 1 組（シード 53〜65）が、テストを 1 件も実行せずに異常終了した。エラーの内容が残っておらず、原因は特定していない。単独の再実行は成功し、同じ組の 60 回と `pbt:deep` の 17 回でも再発しなかった |
+| 大きめの探索 | `associationOps` 40,000 シード、`associationOracle` 6,000 シードで失敗 0 件 |
+
+次の表は、回帰を直す前の `ce95aa9ee` までのコードでの結果である。
+
 | 検証（打開策の後） | 結果 |
 | --- | --- |
 | `type`、`test:small`、`packages/sctp` の全テスト（`--retry=0`）、sctp の `pbt:deep`、`doc:check`、webrtc の `build` と `test:types` | 成功 |
@@ -380,4 +424,6 @@ Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.
 | `native:smoke`（C・Rust・Kotlin と Swift）、`native:package -- android`、`cargo fmt`、`cargo clippy`（SCTP なし / あり） | 成功 |
 | `test:interop-develop`、`npm run e2e` | 成功（161 件、137 件） |
 
-`rtp` の `test:browser`（`common` / `rtp` は変えていない）、`benchmark/compare.ts`、`associationOracle` の大量シードは実行していない。
+回帰の修正の後には、Swift の smoke、`native:package -- android`、`cargo fmt`、`cargo clippy`、`test:types`、`rtp` の `test:browser`、`native:bench`、`bench_sctp` を実行していない。既定の archive は SCTP の module を含まず、Rust のコードは変えていない。`rtp` の `test:browser` は打開策の後にも実行していない。`common` / `rtp` は、レビュー 5 回目の後は変えていない。`common/src/queue.ts` の変更を含む版の `test:browser` は、レビュー 5 回目で成功している。
+
+`associationOracle` の不一致は、レビュー 5 回目の実行では 65928 は一致し、69043 だけが不一致だった（`flush` の位置の差）。

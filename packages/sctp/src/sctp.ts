@@ -581,6 +581,8 @@ export class SctpAssociation {
   /** The takeNewData / takeRetransmissions bits of the last packet. */
   private roundTaken = 0;
   private roundBurstLimit = 0;
+  /** When the new DATA of the packet being built was sent; T3 starts then too. */
+  private packetSentAt?: number;
   private roundScan: RetransmitScan = { earliestOpen: true };
   /**
    * While set, transmit() only records the request: the COOKIE ACK path
@@ -648,8 +650,13 @@ export class SctpAssociation {
   private heartbeatInterval = SCTP_HEARTBEAT_INTERVAL;
 
   // outputs
+  // A host with `onOutput` takes each one out as it comes, so the oldest has a
+  // field of its own: a queue that empties every time allocates every time.
+  /** The oldest event; `events` has the ones after it. */
+  private firstEvent?: SctpEvent;
   private readonly events = new FifoQueue<SctpEvent>();
-  /** Packets that wait for nothing, already serialized. */
+  /** The oldest of the packets that wait for nothing, already serialized. */
+  private firstDirectPacket?: DirectPacket;
   private readonly directPackets = new FifoQueue<DirectPacket>();
   /** A transmission packet was taken out and packetSent() did not follow yet. */
   private packetPending = false;
@@ -701,7 +708,8 @@ export class SctpAssociation {
   // # outputs
 
   private pushEvent(event: SctpEvent) {
-    this.events.push(event);
+    if (this.hasEvent) this.events.push(event);
+    else this.firstEvent = event;
     this.wake();
   }
 
@@ -712,12 +720,27 @@ export class SctpAssociation {
 
   /** Takes the oldest event out. */
   pollEvent(): SctpEvent | undefined {
-    return this.events.shift();
+    const first = this.firstEvent;
+    if (first === undefined) return this.events.shift();
+    this.firstEvent = undefined;
+    return first;
   }
 
   /** Whether {@link pollEvent} has an event. */
   get hasEvent(): boolean {
-    return this.events.length > 0;
+    return this.firstEvent !== undefined || this.events.length > 0;
+  }
+
+  /**
+   * Whether {@link pollPacket} has something to do: a packet, or a
+   * transmission to go on with, which may also only end.
+   */
+  get hasPacketWork(): boolean {
+    return (
+      this.firstDirectPacket !== undefined ||
+      this.directPackets.length > 0 ||
+      (this.transmitting && !this.packetPending)
+    );
   }
 
   /**
@@ -728,8 +751,9 @@ export class SctpAssociation {
    * events may be ready afterwards, also when there is no packet.
    */
   pollPacket(): Buffer | undefined {
-    const direct = this.directPackets.shift();
+    const direct = this.firstDirectPacket ?? this.directPackets.shift();
     if (direct) {
+      this.firstDirectPacket = undefined;
       this.polledPacketKind = direct.kind;
       return direct.data;
     }
@@ -842,7 +866,12 @@ export class SctpAssociation {
   private sendDirect(chunks: readonly Chunk[], kind: number) {
     const data = this.serializeOrDrop(chunks, kind);
     if (!data) return;
-    this.directPackets.push({ data, kind });
+    const packet: DirectPacket = { data, kind };
+    if (this.firstDirectPacket !== undefined || this.directPackets.length > 0) {
+      this.directPackets.push(packet);
+    } else {
+      this.firstDirectPacket = packet;
+    }
     this.wake();
   }
 
@@ -874,8 +903,21 @@ export class SctpAssociation {
     // Nothing is due any more once a stop began: it only hands over its ABORT.
     // Test: tests/associationTimers.test.ts "no timer waits while the ABORT of a stop() is pending in the transport"
     if (this.isStopped) return undefined;
-    const timer = this.earliestTimer(0);
-    return timer === TIMER_NONE ? undefined : this.timerAt(timer);
+    // Asked after every operation, so without the loop of earliestTimer().
+    let at = this.timerHeartbeatAt;
+    const t3 = this.timer3At;
+    if (t3 !== undefined && (at === undefined || t3 < at)) at = t3;
+    const expiry = this.outboundExpiryTimerAt;
+    if (expiry !== undefined && (at === undefined || expiry < at)) at = expiry;
+    const reconfig = this.timerReconfigAt;
+    if (reconfig !== undefined && (at === undefined || reconfig < at)) {
+      at = reconfig;
+    }
+    const t1 = this.timer1At;
+    if (t1 !== undefined && (at === undefined || t1 < at)) at = t1;
+    const t2 = this.timer2At;
+    if (t2 !== undefined && (at === undefined || t2 < at)) at = t2;
+    return at;
   }
 
   private timerAt(timer: number): number | undefined {
@@ -1880,6 +1922,16 @@ export class SctpAssociation {
       return;
     }
     inboundStream.addChunk(chunk);
+    // Whatever was complete before was delivered then, so a message can only
+    // be completed by its last fragment or by one that fills a gap: a bulk
+    // transfer does not look through the fragments again for each of them.
+    // Test: tests/reassembly.test.ts "fragments in any order complete each message once, with the fragment that completes it (unordered: $unordered)"
+    if (
+      (chunk.flags & SCTP_DATA_LAST_FRAG) === 0 &&
+      inboundStream.reassembly[inboundStream.reassembly.length - 1] === chunk
+    ) {
+      return;
+    }
     this.deliverMessages(inboundStream);
   }
 
@@ -1891,7 +1943,8 @@ export class SctpAssociation {
 
     if (uint32Gt(this.lastSackedTsn, chunk.cumulativeTsn)) return false;
 
-    const receivedTime = this.monotonicNow() / 1000;
+    const receivedAt = this.monotonicNow();
+    const receivedTime = receivedAt / 1000;
     this.lastSackedTsn = chunk.cumulativeTsn;
     const cwndFullyUtilized = this.flightSize >= this.cwnd;
     let done = 0,
@@ -2033,9 +2086,9 @@ export class SctpAssociation {
     if (this.sentQueue.length === 0) {
       this.timer3Cancel();
     } else if (done > 0) {
-      this.timer3Restart();
+      this.timer3Restart(receivedAt);
     } else if (reneged && this.timer3At === undefined) {
-      this.timer3Start();
+      this.timer3Start(receivedAt);
     }
 
     // RFC 9260 §6.2.1(D-ii): keep latest peer a_rwnd; available window is derived via flightSize.
@@ -2530,6 +2583,7 @@ export class SctpAssociation {
       }
 
       let taken = 0;
+      this.packetSentAt = undefined;
       if (this.retransmitCount > 0) {
         taken = this.takeRetransmissions(
           cwnd,
@@ -2582,7 +2636,7 @@ export class SctpAssociation {
     for (const chunk of chunks) {
       if (chunk === scan.earliest) {
         // RFC 9260 §6.3.2 R3: the earliest outstanding chunk was resent.
-        this.timer3Restart();
+        this.timer3Restart(this.packetSentAt);
         scan.earliest = undefined;
       } else if (
         // RFC 9260 §6.3.2 R1: any DATA sent (a retransmission too) starts
@@ -2591,7 +2645,7 @@ export class SctpAssociation {
         (chunk instanceof DataChunk || chunk instanceof ForwardTsnChunk) &&
         this.timer3At === undefined
       ) {
-        this.timer3Start();
+        this.timer3Start(this.packetSentAt);
       }
     }
   }
@@ -2741,6 +2795,7 @@ export class SctpAssociation {
     now: number,
   ): number {
     let result = 0;
+    let sentAt: number | undefined;
     while (this.outboundQueue.length > 0) {
       const chunk = this.outboundQueue.peek()!;
       // A message that expired while waiting for cwnd/rwnd is never sent; its
@@ -2779,11 +2834,13 @@ export class SctpAssociation {
 
       // # update counters
       chunk.sentCount++;
-      chunk.sentTime = this.monotonicNow() / 1000;
+      sentAt ??= this.monotonicNow();
+      chunk.sentTime = sentAt / 1000;
 
       fill.chunks.push(chunk);
       fill.used += size;
     }
+    this.packetSentAt = sentAt;
     return result;
   }
 
@@ -3029,8 +3086,8 @@ export class SctpAssociation {
    * When a timer of the current RTO (in seconds) started now is due. Whole
    * milliseconds, as a Node timer counts them.
    */
-  private rtoFromNow(): number {
-    return this.monotonicNow() + Math.floor(this.rto * 1000);
+  private rtoFromNow(now = this.monotonicNow()): number {
+    return now + Math.floor(this.rto * 1000);
   }
 
   /**t1 is wait for initAck or cookieAck */
@@ -3120,16 +3177,16 @@ export class SctpAssociation {
   }
 
   /**t3 is wait for data sack */
-  private timer3Start() {
+  private timer3Start(now?: number) {
     if (this.isStopped) return;
     if (this.timer3At !== undefined) throw new Error("T3 is running");
-    this.timer3Restart();
+    this.timer3Restart(now);
   }
 
-  private timer3Restart() {
+  private timer3Restart(now?: number) {
     if (this.isStopped) return;
     // RFC 9260 requires restarting T3-rtx with the current RTO.
-    this.timer3At = this.rtoFromNow();
+    this.timer3At = this.rtoFromNow(now);
   }
 
   private timer3Cancel() {
@@ -3338,11 +3395,12 @@ export class SctpAssociation {
     if (uint32Gt(this.lastSackedTsn, this.advancedPeerAckTsn)) {
       this.advancedPeerAckTsn = this.lastSackedTsn;
     }
+    // Nearly every SACK: nothing to skip, so nothing to build.
+    if (!this.sentQueue.peek()?.abandoned) return;
 
-    let done = 0;
     // Carry over streams of an unacknowledged FORWARD-TSN that this one replaces.
     const streams = new Map<number, number>();
-    if (this.forwardTsnChunk && this.sentQueue.peek()?.abandoned) {
+    if (this.forwardTsnChunk) {
       for (const [streamId, seq] of this.forwardTsnChunk.streams) {
         streams.set(streamId, seq);
       }
@@ -3351,20 +3409,17 @@ export class SctpAssociation {
       const chunk = this.sentQueue.shift()!;
       this.flightSizeDecrease(chunk);
       this.advancedPeerAckTsn = chunk.tsn;
-      done++;
       if (!(chunk.flags & SCTP_DATA_UNORDERED)) {
         streams.set(chunk.streamId, chunk.streamSeqNum);
       }
     }
-    if (done) {
-      this.forwardTsnPending = true;
-      const forwardTsn = new ForwardTsnChunk(0, undefined);
-      forwardTsn.cumulativeTsn = this.advancedPeerAckTsn;
-      for (const streamId of sortedKeys(streams)) {
-        forwardTsn.streams.push([streamId, streams.get(streamId) ?? 0]);
-      }
-      this.forwardTsnChunk = forwardTsn;
+    this.forwardTsnPending = true;
+    const forwardTsn = new ForwardTsnChunk(0, undefined);
+    forwardTsn.cumulativeTsn = this.advancedPeerAckTsn;
+    for (const streamId of sortedKeys(streams)) {
+      forwardTsn.streams.push([streamId, streams.get(streamId) ?? 0]);
     }
+    this.forwardTsnChunk = forwardTsn;
   }
 
   private maybeAbandon(chunk: DataChunk, now: number): boolean {
