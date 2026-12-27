@@ -1,7 +1,7 @@
 // Shared Arrange of the SCTP tests: one association of the product facade on
 // Node.js with its outputs decoded, on the clock the test gives.
 
-import * as facade from "../entry.mts";
+import * as facade from "../entry.sctp.mts";
 import {
   SctpResetDirection,
   SctpSendResult,

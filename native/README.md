@@ -7,7 +7,7 @@
 | パス | 内容 |
 | --- | --- |
 | `profile.json`、`schema.json` | ABI の唯一の定義。export の一覧と、出力・設定のバイナリ形式 |
-| `entry.mts`、`slices/*.mts` | 製品 facade。縦切り（機能単位）ごとに 1 つの module |
+| `entry.mts`、`entry.sctp.mts`、`slices/*.mts` | 製品 facade。縦切り（機能単位）ごとに 1 つの module。`entry.sctp.mts` は SCTP を足したもの |
 | `generated/`、`include/werift_native.h`、`rust/src/generated/`、`kotlin/**/generated/`、`swift/**/Generated/` | `npm run native:generate` の生成物。手で直さない |
 | `rust/` | Rust の crate `werift`。ライブラリの呼び出し、thread、UDP の I/O |
 | `rust/ffi/` | crate `werift-ffi`。Kotlin と Swift の入口（JNI、C ABI `include/weriftrs.h`、UniFFI） |
@@ -29,18 +29,19 @@
 | `npm run native:generate` | `profile.json` / `schema.json` から生成物を作る | Node.js |
 | `npm run native:check` | 生成物と fixture・test vector の差分、型、生成器のテスト、製品 facade の property test（`test:small` と CI に入る） | Node.js |
 | `npm run native:pbt:deep` | `tests/pbt` の property を多くの seed で回す（オプションは `packages/pbt/README.md`） | Node.js |
-| `npm run native:build` | `build/host/libwerift_native.a` を作る。`-- --target <Rust の target 名>` なら `build/<target>/` に作る | Node.js 24+、scriptc（`npx` が取得する） |
+| `npm run native:build` | `build/host/libwerift_native.a` を作る。`-- --target <Rust の target 名>` なら `build/<target>/` に作る。`--with-sctp` を付けると、SCTP を含む archive をその下の `sctp/` に作る（下の「SCTP」） | Node.js 24+、scriptc（`npx` が取得する） |
 | `npm run native:smoke` | archive を作り、C・Rust・Kotlin/JVM の smoke を回す。`-- c rust` で選べる | 上に加えて `cc`、Rust 1.90、JDK 17、Gradle 8.14 |
 | `npm run native:smoke -- swift` | Swift の層を Linux でコンパイルしてテストする | Docker（`swift:6.2-noble`、約 5 GB） |
 | `npm run native:package -- jvm` | `build/kotlin/jvm/libs/` に jar を作る | JDK 17、Gradle |
 | `npm run native:package -- android` | `build/kotlin/android/outputs/aar/` に arm64 の AAR を作る | Android SDK 36、NDK 27、`cargo-ndk`、zig 0.15.2 |
 | `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode、`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
-| `npm run native:bench` | 1 パケットあたりの時間を測る。SCTP を同じ手順で Node.js で測るのは `node --import ./tools/node-ts/register.mjs native/tests/benchSctp.mts` | 同上 |
+| `npm run native:bench` | 1 パケットあたりの時間を測る。TURN と SRTP は既定の archive で、SCTP は `--with-sctp` の archive で測る。SCTP を同じ手順で Node.js で測るのは `node --import ./tools/node-ts/register.mjs native/tests/benchSctp.mts` | 同上 |
+| `npm run native:bench:layouts -- <比較元の worktree> [example] [秒数] [example の引数]` | 変更の前後の時間を比べる。両方を、関数の並びを変えて 12 通りずつリンクし、交互に動かして、配置の中央値を比べる。数 % の差はリンクの配置だけでも出るので、前後の判断にはこれを使う。TURN を呼び出し側の thread で測るなら `/tmp/base bench_turn 60 calling-thread` | 上に加えて `lld`。比較元には `node_modules` が要る |
 | `cargo run --release --example bench_sessions -- <udp\|driver> <セッション数> <件数>`（`rust/` で） | 複数のセッションのスループット・遅延・CPU 時間・メモリ・thread 数を測る。`bench_workers -- <上限> …` はプールの上限を変える。`leak` は残るメモリを測る | archive、Rust |
 | `npm run native:vectors` | SRTP の test vector を、Node.js の `packages/rtp` から記録し直す | Node.js |
 | `npm run native:fixtures` | C の smoke の期待値を、Node.js で動かした製品 facade から記録し直す | Node.js |
 
-`native:smoke` 以降は toolchain が要るので、CI には入れていない。
+`native:smoke` の Rust のテストは、SCTP なしの workspace 全体と、feature `sctp` の両方で動く。`native:smoke` 以降は toolchain が要るので、CI には入れていない。
 
 `UdpTurnServer` が外部の送信元を自分の relay と取り違えないことは、どのアドレスでも bind できる環境（`net.ipv4.ip_nonlocal_bind=1`）で確かめる。`native:smoke` には入っていないので、`rust/src/server.rs` の `advertised_source` か `rust/src/local_ips.rs` を変えたら、archive を作ってから次を実行する。
 
@@ -57,7 +58,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 - archive は `abi.instance_per_thread` でビルドする。**1 つの thread に 1 つの独立した instance** があり、セッションは作った thread からしか使えない。
 - 各 thread で、最初に `werift_sink` を登録し、`werift_init` を呼ぶ。`werift_init` をもう一度呼ぶと、その thread のセッションと戻り値はすべて消える。
 - 次に `werift_schema_hash` を `WERIFT_SCHEMA_HASH` と比べる。違えば、ヘッダと archive の版が食い違っているので使わない。
-- thread を終えても、その instance の定数など約 123 KiB は戻らない（scriptc 0.6.0 に破棄の関数がない）。thread を短い間隔で作り直さず、専用の thread を使い回す。セッションは `*_free` で終えれば、いくつ作り直しても増えない。Rust の `UdpTurnServer` と `TurnServerDriver` は、下の「ワーカープール」が使い回す。
+- thread を終えても、その instance の定数など約 51 KiB（SCTP を含む archive では約 123 KiB）は戻らない（scriptc 0.6.0 に破棄の関数がない）。thread を短い間隔で作り直さず、専用の thread を使い回す。セッションは `*_free` で終えれば、いくつ作り直しても増えない。Rust の `UdpTurnServer` と `TurnServerDriver` は、下の「ワーカープール」が使い回す。
 - UI の thread や、共有の thread pool（coroutine、Swift concurrency）から呼ばない。致命的なエラーのとき、その thread が止まるためである（下の「例外と sink」）。
 
 ### セッション ID
@@ -148,6 +149,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 
 SCTP の association 1 つを 1 つのセッションとして動かす。プロトコルは JS の `werift-sctp` と同じ `SctpAssociation`（`packages/sctp/src/sctp.ts`）で、`slices/sctp.mts` は ID・型の変換・例外の処理だけを持つ。DTLS は含まない。host が DTLS で運び、**認証した相手のパケットだけを渡す**（後続プラン 6.2 の「SCTP の長さ 0 のパラメータ」）。
 
+- **既定の archive には入らない。** 使うときは `npm run native:build -- --with-sctp` で作り、Rust では feature `sctp` を有効にする（`werift = { …, features = ["sctp"] }`）。含めると、SCTP を使わないセッションにも影響する。TURN の中継は呼び出し側の thread で約 6% 遅くなり、終えた thread ごとに残るメモリは約 51 KiB から約 123 KiB に増える（計画書 8.2）。Kotlin / Swift のパッケージは SCTP の API を持たないので、既定の archive を使う。
 - `werift_sctp_start` は両側で呼ぶ。`SctpConfig` の `client` が真の側が INIT を送る。閉じた association への `start` は何もしない。
 - 接続前の `reset_streams` は、接続したときに送る。
 - 入力（`packet`・`send`・`reset_streams`・`timer`・`abort`・`start`）のたびに、`werift_sctp_poll_output` を空になるまで呼び、出力を 1 件ずつ処理してから次を取り出す。`packet` は取り出すときに作られる。`connected` の `state` を受けてすぐに送ったメッセージは、ハンドシェイクを終えるパケットに同乗する。
@@ -167,7 +169,7 @@ SCTP の association 1 つを 1 つのセッションとして動かす。プロ
 - `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
 - `TurnServerDriver`: 核をワーカーの thread で動かし、どの thread からも使えるようにしたもの。`handle_batch` が途中の入力で失敗しても、それまでの出力は `out` に残る（server の状態は進んでいるので、実行する）。
 - `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
-- `SctpSession`: SCTP の association。`Library` と同じ thread で使い、`poll` に渡した closure で出力を 1 件ずつ読む。出力は session が持つバッファにコピーしてから渡すので、closure の中でほかの session を使える。driver・UDP の I/O・Kotlin / Swift の API はまだない。
+- `SctpSession`（feature `sctp`）: SCTP の association。`Library` と同じ thread で使い、`poll` に渡した closure で出力を 1 件ずつ読む。出力は session が持つバッファにコピーしてから渡すので、closure の中でほかの session を使える。driver・UDP の I/O・Kotlin / Swift の API はまだない。
 - `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本のワーカーが、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、socket はすべて閉じ、`Stopped` が届いている（同時に trap したときだけ、`Stopped` は少し遅れうる）。ワーカーの thread は次のセッションのために残る。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
   - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。
@@ -188,7 +190,7 @@ SCTP の association 1 つを 1 つのセッションとして動かす。プロ
 - **多重化すると、障害も共有する**: `max_workers` を超えて同じワーカーに入ったセッションは、1 つの trap ですべて失われる。設定の誤りや panic は、そのセッションだけを終える。
 - **trap**: そのワーカーは止めたままにし、以後は使わない。作り直しの上限に達すると、残りのワーカーに多重化する。1 本も残っていなければ、開始は `Error::NoWorker` になる。
 - **待ち時間**: 1 回の番で処理する量には上限がある（UDP は 32 件の batch を 4 socket 分、driver は 32 件）。開始と停止などの命令も、1 周に 32 件までである。1 つのセッションに大量の packet や巨大な batch が来ても、開始と停止が集中しても、同居するセッションと timer は進む。`stop` は、同居するセッションの番と handler が終わるのを待つことがある。
-- **プールの破棄**: 作ったプールをすべて捨てると、最後のセッションの後にワーカーの thread が終わる。1 本あたり約 123 KiB は戻らないので、プールを短い間隔で作り直さない。既定のプールは、プロセスの終了まで残る。
+- **プールの破棄**: 作ったプールをすべて捨てると、最後のセッションの後にワーカーの thread が終わる。1 本あたり約 51 KiB（SCTP を含むと約 123 KiB）は戻らないので、プールを短い間隔で作り直さない。既定のプールは、プロセスの終了まで残る。
 - 呼び出し側の thread で動く `Library`・`TurnServer`・`SrtpSession`・`SctpSession` と、Kotlin / Swift の `TurnSession`・`SrtpSession` は、プールを使わない。
 
 ## Kotlin と Swift

@@ -47,7 +47,8 @@ impl Drop for Instance {
 /// the process. Do not call it from a UI thread or a shared thread pool;
 /// [`crate::TurnServerDriver`] and [`crate::UdpTurnServer`] run it on the
 /// workers of a [`crate::WorkerPool`]. An ended thread leaves the memory of its
-/// instance behind (about 123 KiB), so keep the threads that use it.
+/// instance behind (about 51 KiB; 123 KiB with the feature `sctp`), so keep the
+/// threads that use it.
 #[derive(Clone)]
 pub struct Library {
     _instance: Rc<Instance>,

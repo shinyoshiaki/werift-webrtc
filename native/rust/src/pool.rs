@@ -60,7 +60,8 @@ pub struct WorkerPoolStats {
 /// to the one with the fewest, and never moves.
 ///
 /// The workers of a dropped pool end after its last session, but their memory
-/// stays (about 123 KiB each): keep a pool instead of making new ones.
+/// stays (about 51 KiB each, 123 KiB with the feature `sctp`): keep a pool
+/// instead of making new ones.
 #[derive(Clone)]
 pub struct WorkerPool {
     inner: Arc<Inner>,

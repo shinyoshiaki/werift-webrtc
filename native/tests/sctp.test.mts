@@ -6,7 +6,7 @@
 import { expect, test } from "vitest";
 import { crc32c } from "../../packages/common/src/crc32c.ts";
 import { seededRandom } from "../../packages/pbt/src/random.ts";
-import * as facade from "../entry.mts";
+import * as facade from "../entry.sctp.mts";
 import { FacadeSctp, PORT, sctpConfig } from "./sctpUtils.mts";
 
 const OK = 0;

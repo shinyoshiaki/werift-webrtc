@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { CookieAckChunk, SackChunk, serializePacket } from "../src/chunk";
+import {
+  AbortChunk,
+  type Chunk,
+  CookieAckChunk,
+  SackChunk,
+  serializePacket,
+} from "../src/chunk";
 import { debug } from "../src/imports/common";
+import { reconfigResult } from "../src/param";
 import { SCTP } from "../src/socket";
+import type { Transport } from "../src/transport";
 import {
   createControlledTransport,
   createDataChunk,
   createMockSctp,
+  createReconfigResponseChunk,
+  createResetRequestChunk,
   disposeMockSctp,
   fireT3,
   internalsOf,
@@ -261,4 +271,141 @@ describe("SCTP receive / T3 error handling", () => {
       }
     },
   );
+
+  /** Act の間の log の出力を集める */
+  const collectLog = async (act: () => Promise<void>) => {
+    const lines: unknown[][] = [];
+    const outputs = (["log", "error"] as const).map((method) =>
+      vi
+        .spyOn(console, method)
+        .mockImplementation((...args) => void lines.push(args)),
+    );
+    debug.enable("werift/sctp/sctp");
+    try {
+      await act();
+    } finally {
+      debug.disable();
+      for (const output of outputs) output.mockRestore();
+    }
+    return String(lines);
+  };
+
+  const throws = (message: string) => () => {
+    throw new Error(message);
+  };
+
+  /** COOKIE ECHO を送り、COOKIE ACK を待っている開始側 */
+  const arrangeCookieEchoed = async (transport: Transport) => {
+    const sctp = SCTP.client(transport, 5000);
+    await sctp.start(5001);
+    return sctp;
+  };
+
+  describe("every exception of a subscriber that the caller does not get is logged", () => {
+    const receiveChunks = (sctp: SCTP, chunks: Chunk[]) => {
+      const { localVerificationTag, handleData } = internalsOf(sctp);
+      return handleData.call(
+        sctp,
+        serializePacket(5001, 5000, localVerificationTag, chunks),
+      );
+    };
+
+    test("two state subscribers throw in one packet", async () => {
+      // Arrange: connected と closed の購読者がどちらも例外を投げる
+      const sctp = await arrangeCookieEchoed(
+        createControlledTransport().transport,
+      );
+      await receiveInitAck(sctp);
+      await settle();
+      sctp.stateChanged.connected.subscribe(throws("connected failed"));
+      sctp.stateChanged.closed.subscribe(throws("closed failed"));
+
+      // Act: COOKIE ACK と ABORT を 1 パケットで受ける
+      let thrown: unknown;
+      const lines = await collectLog(async () => {
+        await Promise.resolve(
+          receiveChunks(sctp, [new CookieAckChunk(), new AbortChunk()]),
+        ).catch((error) => {
+          thrown = error;
+        });
+      });
+
+      // Assert: 呼び出し元は最初の例外を受け取り、もう一方は log に残る
+      expect(String(thrown)).toContain("connected failed");
+      expect(lines).toContain("closed failed");
+      await sctp.stop();
+    });
+
+    test("the subscriber of a stream reset throws twice in one chunk", async () => {
+      // Arrange: リセットの応答を待っていて、購読者は毎回例外を投げる
+      const { sctp } = createMockSctp({ established: true });
+      const internal = internalsOf(sctp);
+      internal.lastReceivedTsn = 100;
+      internal.reconfigQueue.push(1);
+      await sctp.transmitReconfigRequest();
+      await settle();
+      sctp.onReconfigStreams.subscribe((_ids, direction) =>
+        throws(`${direction} failed`)(),
+      );
+
+      // Act: 応答と相手からのリセット要求を、1 つの RE-CONFIG で受ける
+      const chunk = createReconfigResponseChunk(
+        internal.reconfigRequest.requestSequence,
+        reconfigResult.ReconfigResultSuccessPerformed,
+      );
+      chunk.params.push(
+        ...createResetRequestChunk({
+          requestSequence: internal.reconfigResponseSeq + 1,
+          lastTsn: 100,
+          streams: [2],
+        }).params,
+      );
+      let thrown: unknown;
+      const lines = await collectLog(async () => {
+        await Promise.resolve(receiveChunks(sctp, [chunk])).catch((error) => {
+          thrown = error;
+        });
+      });
+
+      // Assert: 呼び出し元は最初の例外を受け取り、2 回目は log に残る
+      expect(String(thrown)).toContain("outgoing failed");
+      expect(lines).toContain("incoming failed");
+      await disposeMockSctp(sctp);
+    });
+
+    test.each([
+      ["pending", () => Promise.resolve()],
+      [
+        "immediate",
+        () => Object.assign(Promise.resolve(), { immediate: true }),
+      ],
+    ])(
+      "a state subscriber and a flush subscriber throw in one packet (%s sends)",
+      async (_, send) => {
+        // Arrange: 接続を待つメッセージがあり、connected と flush の購読者が例外を投げる
+        const sctp = await arrangeCookieEchoed({ send, close: () => {} });
+        await receiveInitAck(sctp);
+        await settle();
+        void sctp.send(1, 51, Buffer.alloc(3000)).catch(() => {});
+        sctp.stateChanged.connected.subscribe(throws("connected failed"));
+        sctp.flush.subscribe(throws("flush failed"));
+
+        // Act: COOKIE ACK を受け、待っていたメッセージを送り出させる
+        let thrown: unknown;
+        const lines = await collectLog(async () => {
+          await Promise.resolve(
+            receiveChunks(sctp, [new CookieAckChunk()]),
+          ).catch((error) => {
+            thrown = error;
+          });
+          await settle();
+        });
+
+        // Assert: 呼び出し元は購読者の例外を受け取り、flush の例外は log に残る
+        expect(String(thrown)).toContain("connected failed");
+        expect(lines).toContain("flush failed");
+        await sctp.stop();
+      },
+    );
+  });
 });

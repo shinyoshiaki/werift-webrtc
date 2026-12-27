@@ -14,14 +14,15 @@ import {
   gradle,
   run,
 } from "./bindings.mjs";
-import { buildArchive } from "./build.mjs";
+import { archivePath, buildArchive } from "./build.mjs";
 import { nativeDir } from "./schema.mjs";
 
 const buildDir = path.join(nativeDir, "build/smoke");
 
 const SMOKES = {
   /** The C ABI alone, compared byte by byte with the recording from Node.js. */
-  c() {
+  async c() {
+    await buildArchive("host", WITH_SCTP);
     const program = path.join(buildDir, "c-smoke");
     run(process.env.CC ?? "cc", [
       "-std=c11",
@@ -30,7 +31,7 @@ const SMOKES = {
       "-Wextra",
       "-O1",
       path.join(nativeDir, "smoke/c/main.c"),
-      path.join(nativeDir, "build/host/libwerift_native.a"),
+      archivePath("host", WITH_SCTP),
       "-lm",
       "-lpthread",
       "-ldl",
@@ -39,9 +40,11 @@ const SMOKES = {
     ]);
     run(program, []);
   },
-  /** The Rust crates: unit, integration and doc tests. */
-  rust() {
+  /** The Rust crates: unit, integration and doc tests, without and with SCTP. */
+  async rust() {
     cargo("test", "--locked", "--workspace");
+    await buildArchive("host", WITH_SCTP);
+    cargo("test", "--locked", "-p", "werift", "--features", "sctp");
   },
   /** The Kotlin layer on this JVM. */
   async kotlin() {
@@ -63,7 +66,10 @@ const SMOKES = {
 const SWIFT_IMAGE = "swift:6.2-noble";
 const DEFAULT_SMOKES = ["c", "rust", "kotlin"];
 
-const RUST_BENCHES = ["bench_turn", "bench_udp", "bench_srtp", "bench_sctp"];
+const WITH_SCTP = { sctp: true };
+
+/** On the archive a host without SCTP links. */
+const RUST_BENCHES = ["bench_turn", "bench_udp", "bench_srtp"];
 
 try {
   const args = process.argv.slice(2);
@@ -82,6 +88,11 @@ try {
     for (const name of RUST_BENCHES) {
       cargo("run", "--release", "--locked", "--example", name);
     }
+    await buildArchive("host", WITH_SCTP);
+    cargo(
+      ...["run", "--release", "--locked", "--features", "sctp"],
+      ...["--example", "bench_sctp"],
+    );
     await buildJvmLibrary();
     gradle(":jvm:bench");
   }

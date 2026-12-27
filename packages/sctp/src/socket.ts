@@ -66,6 +66,10 @@ const microtasksDrained = async () => {
 
 const ignore = () => {};
 
+/** For an exception whose caller gets another one, or that has no caller. */
+const logUnthrown = (error: unknown) =>
+  log("exception not thrown", errorMessage(error));
+
 /**
  * The payload to queue. The type is `Buffer`, but JavaScript callers may pass
  * a plain Uint8Array: its bytes are copied, as `Uint8Array.prototype.slice`
@@ -109,9 +113,14 @@ interface SendCallback {
 interface Outcome {
   pending: Promise<unknown>[];
   /** Thrown by a subscriber, or by `onSackReceived`. */
-  listenerError?: { readonly error: unknown };
+  listenerError?: HeldError;
   /** Thrown while a transmission ran. */
-  transmitError?: { readonly error: unknown };
+  transmitError?: HeldError;
+}
+
+/** Wrapped, since `undefined` can be thrown too. */
+interface HeldError {
+  readonly error: unknown;
 }
 
 export class SCTP {
@@ -363,11 +372,12 @@ export class SCTP {
     }
   }
 
-  /** Logs the exceptions of an outcome that another exception replaces. */
+  /** Logs the exceptions of an outcome whose caller gets another one, or none. */
   private logHeld(outcome: Outcome | undefined) {
-    for (const held of [outcome?.listenerError, outcome?.transmitError]) {
-      if (held) log("earlier exception", errorMessage(held.error));
-    }
+    if (!outcome) return;
+    if (outcome.listenerError) logUnthrown(outcome.listenerError.error);
+    if (outcome.transmitError) logUnthrown(outcome.transmitError.error);
+    for (const pending of outcome.pending) pending.catch(logUnthrown);
   }
 
   private currentOutcome(): Outcome {
@@ -382,16 +392,50 @@ export class SCTP {
     this.currentOutcome().pending.push(pending);
   }
 
+  /**
+   * Holds an exception for the caller of the current operation, who can get
+   * only the first one: the later ones are logged.
+   * Test: tests/receiveListenerError.test.ts "every exception of a subscriber that the caller does not get is logged"
+   */
+  private hold(kind: "listenerError" | "transmitError", error: unknown) {
+    const outcome = this.currentOutcome();
+    if (outcome[kind]) logUnthrown(error);
+    else outcome[kind] = { error };
+  }
+
   private listenerFailed(error: unknown) {
-    this.currentOutcome().listenerError ??= { error };
+    this.hold("listenerError", error);
+  }
+
+  /** The exception to throw for `outcome`; what else failed in it is logged. */
+  private failureOf(outcome: Outcome): HeldError | undefined {
+    const { listenerError, transmitError, pending } = outcome;
+    const failure = listenerError ?? transmitError;
+    if (failure) {
+      this.logHeld({
+        transmitError: listenerError && transmitError,
+        pending,
+      });
+    }
+    return failure;
   }
 
   /** Waits for the sends in `outcome` and throws its first exception. */
   private async settle(outcome: Outcome | undefined): Promise<void> {
     if (!outcome) return;
-    const failure = outcome.listenerError ?? outcome.transmitError;
+    const failure = this.failureOf(outcome);
     if (failure) throw failure.error;
-    await Promise.all(outcome.pending);
+    const { pending } = outcome;
+    if (pending.length > 1) {
+      let thrown = false;
+      for (const each of pending) {
+        each.catch((error) => {
+          if (thrown) logUnthrown(error);
+          thrown = true;
+        });
+      }
+    }
+    await Promise.all(pending);
   }
 
   // # outputs of the association
@@ -409,7 +453,7 @@ export class SCTP {
         packet = association.pollPacket();
       } catch (error) {
         log("transmit failed", errorMessage(error));
-        this.currentOutcome().transmitError ??= { error };
+        this.hold("transmitError", error);
       }
       if (packet) {
         const kind = association.polledPacketKind;
@@ -440,7 +484,7 @@ export class SCTP {
           try {
             this.flush.execute();
           } catch (error) {
-            this.currentOutcome().transmitError ??= { error };
+            this.hold("transmitError", error);
           }
           break;
         case "streamsReset":
@@ -529,7 +573,7 @@ export class SCTP {
    */
   private async continueTransmission(first: Promise<void>): Promise<void> {
     const { association } = this;
-    let failure: Outcome["transmitError"];
+    let failure: HeldError | undefined;
     let sending: Promise<void> | undefined = first;
     while (sending) {
       try {
@@ -543,7 +587,9 @@ export class SCTP {
         this.takeOutputs();
         this.continuing = false;
       });
-      failure ??= outcome?.listenerError ?? outcome?.transmitError;
+      const next = failure || !outcome ? undefined : this.failureOf(outcome);
+      if (!next) this.logHeld(outcome);
+      failure ??= next;
       sending = this.continuedSend;
       this.continuedSend = undefined;
     }
@@ -655,7 +701,14 @@ export class SCTP {
       for (const outcome of outcomes) this.logHeld(outcome);
       throw error;
     }
-    for (const outcome of outcomes) await this.settle(outcome);
+    for (const [index, outcome] of outcomes.entries()) {
+      try {
+        await this.settle(outcome);
+      } catch (error) {
+        for (const later of outcomes.slice(index + 1)) this.logHeld(later);
+        throw error;
+      }
+    }
   }
 
   // # send
@@ -789,7 +842,7 @@ export class SCTP {
     if (!outcome) return;
     // A send() rejects only when the transmission it started fails (an
     // already-running one belongs to another send); await it otherwise.
-    const failure = outcome.listenerError ?? outcome.transmitError;
+    const failure = this.failureOf(outcome);
     if (failure) onTransmitError(failure.error);
     else this.settle(outcome).catch(onTransmitError);
   }
@@ -895,6 +948,7 @@ export class SCTP {
       // The transport may be closed right after stop(): hand the ABORT over
       // before CLOSED is reported.
       if (aborting) await Promise.allSettled(outcome?.pending ?? []);
+      this.logHeld(outcome);
     }
     this.setState(SCTP_STATE.CLOSED);
   }

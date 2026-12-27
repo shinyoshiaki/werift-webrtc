@@ -415,7 +415,7 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 | buffer を返す回避策 | 計算を頼む callback（戻り値は長さ、失敗は -1）と、結果を 6 バイトずつ `f64` で読む callback の 2 つに分けると、同期のまま buffer を受け取れる。werift の `SrtpContext` を、この方式の `SrtpAesProvider` と Rust の AES で `--lib` にして動かし、次を確かめた（payload 1201 バイト、AES-CM と AES-GCM）。<br>・出力が Node.js と同じバイト列になり、往復でき、改ざんを拒否する<br>・protect は 1 パケット約 4.3 µs（同じホストの Node.js では 19〜33 µs）<br>時間の大半は結果の読み戻しである（下の計測）。そのため、この方式は handshake と鍵導出だけに使う（8.5 の D2） |
 | `--ffi`（TS から C の関数を呼ぶ） | `mutable-bytes` で buffer を受け取れるが、実行ファイルのビルド専用で、`--lib` とは併用できない（公式ドキュメントと CLI の検査） |
 | 例外 | export から例外が外に出ると、sink に通知が 1 回届き、sink が戻るとプロセスが abort する（exit 134）。その後、その instance は使えない。sink の中で thread を止めて戻らなければ、プロセスは生き残る（専用の thread で確かめた）。製品 facade は、すべての例外を TS の中で捕まえ、結果のコードとして返す |
-| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らなかった。`common` の正規表現と CRC32C の表を外して約 51 KiB に減らし（SCTP を入れた後は約 123 KiB。下の「SCTP の計測」）、thread はワーカープールで使い回す（8.3） |
+| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らなかった。`common` の正規表現と CRC32C の表を外して約 51 KiB に減らし（SCTP を含む archive では約 123 KiB。下の「SCTP の計測」）、thread はワーカープールで使い回す（8.3） |
 | 複数の archive | 同じバイナリに 2 つの archive をリンクすると、runtime の symbol が衝突する（`scr_library_trap_overlays` の multiple definition）。`abi.localize_runtime` で避けられるが、ビルドに `clang` が要り、runtime が archive の数だけ重複する |
 | entry の構成 | entry の module が、別の module の関数を re-export するだけでもビルドでき、呼べた |
 | C ヘッダ | `scriptc build --lib` は C ヘッダを出力しない（`.lib.a` と `.lib.ll` だけ）。ヘッダは profile から自分で生成する |
@@ -563,9 +563,9 @@ x64 Linux（16 コア、コンテナの割り当ては 13 CPU なので既定の
 - packet には SACK だけのものも数える。100 バイトのメッセージは 1 packet に複数入るので、メッセージ 1 件あたりでは 1.64 µs（Node.js は 2.44 µs）になる。
 - ネイティブは Node.js の約 1.5〜2.1 倍速い。load average 約 10 の別の回では、ネイティブが 5.79 / 1.72 / 1.50、Node.js が 6.45 / 3.00 / 2.57 µs/packet だった。
 - 残るメモリ（`rust/examples/leak.rs`）: 接続して双方向に 3000 バイトを送る `SctpSession` を、最初の 100 個の後に 1,000 個作って捨てても、RSS は増えなかった（-48 KiB）。
-- thread を作って `Library` を開き、終えたときに残るメモリは、1 回あたり約 51 KiB から約 123 KiB に増えた（C だけで測ると 48.6 → 121.0 KiB）。内訳は、CRC32C の表が 17 KiB で、残りの大半は、scriptc が chunk の 18 クラスごとに起動時に作る表である（`chunk.ts` の初期化で確保する量は、途中で捨てるものを含めて約 43 KiB）。SCTP を使わない host にもかかるが、thread の数はワーカープールの上限で決まるので、増え続けはしない。減らすなら、SCTP を含まない profile を足す（8.5 の D3）。
+- thread を作って `Library` を開き、終えたときに残るメモリは、SCTP を含む archive では、1 回あたり約 51 KiB から約 123 KiB に増えた（C だけで測ると 48.6 → 121.0 KiB）。内訳は、CRC32C の表が 17 KiB で、残りの大半は、scriptc が chunk の 18 クラスごとに起動時に作る表である（`chunk.ts` の初期化で確保する量は、途中で捨てるものを含めて約 43 KiB）。thread の数はワーカープールの上限で決まるので、増え続けはしない。SCTP を含まない既定の archive では、約 51 KiB のままである。
 
-ほかの縦切りへの影響（変更前と後のバイナリを交互に動かした、組ごとの比の中央値）:
+ほかの縦切りへの影響（SCTP を含む archive。変更前と後のバイナリを交互に動かした、組ごとの比の中央値）:
 
 | 処理 | 変更後 / 変更前 |
 | --- | --- |
@@ -574,7 +574,18 @@ x64 Linux（16 コア、コンテナの割り当ては 13 CPU なので既定の
 | TURN の中継、同一 thread（30 組 / 負荷の低い 14 組） | 1.05〜1.06 / 1.08（約 1.05 → 1.13 µs） |
 | TURN の中継、driver（1 件 / 32 件、30 組） | 0.98〜1.05 / 1.02〜1.03（揺れの範囲内） |
 
-TURN の中継が同一 thread で約 0.08 µs 遅くなったのは、SCTP を同じ archive に入れたためである。変更後の版から `sctp_*` の export だけを除いてビルドすると、比は 1.00〜1.01 に戻った。差は runtime の小さな関数に広く分かれていて、1 か所の原因は見つからなかった。TURN のコードは変えていない。縦切りを足すたびに同じことが起きうるので、気になる大きさになったら、縦切りを選ぶ profile（8.5 の D3）で分ける。
+TURN の中継が同一 thread で遅くなったのは、SCTP を同じ archive に入れたためである。TURN のコードは変えていない。中継 1 件で実行する命令の数は、変更前と同じかわずかに少なく（client → peer は 23,364 → 23,306、peer → client は 24,275 → 24,186。1 命令ずつ数えた）、触れるコードの量も同じだった。増えた処理のせいではないが、遅くなる仕組みまでは特定していない。
+
+そこで、SCTP を選んだときだけ入る縦切りにした（8.5 の D3）。既定の archive には、SCTP のコードも初期化も入らない。関数の並びを変えて 12 通りずつリンクし、その中央値で比べた結果（`native:bench:layouts`、2026-12-27、変更後 / 変更前）:
+
+| 処理（呼び出し側の thread） | 既定の archive | SCTP を含む archive |
+| --- | --- | --- |
+| STUN Binding | 0.997 | 0.996 |
+| TURN の中継、client → peer | 0.995（1.127 → 1.122 µs） | 1.063（1.118 → 1.188 µs） |
+| TURN の中継、peer → client | 1.002（1.106 → 1.107 µs） | 1.055（1.103 → 1.163 µs） |
+| SRTP / SRTCP（`bench_srtp` の session の列） | 0.97〜1.01 | 0.99〜1.02 |
+
+SCTP を含む archive で TURN の中継も使う host では、約 6% の差が残る。
 
 JS への影響（`benchmark/compare.ts`、変更前と後を別のプロセスで交互に 5 回、中央値）:
 
@@ -624,11 +635,11 @@ JS への影響（`benchmark/compare.ts`、変更前と後を別のプロセス�
 - **thread**: 1 つの instance には、1 つの thread からしか入れない（8.2 の契約）。socket の送受信・timer・ライブラリの呼び出し・暗号を、同じ thread（以下「駆動 thread」）で行い、パケットごとの受け渡しをなくす。
   - **既定**: Rust の crate が駆動 thread（ワーカー）を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
   - **外から駆動**: 利用者が用意した専用の thread で、datagram を渡して呼べるようにする。UI の thread や、coroutine・Swift concurrency の共有の thread pool では呼ばない（trap のときに thread が止まるため）。
-  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を終えても 1 本ごとに約 123 KiB が残るので、セッションごとに thread を作らない。Rust の crate の `WorkerPool` が、長寿命のワーカーを上限（既定は CPU の数）まで必要に応じて作り、上限を超えたセッションは最少のワーカーに同居させる。scriptc に instance の破棄が入るまでの回避策で、trap したワーカーの作り直しにも上限がある（`native/README.md` の「ワーカープール」）。
+  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を終えても 1 本ごとに約 51 KiB（SCTP を含む archive では約 123 KiB）が残るので、セッションごとに thread を作らない。Rust の crate の `WorkerPool` が、長寿命のワーカーを上限（既定は CPU の数）まで必要に応じて作り、上限を超えたセッションは最少のワーカーに同居させる。scriptc に instance の破棄が入るまでの回避策で、trap したワーカーの作り直しにも上限がある（`native/README.md` の「ワーカープール」）。
 - **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続は、同居していたものも含めてすべて失われる。同じプロセスでも、新しい thread で作り直せば使い続けられる（テストで確かめた）。
 - **UDP の I/O**: Linux と Android では `libc` の `recvmmsg` / `sendmmsg` でまとめて送受信し、ほかでは 1 件ずつにする。待ち受けには `mio` を使う。`quinn-udp`（0.6.3）は使わない。`send` が宛先ごとに 1 回の `sendmsg` で（GSO でまとめられるのは同じ宛先だけ）、1 つの socket から多数の相手に送る TURN / ICE では、まとめて送れないためである。
 - **置き場所**: `native/` にまとめる。
-  - `entry.mts`、`slices/<slice>.mts`: 製品 facade
+  - `entry.mts`、`entry.sctp.mts`、`slices/<slice>.mts`: 製品 facade
   - `profile.json`、`schema.json`: 1 つの定義
   - `include/werift_native.h`: 生成した C ヘッダ
   - `rust/`: Rust の crate（生成した `extern "C"` と decoder、駆動 thread、暗号、I/O、データ用の JNI と C ABI、制御用の UniFFI の API）
@@ -728,10 +739,10 @@ packages/*/src（マーカー付き） ─ native/entry.mts ─ scriptc --lib �
 
 #### D3: ライブラリは 1 つにまとめ、出力は固定順の小さなバイナリ形式にする
 
-- **単位**: 縦切りをすべて 1 つの archive（`werift_native`）に入れる。
+- **単位**: 使う縦切りを 1 つの archive（`werift_native`）に入れる。TURN と SRTP は常に入り、SCTP は選んだときだけ入る（`profile.json` の `optional_slices`、`native:build -- --with-sctp`、Rust の feature `sctp`）。
   - 複数に分けると runtime の symbol が衝突する（8.2）。
   - WebRTC では ICE・DTLS・SCTP・SRTP を一緒に使うので、分ける利点が小さい。
-  - 小さなバイナリが要る場合は、縦切りを選ぶ profile を足して対応する。
+  - 縦切りを足すと、コードを共有しないほかの縦切りも遅くなることがある（8.2 の「SCTP の計測」）。足すたびに `native:bench:layouts` で測り、遅くなるなら、選んだときだけ入る縦切りにする。選ばれない縦切りの module は、既定の `entry.mts` から import しない（import だけでも、表の初期化が残る）。
 - **形式**: `u8` の種類の番号の後に、スキーマの順でフィールドを並べる。
   - 整数は big-endian の固定長、時刻は `f64`、文字列（UTF-8）と `bytes` は `u32` の長さを前に付ける。
   - アドレスは、文字列の IP と `u16` の port で表す。

@@ -3,7 +3,7 @@
 //
 //   node --disable-warning=ExperimentalWarning --import ./tools/node-ts/register.mjs native/tests/benchSctp.mts
 
-import * as facade from "../entry.mts";
+import * as facade from "../entry.sctp.mts";
 import { PORT, sctpConfig } from "./sctpUtils.mts";
 
 const ROUNDS = 11;

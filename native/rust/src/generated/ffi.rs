@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_void};
 
-pub const SCHEMA_HASH: &str = "715cdc62a9d17326";
+pub const SCHEMA_HASH: &str = "0811a8698fcd96a3";
 
 pub type SinkFn = unsafe extern "C" fn(ctx: *mut c_void, msg: *const u8, msg_len: usize, address: u64);
 

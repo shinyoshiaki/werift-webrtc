@@ -1,6 +1,12 @@
 {
   "name": "werift_native",
   "prefix": "werift_",
+  "optional_slices": {
+    "sctp": {
+      "symbols": "werift_sctp_",
+      "doc": "Only in the archive built with --with-sctp (Rust: feature sctp). It costs the other slices time and every ended thread memory: docs/design/sans-io-followup-plan.md 8.2."
+    }
+  },
   "exports": [
     {
       "export": "nativeSchemaHash",

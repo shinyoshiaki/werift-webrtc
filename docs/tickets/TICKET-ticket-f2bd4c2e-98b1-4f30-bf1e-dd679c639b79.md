@@ -210,7 +210,7 @@ I/O 層が守る順序は 1 つにまとめる。
 - [x] `npm run doc:check`、`packages/webrtc` の `npm run build` の後に `npm run test:types --workspace import-test`
 - [x] `npm run native:check`、`npm run native:smoke`（C・Rust・Kotlin）、`-- swift`、`npm run native:package -- android`
 - [x] `native/rust` で `cargo fmt --all --check` と `cargo clippy --workspace --all-targets`
-- [ ] `npm run native:bench` の前後比較（TURN と SRTP が遅くなっていないこと）: 測った。SRTP・STUN Binding・driver 経由は変わらない。**TURN の中継を呼び出し側の thread で動かす場合だけ、5〜8%（約 0.08 µs）遅くなった**（7 章）
+- [x] `npm run native:bench` の前後比較（TURN と SRTP が遅くなっていないこと）: SCTP を選んだときだけ入る縦切りにし、既定の archive では、TURN の中継が 0.995 / 1.002、SRTP が 0.97〜1.01（変更後 / 変更前）になった。**SCTP を含む archive（Rust の feature `sctp`）では、呼び出し側の thread で動かす TURN の中継が約 6% 遅いまま**（7 章の「打開策」）
 - [x] `changelog.md`、`packages/sctp/README.md`、`native/README.md`、`native/AGENTS.md` が実装と一致し、結果をこのチケットに書いている
 
 ## 6. 決定事項（2026-12-26、ユーザーが決定）
@@ -311,8 +311,8 @@ Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.
 
 ### 予定と違った点
 
-- **TURN の中継**: 呼び出し側の thread で動かすと 5〜8%（約 0.08 µs）遅くなった。SCTP を同じ archive に入れたことが原因で、SCTP の export を除くと元に戻る。TURN のコードは変えていない。
-- **instance の残留**: 約 68 KiB の見込みに対し、約 123 KiB になった。CRC32c の表のほかに、scriptc が chunk のクラスごとに作る表が加わるため。thread はワーカープールが使い回すので、増え続けはしない。
+- **TURN の中継**: SCTP を同じ archive に入れると、呼び出し側の thread で動かす場合に 5〜8%（約 0.08 µs）遅くなった。TURN のコードは変えていない。既定の archive から SCTP を外して解消した（下の「打開策」）。
+- **instance の残留**: 約 68 KiB の見込みに対し、約 123 KiB になった（SCTP を含む archive。既定の archive は約 51 KiB のまま）。CRC32c の表のほかに、scriptc が chunk のクラスごとに作る表が加わるため。thread はワーカープールが使い回すので、増え続けはしない。
 - **長さ 0 のパラメータ**: `decodeParams` は、長さ 0 のパラメータで無限に繰り返し、メモリを使い切る。変更前からの挙動で、範囲外（SCTP のセキュリティの修正）なので直していない。ネイティブにも同じ処理が入るため、直るまでは DTLS で認証した相手のパケットだけを渡すよう `native/README.md` に書いた。
 
 ### レビュー対応 3 回目（2026-12-26）
@@ -347,3 +347,37 @@ Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.
 | `type`、`test:small`、sctp と webrtc の全テスト、sctp の `pbt:deep`、`doc:check` | 成功 |
 | 操作列の PBT / `associationOracle` | 100,000 / 24,000 シードで失敗 0 件 |
 | `sans-io:scriptc`、`native:check`、`native:smoke`（C・Rust・Kotlin）、`cargo fmt`、`cargo clippy`、`test:interop-develop`、`npm run e2e` | 成功 |
+
+### 打開策: SCTP を選んだときだけ入る縦切りにする（2026-12-27）
+
+レビュー 5 回目で残った「TURN が遅くならないこと」の未達を、受け入れるのではなく解消した。
+
+| 項目 | 内容 |
+| --- | --- |
+| 既定の archive | SCTP を含まない。`entry.mts` は SCTP の module を import しない（import だけでも CRC32C の表の約 17 KiB が残ったため） |
+| SCTP を使う場合 | `npm run native:build -- --with-sctp`（`entry.sctp.mts`、出力は `build/<target>/sctp/`）と、Rust の feature `sctp`。C ABI のヘッダは共通 |
+| Kotlin / Swift | SCTP の API を持たないので、既定の archive を使う |
+| `native:smoke` | C は SCTP 入り、Rust は両方、Kotlin / Swift は既定の archive で動く |
+| 計測 | `npm run native:bench:layouts` を足した。両方の版を関数の並びを変えて 12 通りずつリンクし、中央値を比べる。1 通りのリンクどうしでは、数 % の差が配置だけでも出る |
+
+| 中継（呼び出し側の thread、変更後 / 変更前） | 既定の archive | SCTP を含む archive（修正前と同じ） |
+| --- | --- | --- |
+| client → peer | 0.995 | 1.063 |
+| peer → client | 1.002 | 1.055 |
+
+- 終えた thread ごとに残るメモリ（`leak`）: 既定 51.4 KiB、SCTP を含むと 123〜127 KiB。
+- `bench_sctp` は、修正前の版と交互に 5 回ずつ動かして差がなかった。
+- 命令の数は変更前と同じかわずかに少ない（計画書 8.2）。SCTP を含むと遅くなる仕組みは特定していない。
+
+あわせて、レビューの軽微な指摘 2（2 件目以降の購読者の例外がログに残らない）を直した。`socket.ts` で、呼び出し元に渡らない例外をすべてログに出す。指摘の 2 か所のほかに、購読者と送信の例外が重なったとき、後続の chunk や保留中の送信の失敗、`stop()` の中の例外でも同じ漏れがあった。回帰テストは `tests/receiveListenerError.test.ts` の 4 件で、修正前のコードでは失敗する。
+
+レビュー 4 回目の対応に書いた「信頼性ありのメッセージが `sent` のまま届かない」3 件は、レビュー 5 回目が信頼性ありに絞った 600,000 シードで違反 0 件だったと報告している。再送制限か期限による正しい破棄だった可能性が高い（こちらでは再実行していない）。
+
+| 検証（打開策の後） | 結果 |
+| --- | --- |
+| `type`、`test:small`、`packages/sctp` の全テスト（`--retry=0`）、sctp の `pbt:deep`、`doc:check`、webrtc の `build` と `test:types` | 成功 |
+| `sans-io:scriptc`、`native:check` | 成功 |
+| `native:smoke`（C・Rust・Kotlin と Swift）、`native:package -- android`、`cargo fmt`、`cargo clippy`（SCTP なし / あり） | 成功 |
+| `test:interop-develop`、`npm run e2e` | 成功（161 件、137 件） |
+
+`rtp` の `test:browser`（`common` / `rtp` は変えていない）、`benchmark/compare.ts`、`associationOracle` の大量シードは実行していない。

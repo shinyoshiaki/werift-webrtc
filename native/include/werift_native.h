@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 /* Compare with werift_schema_hash() before any other call. */
-#define WERIFT_SCHEMA_HASH "715cdc62a9d17326"
+#define WERIFT_SCHEMA_HASH "0811a8698fcd96a3"
 
 /* Result codes of the calls that return a double (>= 0: number of queued outputs). */
 #define WERIFT_RESULT_FAILED (-1)
@@ -81,6 +81,8 @@ void werift_init(void);
 void werift_sink(werift_sink_fn fn, void *ctx);
 /* Releases the memory of every string / bytes result returned so far. */
 void werift_reset(void);
+
+/* werift_sctp_*: Only in the archive built with --with-sctp (Rust: feature sctp). It costs the other slices time and every ended thread memory: docs/design/sans-io-followup-plan.md 8.2. */
 
 /* Registers a host callback by name. fn takes ctx first; it must not call the library. */
 /* hostCrypto: Runs a HostCryptoOperation and keeps its result for hostCryptoRead. Returns the length of the result, or -1 on failure.
