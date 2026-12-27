@@ -33,6 +33,8 @@
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
  *   sender    tests/pbt/sender/senderProperty.test.ts, 300 seeds x 300 steps
  *   receiver  tests/pbt/receiver/receiverProperty.test.ts, 300 seeds x 300 steps
+ *   receiverJitter tests/pbt/receiverJitter/receiverJitterProperty.test.ts, 300 seeds x 60 steps
+ *             (receiver jitter against a BigInt model over timestamp wraps, pauses and jumps)
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
  *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
  *             300 seeds x 300 steps (a fifth of them per sender seed)
@@ -66,7 +68,7 @@
  *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
  *             (WPT browser-compatible PeerConnection config)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,headerExtensionNegotiation,headerExtensionMode,headerExtensionForwarding,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per

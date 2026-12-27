@@ -12,6 +12,7 @@ import {
   type TransportWideCC,
 } from "../../../src";
 import { ReceiverTWCC } from "../../../src/media/receiver/receiverTwcc";
+import { microTime } from "../../../src/utils";
 import {
   collectReceivedRtp,
   createMediaRtpPacket,
@@ -21,12 +22,16 @@ import {
 import {
   type ReceivedStep,
   randomMediaPaddingStream,
+  randomTimedTwccArrivals,
   randomTwccArrivals,
+  type TimedTwccArrival,
+  TWCC_REFERENCE_WRAP_US,
 } from "./generator";
 
 /**
  * RTP receiver property test: claims about probe-padding compaction on
- * `onReceiveRtp` and about `ReceiverTWCC` feedback for any input a seed draws
+ * `onReceiveRtp` and about `ReceiverTWCC` feedback (reported packets and their
+ * receive times) for any input a seed draws
  * (`receiver/generator.ts`).
  *
  * CI runs `WERIFT_RECEIVER_SEEDS` (default 24) seeds per property from
@@ -34,10 +39,13 @@ import {
  * the number of sequence numbers per seed. A failing title prints the replay
  * environment.
  */
-const { seeds, steps, replay } = propertySeeds("WERIFT_RECEIVER", {
-  seeds: 24,
-  steps: 300,
-});
+const { seeds, steps, replay, seedSelected } = propertySeeds(
+  "WERIFT_RECEIVER",
+  {
+    seeds: 24,
+    steps: 300,
+  },
+);
 const cases = seeds.map((seed) => ({ seed }));
 const title = (claim: string) =>
   `${claim}: seed $seed (replay: ${replay("$seed")})`;
@@ -68,6 +76,59 @@ function receiveCompacted(stream: ReceivedStep[]) {
 /** Signed distance from `a` to `b` in 16-bit sequence space. */
 const seqDelta = (a: number, b: number) =>
   ((((b - a) & 0xffff) + 0x8000) & 0xffff) - 0x8000;
+
+const TICK_US = 250;
+const MIN_DELTA_US = -0x8000 * TICK_US;
+const MAX_DELTA_US = 0x7fff * TICK_US;
+
+/** Read a serialized TWCC feedback back from the wire. */
+function decodeTwcc(packet: { serialize(): Buffer }) {
+  const [rtpfb] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
+    RtcpTransportLayerFeedback,
+  ];
+  return rtpfb.feedback as TransportWideCC;
+}
+
+/**
+ * Act: receive `arrivals` at their times and return every feedback with the
+ * receive times known when it was sent (the last one of a duplicated packet).
+ */
+function receiveTimedTwcc(arrivals: TimedTwccArrival[]) {
+  const receivedAt = new Map<number, number>();
+  let highest = arrivals[0]!.ext;
+  const feedbacks: {
+    twcc: TransportWideCC;
+    highest: number;
+    receivedAt: Map<number, number>;
+  }[] = [];
+  const sendRtcp = async (packets: { serialize(): Buffer }[]) => {
+    for (const packet of packets) {
+      feedbacks.push({
+        twcc: decodeTwcc(packet),
+        highest,
+        receivedAt: new Map(receivedAt),
+      });
+    }
+  };
+  // microTime() が seed の決めた時刻を返すように、単調時計だけを差し替える
+  const clock = vi.spyOn(process.hrtime, "bigint").mockReturnValue(0n);
+  try {
+    const originUs = microTime();
+    const rx = new ReceiverTWCC({ sendRtcp } as never, 1, 2);
+    rx.twccRunning = false;
+    for (const { ext, atUs, flush } of arrivals) {
+      clock.mockReturnValue((BigInt(atUs) - originUs) * 1000n);
+      receivedAt.set(ext, atUs);
+      highest = Math.max(highest, ext);
+      rx.handleTWCC(ext & 0xffff);
+      if (flush) (rx as any).sendTWCC();
+    }
+    (rx as any).sendTWCC();
+  } finally {
+    clock.mockRestore();
+  }
+  return feedbacks;
+}
 
 describe("rtp receiver property", propertyOptions(), () => {
   test.each(cases)(
@@ -190,6 +251,77 @@ describe("rtp receiver property", propertyOptions(), () => {
         else if (!skippable.has(ext)) expect(reportedLost.has(ext)).toBe(true);
       }
       expect([...reportedLost].every((e) => e > first && e < last)).toBe(true);
+    },
+  );
+
+  const timing = { subTick: 0, negative: 0, clamped: 0, recovered: 0, wrap: 0 };
+  test.each(cases)(
+    title(
+      "twcc feedback: 復元した受信時刻の誤差は 125µs 以下で、int16 の範囲を超える差は上下限で打ち切られ、残りは次の delta で取り戻す",
+    ),
+    ({ seed }) => {
+      // Arrange: 250µs 未満から 8.19 秒超までの間隔で、欠番・並べ替え・重複のある TSN
+      const arrivals = randomTimedTwccArrivals(seededRandom(seed), steps);
+
+      // Act: 受信し、送られた feedback を wire 形式から読み戻す
+      const feedbacks = receiveTimedTwcc(arrivals);
+
+      // Assert: 送信側と同じく基準時刻に delta を足し、packet ごとに受信時刻と比べる
+      expect(feedbacks.length).toBeGreaterThan(0);
+      for (const { twcc, highest, receivedAt } of feedbacks) {
+        const received = twcc.packetResults.filter((r) => r.received);
+        expect(twcc.recvDeltas).toHaveLength(received.length);
+        const actual = received.map((r) => {
+          const ext = highest + seqDelta(highest, r.sequenceNumber);
+          expect(receivedAt.has(ext), `unknown TSN ${ext}`).toBe(true);
+          return receivedAt.get(ext)!;
+        });
+
+        // Assert: 基準時刻は最初の packet の時刻を 64ms 単位で切り捨てた 24 bit 値
+        const base = Math.floor(actual[0]! / 64_000) * 64_000;
+        expect(twcc.referenceTime).toBe(
+          (base % TWCC_REFERENCE_WRAP_US) / 64_000,
+        );
+
+        let reconstructed = base;
+        let previousClamped = false;
+        twcc.recvDeltas.forEach(({ delta }, i) => {
+          // Assert: delta は、復元済みの時刻から見た差 (int16 の範囲に収めた値) に最も近い tick
+          const wanted = actual[i]! - reconstructed;
+          const limited = Math.min(
+            MAX_DELTA_US,
+            Math.max(MIN_DELTA_US, wanted),
+          );
+          expect(
+            Math.abs(delta - limited),
+            `packet ${i}: wanted ${wanted}, delta ${delta}`,
+          ).toBeLessThanOrEqual(TICK_US / 2);
+          reconstructed += delta;
+
+          const clamped = Math.abs(actual[i]! - reconstructed) > TICK_US / 2;
+          if (i > 0 && Math.abs(actual[i]! - actual[i - 1]!) < TICK_US) {
+            timing.subTick++;
+          }
+          if (delta < 0) timing.negative++;
+          if (clamped) timing.clamped++;
+          if (previousClamped && !clamped) timing.recovered++;
+          previousClamped = clamped;
+        });
+      }
+      const wraps = (us: number) => Math.floor(us / TWCC_REFERENCE_WRAP_US);
+      if (wraps(arrivals[0]!.atUs) !== wraps(arrivals.at(-1)!.atUs)) {
+        timing.wrap++;
+      }
+    },
+  );
+
+  test.skipIf(seedSelected)(
+    "twcc feedback の受信時刻: 250µs 未満の間隔、負の delta、打ち切りとその後の回復、基準時刻の折り返しが seed に含まれる",
+    () => {
+      // Assert: 境界の場面がすべて出た
+      for (const [key, hits] of Object.entries(timing)) {
+        expect(hits, key).toBeGreaterThan(0);
+      }
     },
   );
 });
