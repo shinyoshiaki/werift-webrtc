@@ -163,12 +163,16 @@ async function main() {
   }
   const outDir = path.join(repositoryRoot, "native/build/layouts");
   mkdirSync(outDir, { recursive: true });
-  const binaries = (
-    await Promise.all([
-      linkLayouts(baseline, "baseline", example, outDir),
-      linkLayouts(repositoryRoot, "current", example, outDir),
-    ])
-  ).flat();
+  // Both to their end: a side that fails must not end the process before the
+  // other one removed its copy of the example.
+  const linked = await Promise.allSettled([
+    linkLayouts(baseline, "baseline", example, outDir),
+    linkLayouts(repositoryRoot, "current", example, outDir),
+  ]);
+  const binaries = linked.flatMap((side) => {
+    if (side.status === "rejected") throw side.reason;
+    return side.value;
+  });
 
   const runs = [];
   const queue = [];

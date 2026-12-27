@@ -252,8 +252,11 @@ I/O 層が守る順序は 1 つにまとめる。
 - 空のデータの `send()` も、ほかの引数が不正なら失敗する（変更前は `sent`）。
 - リセットの応答を待っている stream への `send()` は、相手がリセットするまで待たせ、その後に SSN 0 から送る（変更前は古い SSN で送り、その stream が止まった）。
 - リセットが終わった stream の古い SSN を、その後の FORWARD-TSN に載せない。
+- リセットの応答を待つ間、その stream の古い SSN を載せる FORWARD-TSN は、リセットの境界の TSN で止める。
+- リセットの応答の扱い（レビュー対応 8 回目）: 結果 0 を完了とみなす。`In progress` の後は、相手が境界までの DATA を受け取ったら要求をすぐ送り直し、まだ `In progress` なら新しい要求番号で頼み直す。相手が新しい番号で頼み直した要求は、保留中の要求と置き換える。相手が答えなくなるか、DATA が揃っても実行しなければ、再送の上限で association を閉じる。
+- `SCTP.send()` の `expiry: null` は、制限なしとして扱う（変更前は `abandoned`）。
 
-このうち比較の入力に現れる 7 点（Initial TSN、TSN が決まる前の DATA / FORWARD-TSN、接続前のリセット、停止中の HEARTBEAT、空のデータと範囲外の `streamId`、リセット中の送信、リセット後の FORWARD-TSN）は、固定した複製にも同じ変更を入れた。比較は、同じ ms に続く `flush` を 1 回と数える。比較の property test は、最初の 4 点が現れない条件に入力を絞っている（`associationOracle/world.ts` のコメント）。
+このうち 10 点（Initial TSN、TSN が決まる前の DATA / FORWARD-TSN、接続前のリセット、停止中の HEARTBEAT、空のデータと範囲外の `streamId`、リセット中の送信、リセット後の FORWARD-TSN、リセット中の FORWARD-TSN、リセットの応答の扱い、`expiry: null`）は、固定した複製にも同じ変更を入れた。比較は、同じ ms に続く `flush` を 1 回と数える。比較の property test は、最初の 4 点が現れない条件に入力を絞っている（`associationOracle/world.ts` のコメント）。
 
 ### 検証
 
@@ -512,3 +515,39 @@ dc-small には約 4〜6% の悪化が残っていて、5% の線の上にある
 | 分割前（`a05d1807e`）、dc-small だけ | 11 | 73.04 → 74.97（+2.6%。値は 31〜107 と揺れた） | - | 4.31 → 3.51 |
 
 最後の 1 行のほかは、2 つの条件を同時に測った。今回の修正による悪化は見えない。分割前との差は回ごとに変わり、5% 以内とは確かめられていない。追加の改善はしていない。`native:bench` と、`sctp` を含む archive の TURN の測り直しはしていない。
+
+### レビュー対応 8 回目（2026-12-27）
+
+| 指摘 | 対応 |
+| --- | --- |
+| A: m104 の dcSCTP が、再送した要求に結果 0 を返す | 境界までの DATA が確認済みなら、結果 0 を完了とみなす。未確認なら `In progress` と同じに扱う |
+| B: m110 以降の dcSCTP が `In progress` を返し続ける | 候補 b（新しい要求番号で頼み直す）を採用した。詳細は下 |
+| 相手の応答を書き換える PBT | `associationOps` に相手の方言を足した（`dialect.ts`。werift、dcSCTP m104 / m114 / m125、`Denied`、`BadSequenceNumber`、`In progress` のまま）。応答と DATA の損失も混ぜ、「すべての `send()` の結果が返る」「信頼性のあるメッセージは届くか、association が閉じる」を検査する |
+| A と B の固定テスト | `tests/reconfig.test.ts` に足した。Rust の `tests/sctp.rs` でも、結果 0 と 6 で確かめる |
+| `expiry: null` | 制限なしにした |
+| facade の `fail()` | 先に起きたイベントを報告してから `error` を出す。テストは修正前のコードで失敗する |
+| `yieldToReceivers` のコメント、`stream.test.ts` の複製からの import | 直した |
+| 前回の軽微な 4 点 | `bench-layouts.mjs` は片方の build が失敗しても後始末する。C の smoke は両方の archive で動かす。`CC="ccache gcc"` のような引数付きを受け付ける。`// Act` に日本語の説明を付けた |
+
+候補 a を採らなかった理由: dcSCTP の m125 以降は、保留したリセットを、新しい番号の要求が来たときにだけ実行する。境界までの SACK で完了とみなすと、相手がリセットしていない stream に SSN 0 から送ることになる。usrsctp と pion は、DATA が境界に届くと自分で実行して `Performed` を送り、新しい番号の要求も受け付ける。これらは各実装のソースを読んで確かめた。**実物の dcSCTP で応答の損失を起こす試験はしていない。**
+
+頼み直しの順: 境界までの SACK が来たら、まず同じ番号で送り直す。それでも `In progress` のときだけ番号を進める。最初の版は SACK だけで番号を進めていて、`Performed` と SACK が入れ替わると werift の相手が 2 回リセットしたため、変えた。
+
+同種の問題を探して、次も直した。
+
+- 逆方向: dcSCTP は `In progress` を受けると次の番号で頼み直す。werift は保留中にこれを `BadSequenceNumber` で断り、dcSCTP はリセットの失敗とみなしていた。保留中の要求と置き換えるようにした。
+- `In progress` を一度返した後に黙った相手や、DATA が揃っても実行しない相手に、要求を無限に再送していた。再送の上限で association を閉じ、待たせた送信は `discarded` になる。
+- リセットの完了前に送った FORWARD-TSN が、相手がリセットした後に届くと、新しいメッセージの順序が崩れた（`sctpInterop` の seed 3000565）。リセットの境界で止め、残りは完了後に送る。
+
+検査の強さ: `associationOps` の 4,000 シードで、候補 a に変えると 24 件、置き換えをやめると 1,015 件、番号を進めないと 776 件、結果 0 を失敗とみなすと 382 件、結果 0 を常に完了とみなすと 1 件が失敗する。FORWARD-TSN を境界で止める処理を外すと、固定テストが失敗する。
+
+| 検証（最終のコード） | 結果 |
+| --- | --- |
+| `type`、`packages/sctp` の全テスト（`--retry=0`、3,233 件）、sctp の `pbt:deep` | 成功 |
+| `associationOps` 80,000 件、`sendLifecycle` 6,000 シード、`sctpInterop` 32,000 シード | 失敗 0 件 |
+| `associationOracle` 24,000 シード | 1 件が不一致（10001180）。SACK が別のパケットになるか、リセット要求に同乗するかの差で、7 回目に記録したものと同じ種類。比較の入力と比べ方は変えていない |
+| `sans-io:check`、`test:sans-io`、`sans-io:scriptc`、`native:check`（541 件）、`native:smoke`（C は両方の archive、Rust、Kotlin）、`cargo fmt`、`cargo clippy`（SCTP なし / あり）、`doc:check` | 成功 |
+| webrtc の全テスト（3 つに分けて 7,826 件）、`test:interop-develop`（161 件）、`npm run e2e`（137 件） | 成功 |
+| `benchmark/compare.ts`、修正前（`6bb44e422`）との比較、7 回、2 つの条件を同時に測定 | dc-small 38.2 → 37.62 µs / 件（-1.5%）、dc-bulk 23.03 → 23.25 ms / MB（+1.0%）。load average 0.60 → 1.86 |
+
+していないこと: `test:small` は中身を別々に実行し、今回変えていない `common`・`ice`・`dtls`・`rtp`・`pbt` と、`ice-server` などほかの workspace のテストは実行していない。分割前（`a05d1807e`）との比較、`native:bench`、SCTP を含む archive の TURN も測り直していない。5% 以内の完了条件は未達のまま残す。

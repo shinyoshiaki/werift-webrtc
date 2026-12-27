@@ -97,13 +97,14 @@ const BAD_PPIDS: unknown[] = [
 /** 期限切れにならない値と、送る前に期限が切れている値。 */
 const LIVE_EXPIRY: (() => unknown)[] = [
   () => undefined,
+  () => null,
   () => Date.now() + 60_000,
   () => Number.MAX_SAFE_INTEGER,
   () => Number.POSITIVE_INFINITY,
   () => Number.NaN,
   () => BigInt(Date.now() + 60_000),
 ];
-const PASSED_EXPIRY: unknown[] = [0, -1, null, Number.NEGATIVE_INFINITY];
+const PASSED_EXPIRY: unknown[] = [0, -1, Number.NEGATIVE_INFINITY];
 const MAX_RETRANSMITS: unknown[] = [
   undefined,
   null,

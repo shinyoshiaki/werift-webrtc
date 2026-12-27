@@ -1,6 +1,5 @@
 import { DataChunk } from "../src/chunk";
 import { InboundStream } from "../src/sctp";
-import { enumerate } from "./baseline/sctp";
 
 describe("SctpStreamTest", () => {
   test("test_duplicate", (done) =>
@@ -109,7 +108,7 @@ class ChunkFactory {
   create(frags: Buffer[], ordered = true) {
     const chunks: DataChunk[] = [];
 
-    for (const [i, frag] of enumerate(frags)) {
+    for (const [i, frag] of frags.entries()) {
       let flags = 0;
       if (!ordered) flags |= SCTP_DATA_UNORDERED;
       if (i === 0) flags |= SCTP_DATA_FIRST_FRAG;

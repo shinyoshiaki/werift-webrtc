@@ -34,7 +34,7 @@ test("配置ごとの最速の回を取り、配置の間の中央値を比べ�
     ...[run("current", 1, 1), run("current", 2, 3), run("current", 3, 5)],
   ];
 
-  // Act
+  // Act: 配置ごとの代表を選び、両方の版を比べる
   const [row] = summarize(runs);
 
   // Assert: 遅い回は配置の代表にならず、比は中央値どうしの比になる

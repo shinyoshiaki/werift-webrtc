@@ -264,6 +264,68 @@ fn messages_sent_before_the_reset_completes_arrive_after_it() {
 }
 
 #[test]
+fn a_reset_and_the_messages_after_it_survive_heavy_loss() {
+    // Arrange: 直前の DATA も、リセットの要求と応答も失われる経路
+    let library = Library::load().unwrap();
+    let path = Path {
+        loss: 30,
+        duplicate: 10,
+        jitter: 20,
+    };
+    for seed in 1..=60 {
+        let mut network = Network::connected(&library, Path::default(), seed);
+        network.path = path;
+
+        // Act: 送り、リセットし、完了を待たずにまた送る。最後に経路を直す
+        send(&mut network, CLIENT, &numbered(1, 1, 3000), Default::default());
+        let now = network.now;
+        network.peers[CLIENT].session.reset_streams(now, &[1]).unwrap();
+        network.carry(CLIENT);
+        for n in 2..=4 {
+            send(&mut network, CLIENT, &numbered(1, n, 3000), Default::default());
+        }
+        network.run_for(30_000.0);
+        network.path = Path::default();
+        network.run_for(200_000.0);
+
+        // Assert: リセットが完了し、すべて 1 回ずつ、送った順に届く
+        assert!(network.peers[CLIENT]
+            .seen
+            .resets
+            .contains(&(1, SctpResetDirection::Outgoing)));
+        let got = network.peers[SERVER].seen.messages.iter();
+        let numbers: Vec<u32> = got.map(number).collect();
+        assert_eq!(numbers, [1, 2, 3, 4], "seed {seed}");
+        assert_eq!(network.peers[CLIENT].seen.results.len(), 4);
+    }
+}
+
+#[test]
+fn a_reset_completes_with_the_answers_of_other_implementations() {
+    // Arrange: 最初の番号の要求に、いつも「何もすることがない」（0）か In progress（6）を返す相手
+    let library = Library::load().unwrap();
+    for result in [0, 6] {
+        let mut network = Network::connected(&library, Path::default(), 1);
+        network.first_reset_result = Some(result);
+
+        // Act: リセットし、完了を待たずに送る
+        let now = network.now;
+        network.peers[CLIENT].session.reset_streams(now, &[1]).unwrap();
+        network.carry(CLIENT);
+        send(&mut network, CLIENT, &numbered(1, 1, 3000), Default::default());
+        network.run_for(1_000.0);
+
+        // Assert: リセットが 1 回だけ完了し、待たせたメッセージが届く
+        assert_eq!(
+            network.peers[CLIENT].seen.resets,
+            [(1, SctpResetDirection::Outgoing)],
+            "result {result}"
+        );
+        assert_eq!(network.peers[SERVER].seen.messages, [numbered(1, 1, 3000)]);
+    }
+}
+
+#[test]
 fn an_abort_closes_the_peer() {
     // Arrange: つながった 2 つの association
     let library = Library::load().unwrap();

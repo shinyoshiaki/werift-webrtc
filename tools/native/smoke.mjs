@@ -7,6 +7,7 @@
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { splitCommand } from "../sans-io/scriptc.mjs";
 import {
   buildJvmLibrary,
   buildSwiftLinuxPackage,
@@ -20,25 +21,27 @@ import { nativeDir } from "./schema.mjs";
 const buildDir = path.join(nativeDir, "build/smoke");
 
 const SMOKES = {
-  /** The C ABI alone, compared byte by byte with the recording from Node.js. */
+  /**
+   * The C ABI alone, without and with SCTP, compared byte by byte with the
+   * recording from Node.js.
+   */
   async c() {
     await buildArchive("host", WITH_SCTP);
-    const program = path.join(buildDir, "c-smoke");
-    run(process.env.CC ?? "cc", [
-      "-std=c11",
-      "-D_GNU_SOURCE",
-      "-Wall",
-      "-Wextra",
-      "-O1",
-      path.join(nativeDir, "smoke/c/main.c"),
-      archivePath("host", WITH_SCTP),
-      "-lm",
-      "-lpthread",
-      "-ldl",
-      "-o",
-      program,
-    ]);
-    run(program, []);
+    const [compiler, ...options] = splitCommand(process.env.CC || "cc");
+    for (const [name, features, defines] of [
+      ["c-smoke", {}, []],
+      ["c-smoke-sctp", WITH_SCTP, ["-DWERIFT_WITH_SCTP"]],
+    ]) {
+      const program = path.join(buildDir, name);
+      run(compiler, [
+        ...[...options, "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-O1"],
+        ...defines,
+        path.join(nativeDir, "smoke/c/main.c"),
+        archivePath("host", features),
+        ...["-lm", "-lpthread", "-ldl", "-o", program],
+      ]);
+      run(program, []);
+    }
   },
   /** The Rust crates: unit, integration and doc tests, without and with SCTP. */
   async rust() {

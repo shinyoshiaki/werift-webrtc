@@ -18,7 +18,10 @@ vi.mock("crypto", async (importOriginal) => {
  *   and it is undefined once a stop began,
  * - nothing is queued after `closed` (what already was, such as the ABORT of
  *   a stop, still follows it),
- * - every send() gets one result, and a reset completes once loss stops,
+ * - every send() gets one result, and once loss stops a reset completes or
+ *   the association closes, whichever way the peer answers a reset
+ *   (`./dialect`); with a peer that answers at all it does not close, and
+ *   the current request is never refused as a bad sequence number,
  * - every reliable message reported `sent` arrives, and without loss also the
  *   others, on every stream, also when it was sent while a reset of the
  *   stream waited for its answer,
@@ -79,6 +82,13 @@ describe(
         "reset incoming",
         "delivery checked",
         "send during a reset",
+        "early renumber",
+        "answer dcsctp104",
+        "answer dcsctp114",
+        "answer dcsctp125",
+        "answer denies",
+        "answer badSequence",
+        "answer inProgress",
       ]) {
         expect(coverage[what] ?? 0, what).toBeGreaterThan(0);
       }

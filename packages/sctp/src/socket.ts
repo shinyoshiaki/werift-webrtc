@@ -849,7 +849,7 @@ export class SCTP {
     onTransmitError: (error: unknown) => void,
   ) {
     const userData = toPayload(message);
-    const expiryTime = expiry === undefined ? undefined : Number(expiry);
+    const expiryTime = expiry == undefined ? undefined : Number(expiry);
     const retransmits =
       maxRetransmits == undefined ? undefined : Number(maxRetransmits);
     // The result can come before send() returns the ID.

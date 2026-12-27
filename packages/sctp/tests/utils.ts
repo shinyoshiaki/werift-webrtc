@@ -1043,6 +1043,14 @@ export const createResetRequestChunk = ({
   return chunk;
 };
 
+/** Builds a SACK without gaps. */
+export const createSackChunk = (cumulativeTsn: number) => {
+  const sack = new SackChunk(0, undefined);
+  sack.cumulativeTsn = cumulativeTsn;
+  sack.advertisedRwnd = 1024 * 1024;
+  return sack;
+};
+
 /** Builds a RE-CONFIG chunk carrying one Re-configuration Response. */
 export const createReconfigResponseChunk = (
   responseSequence: number,

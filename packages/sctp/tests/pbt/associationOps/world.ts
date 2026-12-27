@@ -1,11 +1,13 @@
 import { type SeededRandom, seededRandom } from "../../../../pbt/src";
 import { SctpAssociation, SctpPacketKind } from "../../../src/sctp";
 import { entropy } from "../associationOracle/entropy";
+import { DIALECTS, Responder, refusedNumber } from "./dialect";
 
 /**
  * Two `SctpAssociation`s without any I/O. The seed calls every input in any
  * order, also before the handshake and after a stop, and carries the packets
- * over a path that loses, repeats and reorders them.
+ * over a path that loses, repeats and reorders them. Each side answers the
+ * stream resets of the other as one of the implementations of `./dialect`.
  */
 
 /** Messages a lifetime is chosen from: fractions, zero and huge ones too. */
@@ -18,6 +20,7 @@ const OPERATIONS = [
   [8, "start"],
   [20, "send"],
   [8, "reset"],
+  [4, "renumber"],
   [30, "receive"],
   [12, "timeout"],
   [12, "advance"],
@@ -48,6 +51,7 @@ type Message = {
 type Side = {
   name: "a" | "b";
   association: SctpAssociation;
+  responder: Responder;
   /** Packets on their way to this side. */
   inbox: Buffer[];
   /** A transmission packet waits for packetSent(). */
@@ -89,6 +93,8 @@ export function runOperations(
   const count = (what: string) => {
     counts[what] = (counts[what] ?? 0) + 1;
   };
+  // Of its own, so that the operations of a seed stay the same.
+  const dialects = seededRandom(seed * 11 + 3);
   let time = random.pick([0, 0.5, 1_000, 123_456.789]);
   let lossy = !lossless;
   let nextTag = 0;
@@ -111,6 +117,11 @@ export function runOperations(
     return {
       name,
       association,
+      responder: new Responder(
+        dialects.chance(0.4) ? "werift" : dialects.pick(DIALECTS),
+        association,
+        count,
+      ),
       inbox: [],
       held: false,
       connected: false,
@@ -125,6 +136,12 @@ export function runOperations(
   };
   const sides = [side("a", roles[0]), side("b", roles[1])];
   const peerOf = (self: Side) => sides[self === sides[0] ? 1 : 0];
+
+  const fly = (to: Side, packet: Buffer) => {
+    if (lossy && random.chance(0.15)) return;
+    to.inbox.push(packet);
+    if (lossy && random.chance(0.05)) to.inbox.push(packet);
+  };
 
   /** What a host does after an input: every event, then a packet, again. */
   const drain = (self: Side) => {
@@ -177,10 +194,16 @@ export function runOperations(
       if (self.closed && self.queuedAtClose-- <= 0) {
         violations.push(`${self.name}: a packet after closed`);
       }
-      if (!lossy || !random.chance(0.15)) {
-        peerOf(self).inbox.push(packet);
-        if (lossy && random.chance(0.05)) peerOf(self).inbox.push(packet);
+      // dcsctp gives a reset up on this answer.
+      const refused = refusedNumber(packet);
+      if (
+        refused !== undefined &&
+        refused === peerOf(self).association.reconfigRequest?.requestSequence
+      ) {
+        violations.push(`${self.name}: refuses the current reset request`);
       }
+      const outgoing = self.responder.outgoing(packet);
+      if (outgoing) fly(peerOf(self), outgoing);
       if (association.polledPacketKind === SctpPacketKind.transmission) {
         if (lossy && random.chance(0.25)) {
           // The lower layer keeps it, maybe for longer than the RTO.
@@ -203,7 +226,16 @@ export function runOperations(
     const index = lossy ? random.int(0, self.inbox.length) : 0;
     const [packet] = self.inbox.splice(index, 1);
     if (!packet) return;
-    let rest = self.association.receive(packet);
+    const peer = peerOf(self);
+    const incoming = self.responder.incoming(
+      packet,
+      (peer.association as any).localVerificationTag,
+    );
+    if (incoming.answer && !self.association.isStopped) {
+      fly(peer, incoming.answer);
+    }
+    if (!incoming.rest) return;
+    let rest = self.association.receive(incoming.rest);
     while (rest) {
       drain(self);
       rest = self.association.resumeReceive(rest);
@@ -275,6 +307,14 @@ export function runOperations(
         // Nothing is promised for a closed association.
         if (!association.isStopped) self.resets.add(streamId);
         association.resetStreams([streamId]);
+        break;
+      }
+      case "renumber": {
+        // As dcsctp does after every In progress, whatever is acknowledged.
+        const internal = association as any;
+        if (association.isStopped || !internal.reconfigRequestDeferred) break;
+        if (!internal.isResetBoundaryAcknowledged()) count("early renumber");
+        internal.renumberReconfigRequest(association.reconfigRequest);
         break;
       }
       case "receive":
@@ -365,7 +405,12 @@ export function runOperations(
     !peerOf(self).closed &&
     !peerOf(self).association.isStopped &&
     !self.association.isStopped &&
-    pending(self);
+    // An abandoned message leaves the peer only with a FORWARD-TSN.
+    (pending(self) || leftover(peerOf(self)).taken !== 0);
+  const isHealthy = sides.every(
+    ({ connected, association, responder }) =>
+      connected && !association.isStopped && responder.isUsable,
+  );
   for (let turn = 0; turn < 5_000 && violations.length === 0; turn++) {
     for (const self of sides) {
       release(self);
@@ -390,6 +435,9 @@ export function runOperations(
     }
   }
 
+  if (isHealthy && sides.some(({ association }) => association.isStopped)) {
+    violations.push("closed although the path is good and the peer answers");
+  }
   for (const self of sides) {
     // Ordered messages arrive in the order of their send(), and none twice.
     const { received } = peerOf(self);

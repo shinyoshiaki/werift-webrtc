@@ -68,7 +68,13 @@ class SctpSession {
     while (rest !== undefined) rest = this.association.resumeReceive(rest);
   }
 
+  /** Reports `error` after the outputs of what the input did before it. */
   fail(error: unknown): void {
+    let event = this.association.pollEvent();
+    while (event !== undefined) {
+      this.encodeEvent(event);
+      event = this.association.pollEvent();
+    }
     this.ready.push(encodeSctpOutputError(errorMessage(error)));
   }
 

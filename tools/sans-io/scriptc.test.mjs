@@ -443,11 +443,13 @@ test("run checks: an archive that does not link is a problem", async (t) => {
 });
 
 test("the C compiler comes from CC and its absence is told", async () => {
-  // Act: 存在しないコンパイラを指定する
+  // Act: 存在しないコンパイラと、引数の付いた指定を渡す
   const missing = await findCompiler({ CC: "werift-no-such-compiler" });
+  const wrapped = await findCompiler({ CC: `env ${process.execPath}` });
 
-  // Assert: 例外にならず、ないと分かる
+  // Assert: 例外にならず、ないと分かる。引数付きの指定は使える
   assert.equal(missing, null);
+  assert.equal(wrapped, `env ${process.execPath}`);
 });
 
 test("readExportsList reports malformed shapes instead of throwing", () => {

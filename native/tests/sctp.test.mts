@@ -181,3 +181,27 @@ test("a malformed packet never throws out of the library", () => {
   }
   expect(failed).toBeGreaterThan(0);
 });
+
+test("what an input did before it failed is reported before the error", () => {
+  // Arrange: メッセージの後ろに、読めない RE-CONFIG が付いたパケット
+  const { client, server } = arrangePair();
+  const data = Buffer.from("before the error");
+  expect(client.send(1, 53, data, { ordered: true })).toBeGreaterThan(0);
+  const sent = client.outputs().find((output) => output.type === "packet");
+  if (sent?.type !== "packet") throw new Error("no packet");
+  // A Re-configuration Response without its fields.
+  const broken = Buffer.from([130, 0, 0, 8, 0, 16, 0, 4]);
+  const packet = withChecksum(Buffer.concat([sent.data, broken]));
+
+  // Act: 渡して、出力をすべて取り出す
+  const code = server.packet(packet);
+  const outputs = server.outputs();
+
+  // Assert: メッセージが先で、error はその後に 1 つだけ出る
+  expect(code).toBe(FAILED);
+  expect(
+    outputs.map(({ type }) => type).filter((type) => type !== "packet"),
+  ).toEqual(["message", "error"]);
+  client.free();
+  server.free();
+});

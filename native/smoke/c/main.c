@@ -47,6 +47,7 @@ static double run(double id, const struct turn_step *s) {
   abort();
 }
 
+#ifdef WERIFT_WITH_SCTP
 /* Tags of SctpOutput in native/schema.json. */
 enum { SCTP_PACKET = 2, SCTP_MESSAGE = 3 };
 
@@ -93,6 +94,7 @@ static int sctp_smoke(void) {
   printf("%s SCTP handshake and one message\n", ok ? "ok  " : "FAIL");
   return ok ? 0 : 1;
 }
+#endif
 
 int main(void) {
   int failures = 0;
@@ -145,7 +147,9 @@ int main(void) {
     fprintf(stderr, "freed session still answers\n");
     failures++;
   }
+#ifdef WERIFT_WITH_SCTP
   failures += sctp_smoke();
+#endif
   printf("c smoke: %zu steps, %d failure(s)\n", count, failures);
   return failures != 0;
 }

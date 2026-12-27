@@ -536,6 +536,8 @@ export class SCTP {
   private lastReconfigResult?: ReconfigResult;
   /** The peer answered our outstanding reset request with In progress (RFC 6525 §5.2.7). */
   private reconfigRequestInProgress = false;
+  private reconfigRequestDeferred = false;
+  private reconfigRequestDue = false;
   /**
    * RFC 6525 §5.2.2 deferred reset: an incoming Outgoing SSN Reset Request whose
    * Sender's Last Assigned TSN has not been received yet. DATA for the reset
@@ -1276,28 +1278,25 @@ export class SCTP {
           const reset = param as ReconfigResponseParam;
           const isCurrentRequest =
             reset.responseSequence === this.reconfigRequest?.requestSequence;
-          if (reset.result === reconfigResult.InProgress) {
-            if (isCurrentRequest) {
-              // The peer deferred the reset (RFC 6525 §5.2.2). Keep the request so the
-              // Re-configuration timer retransmits it; the peer answered, so this is
-              // not a reachability failure.
-              log("OutgoingSSNResetRequestParam in progress");
-              this.reconfigRequestInProgress = true;
-              // RFC 6525 §5.2.7 H2: restart the timer for this request.
-              this.timerReconfigCancel();
-              this.timerReconfigHandleStart();
-            }
-          } else if (
-            reset.result !== reconfigResult.ReconfigResultSuccessPerformed
-          ) {
-            log(
-              "OutgoingSSNResetRequestParam failed",
-              Object.keys(reconfigResult).find(
-                (key) => reconfigResult[key as never] === reset.result,
-              ),
-            );
-          } else if (isCurrentRequest) {
-            await this.completeOutgoingReset();
+          if (!isCurrentRequest) break;
+          // Repeated from src: nothing to do, deferred requests, failures.
+          switch (reset.result) {
+            case reconfigResult.ReconfigResultSuccessPerformed:
+              await this.completeOutgoingReset();
+              break;
+            case reconfigResult.SuccessNothingToDo:
+              if (this.isResetBoundaryAcknowledged()) {
+                await this.completeOutgoingReset();
+              } else {
+                await this.reconfigRequestDeferredByPeer(this.reconfigRequest!);
+              }
+              break;
+            case reconfigResult.InProgress:
+              await this.reconfigRequestDeferredByPeer(this.reconfigRequest!);
+              break;
+            default:
+              this.reconfigRequestInProgress = false;
+              break;
           }
         }
         break;
@@ -1329,6 +1328,47 @@ export class SCTP {
     );
   }
 
+  // Repeated from src.
+  private isResetBoundaryAcknowledged() {
+    const request = this.reconfigRequest;
+    return !!request && uint32Gte(this.lastSackedTsn, request.lastTsn);
+  }
+
+  private reconfigRequestDeferredByPeer(request: OutgoingSSNResetRequestParam) {
+    if (this.reconfigRequestDue) return this.renumberReconfigRequest(request);
+    this.reconfigRequestInProgress = true;
+    this.reconfigRequestDeferred = true;
+    this.restartReconfigTimer(
+      this.isResetBoundaryAcknowledged() ? this.timerReconfigFailures : 0,
+    );
+  }
+
+  private restartReconfigTimer(failures: number) {
+    this.timerReconfigCancel();
+    this.timerReconfigHandleStart();
+    this.timerReconfigFailures = failures;
+  }
+
+  private sendReconfigRequest(request: OutgoingSSNResetRequestParam) {
+    this.reconfigRequestDue = this.isResetBoundaryAcknowledged();
+    return this.sendReconfigParam(request);
+  }
+
+  private renumberReconfigRequest(request: OutgoingSSNResetRequestParam) {
+    this.reconfigRequest = new OutgoingSSNResetRequestParam(
+      this.reconfigRequestSeq,
+      this.reconfigResponseSeq,
+      request.lastTsn,
+      request.streams,
+    );
+    this.reconfigRequestSeq = tsnPlusOne(this.reconfigRequestSeq);
+    this.reconfigRequestInProgress = false;
+    this.reconfigRequestDeferred = false;
+    this.reconfigRequestDue = false;
+    this.restartReconfigTimer(this.timerReconfigFailures);
+    return this.sendReconfigParam(this.reconfigRequest);
+  }
+
   /** The peer answered our outstanding reset request with Success - Performed. */
   private async completeOutgoingReset() {
     const request = this.reconfigRequest!;
@@ -1353,6 +1393,7 @@ export class SCTP {
 
     this.reconfigRequest = undefined;
     this.reconfigRequestInProgress = false;
+    this.reconfigRequestDeferred = false;
     this.timerReconfigCancel();
     // Reset RTO backoff on successful reconfiguration
     this.rto = SCTP_RTO_INITIAL;
@@ -1360,9 +1401,10 @@ export class SCTP {
     const held = this.heldMessages;
     this.heldMessages = [];
     for (const message of held) message.enqueue();
+    this.updateAdvancedPeerAckPoint();
     if (this.reconfigQueue.length > 0) {
       await this.transmitReconfigRequest();
-    } else if (held.length > 0) {
+    } else if (held.length > 0 || this.forwardTsnPending) {
       await this.transmit();
     }
   }
@@ -1397,6 +1439,23 @@ export class SCTP {
 
     // Only one request is deferred at a time, so it is the expected one.
     const pending = this.deferredReset;
+    // Repeated from src: a deferred request made again under the next number.
+    if (
+      pending &&
+      request.requestSequence === tsnPlusOne(pending.request.requestSequence)
+    ) {
+      const old = pending.request;
+      this.reconfigResponseSeq = old.requestSequence;
+      this.lastReconfigResult = reconfigResult.InProgress;
+      pending.request = new OutgoingSSNResetRequestParam(
+        request.requestSequence,
+        request.responseSequence,
+        uint32Gt(old.lastTsn, request.lastTsn) ? old.lastTsn : request.lastTsn,
+        old.streams.length > 0 && request.streams.length > 0
+          ? [...new Set([...old.streams, ...request.streams])]
+          : [],
+      );
+    }
     const expected = pending
       ? pending.request.requestSequence
       : tsnPlusOne(this.reconfigResponseSeq);
@@ -1627,6 +1686,8 @@ export class SCTP {
     if (uint32Gt(this.lastSackedTsn, chunk.cumulativeTsn)) return;
 
     const receivedTime = monotonicNow() / 1000;
+    const isResetWaiting =
+      this.reconfigRequestDeferred && !this.isResetBoundaryAcknowledged();
     this.lastSackedTsn = chunk.cumulativeTsn;
     const cwndFullyUtilized = this.flightSize >= this.cwnd;
     let done = 0,
@@ -1777,6 +1838,11 @@ export class SCTP {
 
     this.updateAdvancedPeerAckPoint();
     this.settleForwardTsn(chunk.cumulativeTsn);
+    if (isResetWaiting && this.isResetBoundaryAcknowledged()) {
+      // Repeated from src.
+      this.restartReconfigTimer(0);
+      this.sendReconfigRequest(this.reconfigRequest!).catch(() => {});
+    }
     const sackReceived = this.onSackReceived();
     if (sackReceived) {
       return sackReceived.then(() => this.transmitIfNeeded());
@@ -2022,7 +2088,7 @@ export class SCTP {
       throw new RangeError("ppId must be in the range 0-4294967295");
     }
     // NaN never expires, as `undefined`; a timer must not be armed for it.
-    let expiry = expiryInput === undefined ? undefined : Number(expiryInput);
+    let expiry = expiryInput == undefined ? undefined : Number(expiryInput);
     if (Number.isNaN(expiry)) expiry = undefined;
     const maxRetransmits =
       maxRetransmitsInput == undefined
@@ -2828,6 +2894,8 @@ export class SCTP {
         this.reconfigRequestSeq = tsnPlusOne(this.reconfigRequestSeq);
         this.reconfigRequest = param;
         this.reconfigRequestInProgress = false;
+        this.reconfigRequestDeferred = false;
+        this.reconfigRequestDue = this.isResetBoundaryAcknowledged();
         log("sendReconfigParam", param);
       },
     };
@@ -3235,9 +3303,13 @@ export class SCTP {
       this.timerReconfigHandle = undefined;
       return;
     }
-    // RFC 6525 §5.2.7: no error count while the peer reports In progress.
-    if (this.reconfigRequestInProgress) this.timerReconfigFailures = 0;
-    else this.timerReconfigFailures++;
+    // Repeated from src: what counts as a failure.
+    if (this.reconfigRequestInProgress && !this.isResetBoundaryAcknowledged()) {
+      this.timerReconfigFailures = 0;
+    } else {
+      this.timerReconfigFailures++;
+    }
+    this.reconfigRequestInProgress = false;
     // back off
     this.rto = Math.min(Math.ceil(this.rto * 1.5), SCTP_RTO_MAX);
 
@@ -3248,7 +3320,7 @@ export class SCTP {
       this.timerReconfigHandle = undefined;
     } else if (this.reconfigRequest) {
       log("timerReconfigHandleExpired", this.timerReconfigFailures, this.rto);
-      await this.sendReconfigParam(this.reconfigRequest);
+      await this.sendReconfigRequest(this.reconfigRequest);
       if (this.isStopped) return;
 
       this.timerReconfigHandle = setTimeout(
@@ -3342,7 +3414,19 @@ export class SCTP {
     let streams: { [key: number]: number } | undefined = this.forwardTsnChunk
       ? Object.fromEntries(this.forwardTsnChunk.streams)
       : undefined;
+    // Repeated from src: the end at the boundary of an outstanding reset.
+    const reset = this.reconfigRequest;
+    if (reset && streams && this.isResetBoundaryAcknowledged()) {
+      for (const streamId of reset.streams) delete streams[streamId];
+    }
     while (this.sentQueue.length > 0 && this.sentQueue.peek()!.abandoned) {
+      if (
+        reset &&
+        uint32Gt(this.sentQueue.peek()!.tsn, reset.lastTsn) &&
+        reset.streams.some((streamId) => streams?.[streamId] !== undefined)
+      ) {
+        break;
+      }
       const chunk = this.sentQueue.shift()!;
       this.flightSizeDecrease(chunk);
       this.advancedPeerAckTsn = chunk.tsn;

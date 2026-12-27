@@ -414,7 +414,7 @@ interface SendWaiter {
 
 /** An incoming reset that waits for DATA (RFC 6525 §5.2.2). */
 interface DeferredReset {
-  readonly request: OutgoingSSNResetRequestParam;
+  request: OutgoingSSNResetRequestParam;
   heldChunks: DataChunk[];
 }
 
@@ -513,7 +513,7 @@ export class SctpAssociation {
   private receiveChunksDepth = 0;
   /** A chunk processed since this was last cleared delivered a message. */
   private messageDelivered = false;
-  /** The packet whose next chunks wait for the microtasks (yieldToReceivers). */
+  /** The packet whose next chunks wait for the microtasks (`yieldPacket`, `resumeReceive`). */
   private yieldedPacket?: PartlyReceivedPacket;
   private sackDuplicates: number[] = [];
   /** Reused SACK for outbound acknowledgements (serialized synchronously). */
@@ -628,8 +628,19 @@ export class SctpAssociation {
   reconfigQueue: number[] = [];
   /** Result returned for the incoming request reconfigResponseSeq; resent to a retransmitted request. */
   private lastReconfigResult?: ReconfigResult;
-  /** The peer answered our outstanding reset request with In progress (RFC 6525 §5.2.7). */
+  /**
+   * The peer has our outstanding reset request and answered it with In
+   * progress (RFC 6525 §5.2.7), so the next expiry of the Re-configuration
+   * timer is not a failure.
+   */
   private reconfigRequestInProgress = false;
+  /** The peer did not confirm yet that it performed the outstanding request. */
+  private reconfigRequestDeferred = false;
+  /**
+   * The request was last sent when the peer had acknowledged all DATA up to
+   * the boundary: nothing is left to wait for.
+   */
+  private reconfigRequestDue = false;
   /**
    * RFC 6525 §5.2.2 deferred reset: an incoming Outgoing SSN Reset Request whose
    * Sender's Last Assigned TSN has not been received yet. DATA for the reset
@@ -1633,28 +1644,40 @@ export class SctpAssociation {
         {
           this.log?.("receiveReconfigParam", "ReconfigResponseParam");
           const reset = ReconfigResponseParam.parse(body);
-          const isCurrentRequest =
-            reset.responseSequence === this.reconfigRequest?.requestSequence;
-          if (reset.result === reconfigResult.InProgress) {
-            if (isCurrentRequest) {
-              // The peer deferred the reset (RFC 6525 §5.2.2). Keep the request so the
-              // Re-configuration timer retransmits it; the peer answered, so this is
-              // not a reachability failure.
-              this.log?.("OutgoingSSNResetRequestParam in progress");
-              this.reconfigRequestInProgress = true;
-              // RFC 6525 §5.2.7 H2: restart the timer for this request.
-              this.timerReconfigCancel();
-              this.timerReconfigStart();
-            }
-          } else if (
-            reset.result !== reconfigResult.ReconfigResultSuccessPerformed
+          const request = this.reconfigRequest;
+          if (
+            request === undefined ||
+            reset.responseSequence !== request.requestSequence
           ) {
-            this.log?.(
-              "OutgoingSSNResetRequestParam failed",
-              reconfigResultName(reset.result),
-            );
-          } else if (isCurrentRequest) {
-            this.completeOutgoingReset();
+            break;
+          }
+          switch (reset.result) {
+            case reconfigResult.ReconfigResultSuccessPerformed:
+              this.completeOutgoingReset();
+              break;
+            case reconfigResult.SuccessNothingToDo:
+              // dcsctp up to m104 answers every retransmission with it, also
+              // while it still waits for DATA before the boundary.
+              // Test: tests/reconfig.test.ts "a retransmitted reset answered with nothing to do completes (dcsctp m104)"
+              if (this.isResetBoundaryAcknowledged()) {
+                this.completeOutgoingReset();
+              } else {
+                this.reconfigRequestDeferredByPeer(request);
+              }
+              break;
+            case reconfigResult.InProgress:
+              // The peer deferred the reset (RFC 6525 §5.2.2). Keep the request so the
+              // Re-configuration timer retransmits it.
+              this.log?.("OutgoingSSNResetRequestParam in progress");
+              this.reconfigRequestDeferredByPeer(request);
+              break;
+            default:
+              this.log?.(
+                "OutgoingSSNResetRequestParam failed",
+                reconfigResultName(reset.result),
+              );
+              this.reconfigRequestInProgress = false;
+              break;
           }
         }
         break;
@@ -1691,7 +1714,71 @@ export class SctpAssociation {
     );
   }
 
-  /** The peer answered our outstanding reset request with Success - Performed. */
+  /** The peer acknowledged all DATA up to the boundary of our request. */
+  private isResetBoundaryAcknowledged() {
+    const request = this.reconfigRequest;
+    return (
+      request !== undefined && uint32Gte(this.lastSackedTsn, request.lastTsn)
+    );
+  }
+
+  /** The peer answered In progress, or as if it was: it may wait for DATA. */
+  private reconfigRequestDeferredByPeer(request: OutgoingSSNResetRequestParam) {
+    if (this.reconfigRequestDue) {
+      this.renumberReconfigRequest(request);
+      return;
+    }
+    this.reconfigRequestInProgress = true;
+    this.reconfigRequestDeferred = true;
+    // The peer answered, so this is not a reachability failure. But when it
+    // has all it could wait for, only the failures end the retransmissions.
+    const failures = this.isResetBoundaryAcknowledged()
+      ? this.timerReconfigFailures
+      : 0;
+    // RFC 6525 §5.2.7 H2: restart the timer for this request.
+    this.restartReconfigTimer(failures);
+  }
+
+  private restartReconfigTimer(failures: number) {
+    this.timerReconfigCancel();
+    this.timerReconfigStart();
+    this.timerReconfigFailures = failures;
+  }
+
+  /** Sends the outstanding request (again). */
+  private sendReconfigRequest(request: OutgoingSSNResetRequestParam) {
+    this.reconfigRequestDue = this.isResetBoundaryAcknowledged();
+    this.sendReconfigParam(request);
+  }
+
+  /**
+   * Makes a request again under a new number that the peer answers with In
+   * progress although it has all DATA up to the boundary. dcsctp repeats that
+   * answer for the old number for good, and since m125 it does not even
+   * perform the reset before a request with a new number comes. Not done any
+   * earlier: a peer that performed the reset would perform and report it a
+   * second time.
+   * Test: tests/reconfig.test.ts "a deferred reset is asked for under a new number when the peer has its DATA and still says In progress (dcsctp)"
+   */
+  private renumberReconfigRequest(request: OutgoingSSNResetRequestParam) {
+    const renumbered = new OutgoingSSNResetRequestParam(
+      this.reconfigRequestSeq,
+      this.reconfigResponseSeq,
+      request.lastTsn,
+      request.streams,
+    );
+    this.reconfigRequestSeq = tsnPlusOne(this.reconfigRequestSeq);
+    this.reconfigRequest = renumbered;
+    this.reconfigRequestInProgress = false;
+    this.reconfigRequestDeferred = false;
+    // The next new number has to wait for the timer, or a peer that only ever
+    // says In progress would get one with every round trip.
+    this.reconfigRequestDue = false;
+    this.restartReconfigTimer(this.timerReconfigFailures);
+    this.sendReconfigParam(renumbered);
+  }
+
+  /** The peer performed our outstanding reset request. */
   private completeOutgoingReset() {
     const request = this.reconfigRequest!;
     const streamIds = request.streams.slice();
@@ -1702,6 +1789,7 @@ export class SctpAssociation {
 
     this.reconfigRequest = undefined;
     this.reconfigRequestInProgress = false;
+    this.reconfigRequestDeferred = false;
     this.timerReconfigCancel();
     // Reset RTO backoff on successful reconfiguration
     this.rto = SCTP_RTO_INITIAL;
@@ -1721,9 +1809,11 @@ export class SctpAssociation {
         message.ordered,
       );
     }
+    // Skips what waited for the reset in updateAdvancedPeerAckPoint().
+    this.updateAdvancedPeerAckPoint();
     if (this.reconfigQueue.length > 0) {
       this.transmitReconfigRequest();
-    } else if (held.length > 0) {
+    } else if (held.length > 0 || this.forwardTsnPending) {
       this.transmit();
     }
   }
@@ -1776,6 +1866,12 @@ export class SctpAssociation {
 
     // Only one request is deferred at a time, so it is the expected one.
     const pending = this.deferredReset;
+    if (
+      pending &&
+      request.requestSequence === tsnPlusOne(pending.request.requestSequence)
+    ) {
+      this.replaceDeferredRequest(pending, request);
+    }
     const expected = pending
       ? pending.request.requestSequence
       : tsnPlusOne(this.reconfigResponseSeq);
@@ -1808,6 +1904,36 @@ export class SctpAssociation {
     }
 
     this.finishIncomingReset(target);
+  }
+
+  /**
+   * dcsctp makes a request that was answered with In progress again under the
+   * next number, and takes a Bad Sequence Number for a failed reset.
+   * Test: tests/reconfig.test.ts "a deferred request made again under the next number replaces the old one (dcsctp)"
+   */
+  private replaceDeferredRequest(
+    pending: DeferredReset,
+    request: OutgoingSSNResetRequestParam,
+  ) {
+    const old = pending.request;
+    this.reconfigResponseSeq = old.requestSequence;
+    this.lastReconfigResult = reconfigResult.InProgress;
+    // The same streams and boundary, unless the peer changed its mind: then
+    // both requests are performed at the later boundary. An empty list is
+    // every stream.
+    const streams: number[] = [];
+    if (old.streams.length > 0 && request.streams.length > 0) {
+      for (const id of old.streams) streams.push(id);
+      for (const id of request.streams) {
+        if (!streams.includes(id)) streams.push(id);
+      }
+    }
+    pending.request = new OutgoingSSNResetRequestParam(
+      request.requestSequence,
+      request.responseSequence,
+      uint32Gt(old.lastTsn, request.lastTsn) ? old.lastTsn : request.lastTsn,
+      streams,
+    );
   }
 
   private reachedResetBoundary(request: OutgoingSSNResetRequestParam) {
@@ -2010,6 +2136,8 @@ export class SctpAssociation {
 
     const receivedAt = this.monotonicNow();
     const receivedTime = receivedAt / 1000;
+    const isResetWaiting =
+      this.reconfigRequestDeferred && !this.isResetBoundaryAcknowledged();
     this.lastSackedTsn = chunk.cumulativeTsn;
     const cwndFullyUtilized = this.flightSize >= this.cwnd;
     let done = 0,
@@ -2161,6 +2289,11 @@ export class SctpAssociation {
 
     this.updateAdvancedPeerAckPoint();
     this.settleForwardTsn(chunk.cumulativeTsn);
+    if (isResetWaiting && this.isResetBoundaryAcknowledged()) {
+      // The peer can perform the reset now: ask without waiting for the timer.
+      this.restartReconfigTimer(0);
+      this.sendReconfigRequest(this.reconfigRequest!);
+    }
     this.sackTransmissionHeld = false;
     this.pushEvent(SACK_RECEIVED_EVENT);
     if (this.sackTransmissionHeld) {
@@ -3162,6 +3295,8 @@ export class SctpAssociation {
     this.reconfigRequestSeq = tsnPlusOne(this.reconfigRequestSeq);
     this.reconfigRequest = plan.param;
     this.reconfigRequestInProgress = false;
+    this.reconfigRequestDeferred = false;
+    this.reconfigRequestDue = this.isResetBoundaryAcknowledged();
     this.log?.("sendReconfigParam", plan.param);
   }
 
@@ -3455,9 +3590,17 @@ export class SctpAssociation {
     const request = this.reconfigRequest;
     // The request completed while the timeout was pending.
     if (!request) return;
-    // RFC 6525 §5.2.7: no error count while the peer reports In progress.
-    if (this.reconfigRequestInProgress) this.timerReconfigFailures = 0;
-    else this.timerReconfigFailures++;
+    // RFC 6525 §5.2.7: no error count for the expiry after an In progress. It
+    // counts when the peer has all DATA the reset could wait for, and when a
+    // retransmission gets no answer: a peer that never performs the reset
+    // must not keep the held messages waiting for good.
+    // Test: tests/reconfig.test.ts "In progress ends the association only when the peer has all DATA or stops answering"
+    if (this.reconfigRequestInProgress && !this.isResetBoundaryAcknowledged()) {
+      this.timerReconfigFailures = 0;
+    } else {
+      this.timerReconfigFailures++;
+    }
+    this.reconfigRequestInProgress = false;
     // back off
     this.rto = Math.min(Math.ceil(this.rto * 1.5), SCTP_RTO_MAX);
 
@@ -3472,7 +3615,7 @@ export class SctpAssociation {
       this.rto,
     );
     this.timerReconfigAt = this.rtoFromNow();
-    this.sendReconfigParam(request);
+    this.sendReconfigRequest(request);
   }
 
   private timerReconfigCancel() {
@@ -3550,7 +3693,25 @@ export class SctpAssociation {
         streams.set(streamId, seq);
       }
     }
+    const reset = this.reconfigRequest;
+    if (reset && this.isResetBoundaryAcknowledged()) {
+      // The peer moved past the old sequences itself.
+      for (const streamId of reset.streams) streams.delete(streamId);
+    }
+    let skipped = false;
     while (this.sentQueue.length > 0 && this.sentQueue.peek()!.abandoned) {
+      // The peer may perform the reset before this FORWARD-TSN arrives. Up to
+      // the boundary it then ignores it; beyond, the old SSN would move the
+      // new sequence. The rest follows when the boundary is acknowledged.
+      // Test: tests/reconfig.test.ts "a FORWARD-TSN that names a stream being reset ends at the boundary of the reset"
+      if (
+        reset &&
+        uint32Gt(this.sentQueue.peek()!.tsn, reset.lastTsn) &&
+        reset.streams.some((streamId) => streams.has(streamId))
+      ) {
+        break;
+      }
+      skipped = true;
       const chunk = this.sentQueue.shift()!;
       this.flightSizeDecrease(chunk);
       this.advancedPeerAckTsn = chunk.tsn;
@@ -3558,6 +3719,7 @@ export class SctpAssociation {
         streams.set(chunk.streamId, chunk.streamSeqNum);
       }
     }
+    if (!skipped) return;
     this.forwardTsnPending = true;
     const forwardTsn = new ForwardTsnChunk(0, undefined);
     forwardTsn.cumulativeTsn = this.advancedPeerAckTsn;

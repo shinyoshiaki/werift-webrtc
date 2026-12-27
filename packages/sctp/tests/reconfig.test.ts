@@ -9,11 +9,18 @@ import {
   createForwardTsnChunk,
   createReconfigResponseChunk,
   createResetRequestChunk,
+  createSackChunk,
   dropDataPacketsAt,
   dropReconfigSuccessResponses,
   internalsOf,
   recordSctpEvents,
 } from "./utils";
+
+const performed = (request: { requestSequence: number }) =>
+  createReconfigResponseChunk(
+    request.requestSequence,
+    reconfigResult.ReconfigResultSuccessPerformed,
+  );
 
 describe("incoming stream reset (RFC 6525 deferred reset)", () => {
   const mocks: ReturnType<typeof createEstablishedMockSctp>[] = [];
@@ -307,7 +314,7 @@ describe("incoming stream reset (RFC 6525 deferred reset)", () => {
     );
     await inject(
       createResetRequestChunk({
-        requestSequence: 1002,
+        requestSequence: 1003,
         lastTsn: 101,
         streams: [2],
       }),
@@ -408,7 +415,7 @@ describe("outgoing stream reset answered with In progress", () => {
     // Arrange
     const { sctp, inject, internal, resetRequests } =
       createEstablishedMockSctp();
-    internal.outboundStreamSeq.set(1, 1);
+    await sctp.send(1, 51, Buffer.from("not acknowledged"));
     sctp.reconfigQueue.push(1);
     await sctp.transmitReconfigRequest();
     const request = sctp.reconfigRequest!;
@@ -445,32 +452,290 @@ describe("outgoing stream reset answered with In progress", () => {
     await sctp.stop();
   });
 
-  test("In progress を受けた後のタイマー満了は失敗回数を加算せず、association を閉じない", async () => {
-    // Arrange
-    const { sctp, inject, internal, resetRequests } =
-      createEstablishedMockSctp();
-    internal.outboundStreamSeq.set(1, 1);
+  test("In progress ends the association only when the peer has all DATA or stops answering", async () => {
+    // Arrange: DATA が未確認のまま、リセットの応答を待つ association
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    await sctp.send(1, 51, Buffer.from("not acknowledged"));
     sctp.reconfigQueue.push(1);
     await sctp.transmitReconfigRequest();
-    const request = sctp.reconfigRequest!;
+    const inProgress = () =>
+      inject(
+        createReconfigResponseChunk(
+          sctp.reconfigRequest!.requestSequence,
+          reconfigResult.InProgress,
+        ),
+      );
+
+    // Act: 要求のたびに In progress が返る
+    for (let i = 0; i < 30; i++) {
+      await inProgress();
+      internal.timerReconfigExpired();
+    }
+
+    // Assert: 相手は DATA を待っているので、失敗には数えない
+    expect(internal.timerReconfigFailures).toBe(0);
+    expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
+
+    // Act: 相手が黙る
+    for (let i = 0; i < 10; i++) internal.timerReconfigExpired();
+
+    // Assert: 上限までは続ける
+    expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
+
+    // Act / Assert: 上限を超えると閉じる
+    internal.timerReconfigExpired();
+    expect(sctp.associationState).toBe(SCTP_STATE.CLOSED);
+  });
+
+  test("a peer that has all DATA but never performs the reset ends the association", async () => {
+    // Arrange: DATA は確認済みで、リセットの応答を待つ間に 1 件送る
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const held = sctp.send(1, 51, Buffer.from("held"));
+
+    // Act: どの要求にも In progress が返る
+    for (
+      let i = 0;
+      i < 50 && sctp.associationState !== SCTP_STATE.CLOSED;
+      i++
+    ) {
+      await inject(
+        createReconfigResponseChunk(
+          sctp.reconfigRequest!.requestSequence,
+          reconfigResult.InProgress,
+        ),
+      );
+      internal.timerReconfigExpired();
+    }
+
+    // Assert: 送信の結果が返る
+    expect(sctp.associationState).toBe(SCTP_STATE.CLOSED);
+    expect(await held).toBe("discarded");
+  });
+
+  test("a deferred reset is asked for under a new number when the peer has its DATA and still says In progress (dcsctp)", async () => {
+    // Arrange: リセット直前の DATA が届かず、相手が保留にした
+    const { sctp, inject, internal, resetRequests } =
+      createEstablishedMockSctp();
+    await sctp.send(1, 51, Buffer.from("lost"));
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const first = sctp.reconfigRequest!;
+    const held = sctp.send(1, 51, Buffer.from("held"), { ordered: false });
     await inject(
       createReconfigResponseChunk(
-        request.requestSequence,
+        first.requestSequence,
         reconfigResult.InProgress,
       ),
     );
-    internal.timerReconfigFailures = 0;
 
-    // Act: 応答がないままタイマーが何度も満了する
-    for (let i = 0; i < 20; i++) {
-      await internal.timerReconfigExpired();
-    }
+    // Act: タイマーが満了する
+    internal.timerReconfigExpired();
 
-    // Assert: 失敗回数は加算されず、association は閉じず、request は再送され続ける
-    expect(internal.timerReconfigFailures).toBe(0);
-    expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
-    expect(resetRequests()).toHaveLength(21);
+    // Assert: DATA が届くまでは、同じ番号で再送する
+    expect(resetRequests()).toHaveLength(2);
+    expect(resetRequests()[1].requestSequence).toBe(first.requestSequence);
 
+    // Act: 再送された DATA が確認される
+    await inject(createSackChunk(first.lastTsn));
+
+    // Assert: 同じ番号ですぐに尋ねる（実行済みの相手に、2 回リセットさせない）
+    expect(resetRequests()).toHaveLength(3);
+    expect(resetRequests()[2].requestSequence).toBe(first.requestSequence);
+
+    // Act: DATA が揃っているのに、また In progress が返る
+    await inject(
+      createReconfigResponseChunk(
+        first.requestSequence,
+        reconfigResult.InProgress,
+      ),
+    );
+
+    // Assert: 次の番号と同じ境界で要求し直す。完了とはみなさない
+    const second = sctp.reconfigRequest!;
+    expect(resetRequests()).toHaveLength(4);
+    expect(resetRequests()[3]).toMatchObject({
+      requestSequence: first.requestSequence + 1,
+      lastTsn: first.lastTsn,
+      streams: [1],
+    });
+    expect(internal.heldMessages).toHaveLength(1);
+
+    // Act: 新しい番号に Success - Performed が返る
+    await inject(performed(second));
+
+    // Assert: 保留していたメッセージが出る
+    expect(await held).toBe("sent");
+    expect(sctp.isOutgoingResetPending(1)).toBe(false);
+    await sctp.stop();
+  });
+
+  test("an In progress overtaken by the SACK does not change the number", async () => {
+    // Arrange: 境界までの DATA が確認された後に、最初の要求への In progress が届く
+    const { sctp, inject, internal, resetRequests } =
+      createEstablishedMockSctp();
+    await sctp.send(1, 51, Buffer.from("a"));
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const first = sctp.reconfigRequest!;
+    await inject(createSackChunk(first.lastTsn));
+    await inject(
+      createReconfigResponseChunk(
+        first.requestSequence,
+        reconfigResult.InProgress,
+      ),
+    );
+
+    // Act: タイマーが満了する
+    internal.timerReconfigExpired();
+
+    // Assert: 相手はもう実行しているかもしれないので、同じ番号で尋ねる
+    expect(resetRequests()).toHaveLength(2);
+    expect(resetRequests()[1].requestSequence).toBe(first.requestSequence);
+    await sctp.stop();
+  });
+
+  test("a peer that only says In progress gets one new number per timeout", async () => {
+    // Arrange: DATA を待つ理由のない要求
+    const { sctp, inject, internal, resetRequests } =
+      createEstablishedMockSctp();
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const inProgress = () =>
+      inject(
+        createReconfigResponseChunk(
+          sctp.reconfigRequest!.requestSequence,
+          reconfigResult.InProgress,
+        ),
+      );
+
+    // Act: In progress が続けて返る
+    for (let i = 0; i < 5; i++) await inProgress();
+
+    // Assert: 番号を変えるのは 1 回だけで、往復ごとには送り合わない
+    expect(resetRequests()).toHaveLength(2);
+
+    // Act / Assert: 満了して再送し、それにも In progress が返ると、次の番号になる
+    internal.timerReconfigExpired();
+    await inProgress();
+    expect(resetRequests()).toHaveLength(4);
+    await sctp.stop();
+  });
+
+  test("a retransmitted reset answered with nothing to do completes (dcsctp m104)", async () => {
+    // Arrange: 成功の応答が失われ、要求が再送された
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const held = sctp.send(1, 51, Buffer.from("held"));
+    internal.timerReconfigExpired();
+
+    // Act: 結果 0 が返る
+    await inject(
+      createReconfigResponseChunk(
+        sctp.reconfigRequest!.requestSequence,
+        reconfigResult.SuccessNothingToDo,
+      ),
+    );
+
+    // Assert: リセットが完了し、保留していたメッセージが出る
+    expect(sctp.reconfigRequest).toBeUndefined();
+    expect(await held).toBe("sent");
+    await sctp.stop();
+  });
+
+  test("nothing to do before the DATA arrived is not a completed reset (dcsctp m104)", async () => {
+    // Arrange: リセット直前の DATA が確認されていない
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    await sctp.send(1, 51, Buffer.from("lost"));
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const first = sctp.reconfigRequest!;
+
+    // Act: 保留にした相手が、再送に結果 0 を返す
+    await inject(
+      createReconfigResponseChunk(
+        first.requestSequence,
+        reconfigResult.SuccessNothingToDo,
+      ),
+    );
+
+    // Assert: 完了とせず、再送する DATA の SSN と順序を保つ
+    expect(sctp.reconfigRequest).toBe(first);
+    expect(internal.sentQueue.peek().flags & 0x04).toBe(0);
+
+    // Act / Assert: DATA が確認された後の再送への結果 0 で、完了する
+    await inject(createSackChunk(first.lastTsn));
+    await inject(
+      createReconfigResponseChunk(
+        first.requestSequence,
+        reconfigResult.SuccessNothingToDo,
+      ),
+    );
+    expect(sctp.reconfigRequest).toBeUndefined();
+    await sctp.stop();
+  });
+
+  test("a deferred request made again under the next number replaces the old one (dcsctp)", async () => {
+    // Arrange: DATA を待って保留にした、相手のリセット
+    const { sctp, inject, events, responses, internal } =
+      createEstablishedMockSctp();
+    const request = (requestSequence: number, streams = [1]) =>
+      createResetRequestChunk({ requestSequence, lastTsn: 101, streams });
+    await inject(request(1001));
+
+    // Act: DATA より先に、次の番号で要求し直される
+    await inject(request(1002));
+
+    // Assert: 失敗にせず、保留を続ける
+    expect(responses().map((r) => [r.responseSequence, r.result])).toEqual([
+      [1001, reconfigResult.InProgress],
+      [1002, reconfigResult.InProgress],
+    ]);
+    expect(events).toEqual([]);
+
+    // Act: 前の番号の重複、待っていた DATA、新しい番号の再送が届く
+    await inject(request(1001));
+    await inject(createDataChunk({ tsn: 101, data: "a" }));
+    await inject(request(1002));
+
+    // Assert: リセットは 1 回だけで、新しい番号に成功を返す
+    expect(
+      responses()
+        .slice(2)
+        .map((r) => [r.responseSequence, r.result]),
+    ).toEqual([
+      [1001, reconfigResult.InProgress],
+      [1002, reconfigResult.ReconfigResultSuccessPerformed],
+      [1002, reconfigResult.ReconfigResultSuccessPerformed],
+    ]);
+    expect(events).toEqual([
+      { type: "message", streamId: 1, data: "a" },
+      { type: "reset", streamIds: [1] },
+    ]);
+    expect(internal.reconfigResponseSeq).toBe(1002);
+    await sctp.stop();
+  });
+
+  test("a replaced request with other streams resets the streams of both", async () => {
+    // Arrange: 保留中のリセット
+    const { sctp, inject, events } = createEstablishedMockSctp();
+    const request = (
+      requestSequence: number,
+      lastTsn: number,
+      streams: number[],
+    ) => createResetRequestChunk({ requestSequence, lastTsn, streams });
+    await inject(request(1001, 101, [1]));
+
+    // Act: 次の番号で別の stream と後の境界が来て、DATA が順に届く
+    await inject(request(1002, 102, [2]));
+    await inject(createDataChunk({ tsn: 101, data: "a" }));
+    expect(events).toHaveLength(1);
+    await inject(createDataChunk({ tsn: 102, data: "b" }));
+
+    // Assert: 後の境界で、両方がリセットされる
+    expect(events.at(-1)).toEqual({ type: "reset", streamIds: [1, 2] });
     await sctp.stop();
   });
 });
@@ -623,11 +888,6 @@ describe("stream reset overtaking a retransmitted DATA chunk", () => {
 });
 
 describe("send() on a stream whose reset waits for its answer (RFC 6525 section 5.1.2)", () => {
-  const performed = (request: { requestSequence: number }) =>
-    createReconfigResponseChunk(
-      request.requestSequence,
-      reconfigResult.ReconfigResultSuccessPerformed,
-    );
   const isSettled = async (sending: Promise<unknown>) => {
     await new Promise((resolve) => setImmediate(resolve));
     return Promise.race([sending.then(() => true), Promise.resolve(false)]);
@@ -771,6 +1031,61 @@ describe("send() on a stream whose reset waits for its answer (RFC 6525 section 
     // Assert: 飛ばす TSN は伝えるが、新しい番号の列を進める SSN は載せない
     expect(internal.forwardTsnChunk.streams).toEqual([]);
 
+    await sctp.stop();
+  });
+
+  test("a FORWARD-TSN that names a stream being reset ends at the boundary of the reset", async () => {
+    // Arrange: stream 1 の古いメッセージの後にリセットを要求し、その後に stream 2 へ送る
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    sctp.remotePartialReliability = true;
+    const once = { ordered: true, maxRetransmits: 0 };
+    internal.outboundStreamSeq.set(1, 5);
+    await sctp.send(1, 51, Buffer.from("old"), once);
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const { lastTsn } = sctp.reconfigRequest!;
+    await sctp.send(2, 51, Buffer.from("other"), once);
+
+    // Act: 応答の前に T3 が満了し、両方を諦める
+    await internal.timer3Expired();
+
+    // Assert: 先に実行した相手が無視できるよう、境界までしか飛ばさない
+    expect(internal.forwardTsnChunk).toMatchObject({
+      cumulativeTsn: lastTsn,
+      streams: [[1, 5]],
+    });
+
+    // Act: 相手が境界まで確認する
+    await inject(createSackChunk(lastTsn));
+
+    // Assert: 残りを、stream 1 の SSN を載せずに飛ばす
+    expect(internal.forwardTsnChunk).toMatchObject({
+      cumulativeTsn: lastTsn + 1,
+      streams: [[2, 0]],
+    });
+    await sctp.stop();
+  });
+
+  test("the FORWARD-TSN that waited for a reset goes on when the reset completes", async () => {
+    // Arrange: 境界で止まった FORWARD-TSN（SACK は失われた）
+    const { sctp, inject, internal } = createEstablishedMockSctp();
+    sctp.remotePartialReliability = true;
+    const once = { ordered: true, maxRetransmits: 0 };
+    await sctp.send(1, 51, Buffer.from("old"), once);
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const { lastTsn } = sctp.reconfigRequest!;
+    await sctp.send(2, 51, Buffer.from("other"), once);
+    await internal.timer3Expired();
+
+    // Act: リセットが受け入れられる
+    await inject(performed(sctp.reconfigRequest!));
+
+    // Assert: 残りも飛ばす
+    expect(internal.forwardTsnChunk).toMatchObject({
+      cumulativeTsn: lastTsn + 1,
+      streams: [[2, 0]],
+    });
     await sctp.stop();
   });
 

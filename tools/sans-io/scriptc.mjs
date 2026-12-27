@@ -607,10 +607,14 @@ function run(command, args, timeout) {
   });
 }
 
+/** `CC` may name a wrapper or options too, as in make: "ccache gcc". */
+export const splitCommand = (command) => command.trim().split(/\s+/);
+
 /** The C compiler (`CC`, else `cc`), or null when there is none. */
 export async function findCompiler(env = process.env) {
   const compiler = env.CC || "cc";
-  const { code } = await run(compiler, ["--version"], 30_000);
+  const [command, ...args] = splitCommand(compiler);
+  const { code } = await run(command, [...args, "--version"], 30_000);
   return code === 0 ? compiler : null;
 }
 
@@ -634,9 +638,13 @@ export async function runFacadeChecks({
   const source = path.join(outDir, `${pkg}.run.c`);
   const program = path.join(outDir, `${pkg}.run`);
   writeFileSync(source, runCheckSource(`werift_${abiName(pkg)}_`, symbols));
+  const [command, ...args] = splitCommand(compiler);
   const compiled = await run(
-    compiler,
-    ["-O1", "-o", program, source, archive, "-lm", "-lpthread", "-ldl"],
+    command,
+    [
+      ...[...args, "-O1", "-o", program, source, archive],
+      ...["-lm", "-lpthread", "-ldl"],
+    ],
     120_000,
   );
   if (compiled.code !== 0) {

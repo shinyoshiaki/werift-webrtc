@@ -35,6 +35,14 @@ impl Random {
     }
 }
 
+fn crc32c(data: &[u8]) -> u32 {
+    !data.iter().fold(!0u32, |crc, byte| {
+        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+            (crc >> 1) ^ (0x82f6_3b78 & (crc & 1).wrapping_neg())
+        })
+    })
+}
+
 /// Percentages, and the largest extra delay in milliseconds (it reorders).
 #[derive(Clone, Copy, Default)]
 pub struct Path {
@@ -71,6 +79,9 @@ pub const SERVER: usize = 1;
 pub struct Network {
     pub now: f64,
     pub path: Path,
+    /// Replaces the result of every answer to the first reset request.
+    pub first_reset_result: Option<u32>,
+    first_reset: Option<u32>,
     pub peers: [Peer; 2],
     random: Random,
     /// By arrival time and order: the receiver and the packet.
@@ -87,6 +98,8 @@ impl Network {
         Self {
             now: 1000.0,
             path,
+            first_reset_result: None,
+            first_reset: None,
             peers: [peer(true), peer(false)],
             random: Random::new(seed),
             flying: BTreeMap::new(),
@@ -145,11 +158,29 @@ impl Network {
             match polled {
                 None => return,
                 Some(None) => {}
-                Some(Some(packet)) => {
+                Some(Some(mut packet)) => {
                     seen.packets += 1;
+                    self.rewrite_reset_answer(&mut packet);
                     self.throw(1 - index, packet);
                 }
             }
+        }
+    }
+
+    /// A RE-CONFIG with a Re-configuration Response has a packet of its own.
+    fn rewrite_reset_answer(&mut self, packet: &mut [u8]) {
+        let Some(result) = self.first_reset_result else {
+            return;
+        };
+        if packet[12] != 130 || packet[16..18] != [0, 16] {
+            return;
+        }
+        let number = u32::from_be_bytes(packet[20..24].try_into().unwrap());
+        if *self.first_reset.get_or_insert(number) == number {
+            packet[24..28].copy_from_slice(&result.to_be_bytes());
+            packet[8..12].fill(0);
+            let checksum = crc32c(packet);
+            packet[8..12].copy_from_slice(&checksum.to_le_bytes());
         }
     }
 
