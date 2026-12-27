@@ -6,9 +6,7 @@ ide:
   dock: right
   baseCommit: "b37da4f700cdf621914b9f702703e626c9fcbc66"
   lineBase:
-    ".": "9363e3c3af56018a805063542b27945ea24ab709"
-    "packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts": "working@9363e3c3af56018a805063542b27945ea24ab709"
-    "packages/webrtc/tests/pbt/suites.ts": "working@9363e3c3af56018a805063542b27945ea24ab709"
+    ".": "2e2b52beffbd72f8f3fce7e56953b53e45678397"
 ---
 # RTP 受信の改善と jitter 折り返し修正（#992〜#995、#997）
 
@@ -247,6 +245,8 @@ develop に対するソースの変更は `statistics.ts` と `receiverTwcc.ts` 
 **確認方法**
 
 - 250 µs 未満の間隔や逆順の到着でも、全パケットの誤差が 125 µs 以内: [packages/webrtc/tests/media/receiverTwcc.test.ts:247](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:247)
+- 乱数の到着で、送った feedback を読み戻して受信時刻を照合する PBT: [packages/webrtc/tests/pbt/receiver/receiverProperty.test.ts:260](review-diff:packages/webrtc/tests/pbt/receiver/receiverProperty.test.ts:260)
+- その入力（250 µs 未満から 8.19 秒超の間隔、欠番、並べ替え、重複）: [packages/webrtc/tests/pbt/receiver/generator.ts:105](review-diff:packages/webrtc/tests/pbt/receiver/generator.ts:105)
 - 利用者向けの説明: [packages/webrtc/README.md:559](review-diff:packages/webrtc/README.md:559)
 
 **差分の読み順**: [receiverTwcc.ts:18](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:18) → [receiverTwcc.ts:257](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:257) → [receiverTwcc.ts:271](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:271) → [receiverTwcc.test.ts:247](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:247)
@@ -296,52 +296,56 @@ develop に対するソースの変更は `statistics.ts` と `receiverTwcc.ts` 
 - **timestamp が大きく跳ぶと、jitter は大きな正の値になります**（1章）。負にはならず、その後 1/16 ずつ減衰します。
 - **`jitter_q4` は 32 bit を超えることがあります**。この値を直接読むコードがあれば影響を受けます。
 
-**制限**
+**8.19 秒を超える停止の後の delta**（3章）
 
-- **表せない大きさの delta**（16 bit の範囲外）は従来どおり打ち切ります。変更後は残りが次の delta に持ち越されます。`receiverProperty.test.ts` の PBT が、打ち切りとその後の回復を確認します。
+1 つの delta で表せるのは約 8.19 秒までです。送信待ちの 1 回分の中でそれより長く受信が空くと、打ち切った残りが後続の delta に持ち越されます。最終レビューが挙げた 20 秒の停止の例では、停止後の delta は次のとおりです。
+
+| 版 | 停止後の delta（ms） |
+| --- | --- |
+| develop | 8191.8, 0, 0 |
+| HEAD | 8191.8, 8191.8, 3624.5 |
+
+最終レビューは、この feedback を werift の GCC と lightweight 推定に渡して比べています（800 / 2000 kbps、停止 0〜34 秒）。再開後 20 秒間の推定ビットレートの差は最大 2 kbps で、実害は確認されませんでした。Chrome など他実装の送信側では確認していません。
+
+**テストの弱い点**
+
+- 受信時刻の PBT は、`sendRtcp` のモックの中で feedback を復号します。そこで出た例外は `ReceiverTWCC` の `.catch` が受け止め、その feedback は検査されずに落ちます。最終レビューの確認では、負の delta の直列化で例外が出るように壊しても 24 シードの性質テストは成功し、失敗したのは場面の網羅を確かめる 1 件だけでした。[packages/webrtc/tests/pbt/receiver/receiverProperty.test.ts:96](review-diff:packages/webrtc/tests/pbt/receiver/receiverProperty.test.ts:96)
+- TWCC の送信側の PBT が使うテスト用の `wireTwccFeedback` は、変更前と同じ計算のままです。[packages/webrtc/tests/media/twccTestUtils.ts:60](review-file:packages/webrtc/tests/media/twccTestUtils.ts:60)
+
+**ほかの制限**
+
 - **`extensionInfo` に直接書き込んだ分は、11 件の判定に数えられません**。定期送信では報告されます。通常の受信は `handleTWCC` を通るので影響しません。
 
-**残っている軽微な点**
+**今回変えていない既存の問題**（develop にもあります）
 
-- 3章の丸めは、固定の 15 個の到着を使うテストと、`receiverProperty.test.ts` の PBT（250 µs 未満の間隔、逆順、欠落、重複、番号と基準時刻の折り返し、16 bit を超える間隔）で守ります。TWCC の送信側の PBT が使うテスト用の `wireTwccFeedback` は、変更前と同じ計算のままです。[packages/webrtc/tests/media/twccTestUtils.ts:60](review-file:packages/webrtc/tests/media/twccTestUtils.ts:60)
-
-**今回変えていない既存の問題**
-
+- **累積損失が 2^24−1 を超えると、RR は今も直列化できません**。上限で打ち切っていないためです。最終レビューでは、番号が毎回 32767 跳ぶ入力の 514 個目で `RangeError` を再現しています。通常の通信ではまず起きませんが、「RR が送れない」という症状は 1章の不具合と同じです。[packages/webrtc/src/media/rtpReceiver.ts:987](review-file:packages/webrtc/src/media/rtpReceiver.ts:987)
 - RR の `highestSequence` は、sequence number が一周した回数を含みません。[packages/webrtc/src/media/rtpReceiver.ts:988](review-file:packages/webrtc/src/media/rtpReceiver.ts:988)
-- 送信待ちの記録は 16 bit の番号で保存します。送信待ちの 11 件以内に約 32,768 番の跳びが 2 回あると番号が重なり、1 件が報告されません。develop でも同じです。深い探索のシード 697 で見つかり、既定の 300 シードでは出ません。
+- 送信待ちの記録は 16 bit の番号で保存します。送信待ちの 11 件以内に約 32,768 番の跳びが 2 回あると番号が重なり、1 件が報告されません。深い探索のシード 697 で見つかり、既定の 300 シードでは出ません。
 
 ## 検証結果
 
-**この文書の更新時に実行**（HEAD `b427734a7`）
+この文書の更新ではテストを実行していません。以下は記録の転記です。1章・3章・通し追跡の値は、以前の版の作成時に develop（`b37da4f70`）と `b427734a7` で測ったもので、その後ソースは変わっていません。
+
+**最終レビュー（承認）**（HEAD `2e2b52bef`、テストは `--retry=0`）
 
 | 対象 | 結果 |
 | --- | --- |
-| webrtc の `statistics` / `receiverTwcc` / `transport/dtls` / `pbt/receiverJitter` | 165 件成功 |
-| rtp の `packetSansIo` / `decryptPacket` | 11 件成功 |
-| 1章・3章・通し追跡の値 | develop（`b37da4f70`）と HEAD の両方で同じ入力を実行して測定 |
+| `type`、`doc:check`、`sans-io:check` | 成功 |
+| webrtc の `tests/media` 全体、`moduleState`、`monkeyPatch` | 1238 件成功 |
+| statistics / receiverTwcc / rtpReceiver / dtls と、PBT の receiver / receiverJitter / twcc / bwe | 498 件成功 |
+| PBT の sender / simulcastRtx / retransmissionHistory | 111 件成功 |
+| PBT の追加シード（receiver 2000〜2299、receiverJitter 5000〜5999） | 2200 件成功、2 件は仕様どおりスキップ |
+| rtp の `packetSansIo` | 9 件成功 |
+| 新しいテストを develop のソース 2 ファイルで実行 | 222 件中 127 件失敗（不具合を検出できる） |
 
-**最終レビュー（承認）の記録**（`b427734a7`、Node 24.24。以後の変更はテストと文書だけで、全体の再実行はしていません）
+**それ以前の全体実行**（`b427734a7`、Node 24.24）
 
 | 対象 | 結果 |
 | --- | --- |
-| `type`、`sans-io:check`、`doc:check`、`test:sim` | 成功 |
-| `packages/webrtc` のテスト | 7945 件成功、218 件スキップ、1 件失敗 |
+| `packages/webrtc` の全テスト | 7945 件成功、218 件スキップ、1 件失敗 |
 | `packages/rtp` の全テスト | 2006 件成功 |
-| `pbt:deep`（receiverJitter、twcc、receiver、bwe、sender、simulcastRtx、retransmissionHistory） | 6300 件成功、失敗 0 |
-| jitter の PBT の追加探索（3000 シード × 200 パケット） | 失敗 0 |
 | develop との相互接続（`test:interop-develop`） | 161 件成功 |
-| 新しい jitter / TWCC のテストを develop のソースで実行 | 125 件中 102 件失敗（不具合を検出できる） |
-| TWCC の到着 8 万件を develop と比較 | 送る契機、開始番号、件数は一致。復元時刻の最大誤差は 2463 µs から 125 µs に減少 |
 
 失敗した 1 件は `wptJsTest.test.ts` です。`third_party/wpt` サブモジュールが未初期化で、読み込むファイルがないためです。
-
-**受信時刻の PBT を追加した後の記録**（ソースの変更はありません）
-
-| 対象 | 結果 |
-| --- | --- |
-| `type` | 成功 |
-| webrtc の `tests/media` と、PBT の receiver / receiverJitter / twcc など | 1613 件成功 |
-| `pbt:deep`（各 1000 シード） | receiverJitter と twcc は全件成功。receiver は 4000 件中 1 件失敗（上記のシード 697。develop でも失敗） |
-| 追加した PBT を develop の `receiverTwcc.ts` で実行 | 24 シードすべて失敗（丸めの誤りを検出できる） |
 
 **未確認**: ブラウザ E2E、WPT、`sans-io:scriptc`、`native:smoke` の結果と、実ブラウザを相手にした帯域推定への影響は確認していません。
