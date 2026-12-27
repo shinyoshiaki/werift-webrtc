@@ -1,8 +1,10 @@
 import { vi } from "vitest";
 
 import { DEFAULT_SCTP_MTU, maxPayloadSizeForMtu, SCTP_STATE } from "../src";
+import { DataChunk, parsePacket, ReconfigChunk, SackChunk } from "../src/chunk";
 import { reconfigResult } from "../src/param";
 import {
+  createAssociationPair,
   createConnectedSctpPair,
   createDataChunk,
   createEstablishedMockSctp,
@@ -530,8 +532,14 @@ describe("outgoing stream reset answered with In progress", () => {
       ),
     );
 
-    // Act: タイマーが満了する
+    // Act: タイマーが満了して再送し、それにも In progress が返る
     internal.timerReconfigExpired();
+    await inject(
+      createReconfigResponseChunk(
+        first.requestSequence,
+        reconfigResult.InProgress,
+      ),
+    );
 
     // Assert: DATA が届くまでは、同じ番号で再送する
     expect(resetRequests()).toHaveLength(2);
@@ -568,6 +576,89 @@ describe("outgoing stream reset answered with In progress", () => {
     // Assert: 保留していたメッセージが出る
     expect(await held).toBe("sent");
     expect(sctp.isOutgoingResetPending(1)).toBe(false);
+    await sctp.stop();
+  });
+
+  test("a late In progress that the SACK and the retransmitted request overtook does not reset the peer twice", () => {
+    // Arrange: 接続済みの 2 つの association で、リセット直前の DATA だけが失われる
+    const { clock, client, server, drain, receive, carry, connect } =
+      createAssociationPair();
+    connect();
+    const { association } = client;
+    association.send(1, 51, Buffer.from("lost"), undefined, undefined, true);
+    drain(client);
+    client.packets.length = 0;
+    association.resetStreams([1]);
+    drain(client);
+    const typesOf = (packet: Buffer) =>
+      parsePacket(packet)[3].map((chunk) => chunk.type);
+    const take = (from: typeof client, type: number) => {
+      const at = from.packets.findIndex((p) => typesOf(p).includes(type));
+      expect(at).toBeGreaterThanOrEqual(0);
+      return from.packets.splice(at, 1)[0];
+    };
+    receive(server, take(client, ReconfigChunk.type));
+    receive(client, take(server, ReconfigChunk.type));
+
+    // Arrange: 要求と DATA が再送され、要求には In progress が返る（遅れて届く）
+    clock.now = association.nextTimeoutAt!;
+    association.handleTimeout();
+    drain(client);
+    receive(server, take(client, ReconfigChunk.type));
+    const late = take(server, ReconfigChunk.type);
+
+    // Arrange: DATA が届き、相手はリセットして Success - Performed と SACK を送る
+    receive(server, take(client, DataChunk.type));
+    server.association.handleTimeout();
+    drain(server);
+    const performed = take(server, ReconfigChunk.type);
+    const sack = take(server, SackChunk.type);
+
+    // Act: SACK、遅れた In progress、Success - Performed の順に届く
+    receive(client, sack);
+    receive(client, late);
+    carry();
+    receive(client, performed);
+    carry();
+
+    // Assert: リセットは両側に 1 回ずつだけ通知される
+    const resets = (end: typeof client, direction: string) =>
+      end.events.filter(
+        (e) => e.type === "streamsReset" && e.direction === direction,
+      );
+    expect(resets(server, "incoming")).toHaveLength(1);
+    expect(resets(client, "outgoing")).toHaveLength(1);
+    expect(association.isOutgoingResetPending(1)).toBe(false);
+  });
+
+  test("lost answers do not keep a deferred reset from being asked for under a new number (dcsctp)", async () => {
+    // Arrange: DATA が届く前に 4 回要求したが、In progress は 1 つも届いていない
+    const { sctp, inject, internal, resetRequests } =
+      createEstablishedMockSctp();
+    await sctp.send(1, 51, Buffer.from("lost"));
+    sctp.reconfigQueue.push(1);
+    await sctp.transmitReconfigRequest();
+    const first = sctp.reconfigRequest!;
+    for (let i = 0; i < 3; i++) internal.timerReconfigExpired();
+    internal.reconfigRequestDeferred = true;
+    await inject(createSackChunk(first.lastTsn));
+    const asked = resetRequests().length;
+
+    // Act: DATA が揃った後の要求のたびに、In progress が返る
+    let answers = 0;
+    while (sctp.reconfigRequest!.requestSequence === first.requestSequence) {
+      expect(answers++).toBeLessThan(10);
+      await inject(
+        createReconfigResponseChunk(
+          first.requestSequence,
+          reconfigResult.InProgress,
+        ),
+      );
+    }
+
+    // Assert: 失われたかもしれない 4 つを数え終えると、タイマーを待たずに次の番号になる
+    expect(answers).toBe(5);
+    expect(resetRequests()).toHaveLength(asked + 5);
     await sctp.stop();
   });
 

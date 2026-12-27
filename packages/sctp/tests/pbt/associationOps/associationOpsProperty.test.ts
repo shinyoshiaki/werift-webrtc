@@ -22,6 +22,9 @@ vi.mock("crypto", async (importOriginal) => {
  *   the association closes, whichever way the peer answers a reset
  *   (`./dialect`); with a peer that answers at all it does not close, and
  *   the current request is never refused as a bad sequence number,
+ * - a werift peer reports a reset once for each request, however the answers
+ *   and the SACK overtake each other (a path that repeats an answer, which
+ *   DTLS does not, is left out),
  * - every reliable message reported `sent` arrives, and without loss also the
  *   others, on every stream, also when it was sent while a reset of the
  *   stream waited for its answer,
@@ -83,6 +86,7 @@ describe(
         "delivery checked",
         "send during a reset",
         "early renumber",
+        "reset counted",
         "answer dcsctp104",
         "answer dcsctp114",
         "answer dcsctp125",

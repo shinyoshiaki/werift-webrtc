@@ -690,14 +690,23 @@ export class SCTP {
 
   // call from dtls transport
   private handleData(data: Buffer): void | Promise<void> {
+    // operate() written out: every datagram comes here, without a closure.
+    const outer = this.outcome;
+    const nested = this.operating;
+    this.outcome = undefined;
+    this.operating = true;
     let rest: PartlyReceivedPacket | undefined;
     let outcome: Outcome | undefined;
     try {
-      outcome = this.operate(() => {
-        rest = this.association.receive(data);
-      });
+      rest = this.association.receive(data);
+      outcome = this.outcome;
     } catch (error) {
+      this.logHeld(this.outcome);
       return Promise.reject(error);
+    } finally {
+      this.outcome = outer;
+      this.operating = nested;
+      if (!nested) this.schedule();
     }
     if (rest) return this.receiveRest(rest, outcome);
     if (outcome) return this.settle(outcome);
@@ -859,22 +868,31 @@ export class SCTP {
     const outer = this.currentSend;
     if (outer) this.sendCallbacks.set(outer.id, outer);
     this.currentSend = callback;
+    // operate() written out, as in handleData().
+    const outerOutcome = this.outcome;
+    const nested = this.operating;
+    this.outcome = undefined;
+    this.operating = true;
     let outcome: Outcome | undefined;
     try {
-      outcome = this.operate(() => {
-        this.association.send(
-          toNumber(streamId),
-          toNumber(ppId),
-          userData,
-          expiryTime,
-          retransmits,
-          !!ordered,
-        );
-      });
+      this.association.send(
+        toNumber(streamId),
+        toNumber(ppId),
+        userData,
+        expiryTime,
+        retransmits,
+        !!ordered,
+      );
+      outcome = this.outcome;
     } catch (error) {
+      this.logHeld(this.outcome);
       if (this.currentSend === callback) this.currentSend = undefined;
       this.sendCallbacks.delete(id);
       throw error;
+    } finally {
+      this.outcome = outerOutcome;
+      this.operating = nested;
+      if (!nested) this.schedule();
     }
     if (this.currentSend === callback) {
       this.currentSend = undefined;

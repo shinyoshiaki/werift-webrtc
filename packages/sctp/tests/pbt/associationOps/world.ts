@@ -1,7 +1,7 @@
 import { type SeededRandom, seededRandom } from "../../../../pbt/src";
 import { SctpAssociation, SctpPacketKind } from "../../../src/sctp";
 import { entropy } from "../associationOracle/entropy";
-import { DIALECTS, Responder, refusedNumber } from "./dialect";
+import { DIALECTS, hasReconfig, Responder, refusedNumber } from "./dialect";
 
 /**
  * Two `SctpAssociation`s without any I/O. The seed calls every input in any
@@ -69,7 +69,16 @@ type Side = {
   /** Payload tags of the messages that arrived, by stream in their order. */
   received: Map<number, number[]>;
   resets: Set<number>;
+  /** How often each stream was in a new reset request (not a repeated one). */
+  requested: Map<number, number>;
+  /** How often a reset by the peer was reported for each stream. */
+  peerResets: Map<number, number>;
+  /** The "renumber" operation asked the peer again, whatever it did. */
+  forcedRenumber: boolean;
 };
+
+const add = (counts: Map<number, number>, id: number) =>
+  counts.set(id, (counts.get(id) ?? 0) + 1);
 
 export type OpsResult = {
   violations: string[];
@@ -98,6 +107,8 @@ export function runOperations(
   let time = random.pick([0, 0.5, 1_000, 123_456.789]);
   let lossy = !lossless;
   let nextTag = 0;
+  /** A repeated answer cannot be told from a second one; DTLS drops it. */
+  let reconfigRepeated = false;
 
   const roles = random.pick([
     [false, true],
@@ -114,6 +125,13 @@ export function runOperations(
       monotonicNow: () => time,
     });
     association.setRemotePort(5000);
+    const requested = new Map<number, number>();
+    const internal = association as any;
+    const commit = internal.commitReconfigRequest;
+    internal.commitReconfigRequest = (plan: any) => {
+      for (const id of plan.param.streams) add(requested, id);
+      commit.call(association, plan);
+    };
     return {
       name,
       association,
@@ -132,6 +150,9 @@ export function runOperations(
       messages: new Map(),
       received: new Map(),
       resets: new Set(),
+      requested,
+      peerResets: new Map(),
+      forcedRenumber: false,
     };
   };
   const sides = [side("a", roles[0]), side("b", roles[1])];
@@ -140,7 +161,10 @@ export function runOperations(
   const fly = (to: Side, packet: Buffer) => {
     if (lossy && random.chance(0.15)) return;
     to.inbox.push(packet);
-    if (lossy && random.chance(0.05)) to.inbox.push(packet);
+    if (lossy && random.chance(0.05)) {
+      to.inbox.push(packet);
+      if (hasReconfig(packet)) reconfigRepeated = true;
+    }
   };
 
   /** What a host does after an input: every event, then a packet, again. */
@@ -182,6 +206,9 @@ export function runOperations(
           self.received.set(event.streamId, tags);
         } else if (event.type === "streamsReset") {
           count(`reset ${event.direction}`);
+          if (event.direction === "incoming") {
+            for (const id of event.streamIds) add(self.peerResets, id);
+          }
         }
         continue;
       }
@@ -315,6 +342,7 @@ export function runOperations(
         if (association.isStopped || !internal.reconfigRequestDeferred) break;
         if (!internal.isResetBoundaryAcknowledged()) count("early renumber");
         internal.renumberReconfigRequest(association.reconfigRequest);
+        self.forcedRenumber = true;
         break;
       }
       case "receive":
@@ -439,6 +467,23 @@ export function runOperations(
     violations.push("closed although the path is good and the peer answers");
   }
   for (const self of sides) {
+    // werift performs and reports each reset asked of it once.
+    const peer = peerOf(self);
+    if (
+      peer.responder.dialect === "werift" &&
+      !self.forcedRenumber &&
+      !reconfigRepeated
+    ) {
+      for (const [id, n] of peer.peerResets) {
+        count("reset counted");
+        const asked = self.requested.get(id) ?? 0;
+        if (n > asked) {
+          violations.push(
+            `${peer.name}: reports ${n} resets of stream ${id} for ${asked} requests`,
+          );
+        }
+      }
+    }
     // Ordered messages arrive in the order of their send(), and none twice.
     const { received } = peerOf(self);
     const ordered = new Set<number>();

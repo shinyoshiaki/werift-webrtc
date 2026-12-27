@@ -31,6 +31,11 @@ import {
   ReconfigResponseParam,
   reconfigResult,
 } from "../src/param";
+import {
+  type SctpEvent as AssociationEvent,
+  SctpAssociation,
+  SctpPacketKind,
+} from "../src/sctp";
 import type { Transport } from "../src/transport";
 import { SCTP as BaselineSCTP } from "./baseline/sctp";
 import { internalsOf } from "./internals";
@@ -1251,3 +1256,69 @@ export const createBundlingSctp = ({ mtu }: { mtu?: number } = {}) => {
     dispose,
   };
 };
+
+/** Arrange: two associations on one hand-driven clock, without any I/O. */
+export function createAssociationPair() {
+  const clock = { now: 1_000 };
+  const create = (isServer: boolean) => {
+    const association = new SctpAssociation({
+      isServer,
+      now: () => clock.now,
+      monotonicNow: () => clock.now,
+    });
+    association.setRemotePort(5000);
+    return {
+      association,
+      events: [] as AssociationEvent[],
+      packets: [] as Buffer[],
+    };
+  };
+  const client = create(false);
+  const server = create(true);
+  type End = typeof client;
+
+  /** Takes every output of `end`, keeping the events and packets. */
+  const drain = (end: End) => {
+    for (;;) {
+      const event = end.association.pollEvent();
+      if (event) {
+        end.events.push(event);
+        continue;
+      }
+      const packet = end.association.pollPacket();
+      if (!packet) {
+        if (end.association.hasEvent) continue;
+        return;
+      }
+      if (end.association.polledPacketKind === SctpPacketKind.transmission) {
+        end.association.packetSent();
+      }
+      end.packets.push(packet);
+    }
+  };
+  const receive = (end: End, packet: Buffer) => {
+    let rest = end.association.receive(packet);
+    while (rest) rest = end.association.resumeReceive(rest);
+    drain(end);
+  };
+  /** Delivers both ways, and the SACKs owed, until nothing is on its way. */
+  const carry = () => {
+    for (let turn = 0; turn < 100; turn++) {
+      for (const [from, to] of [
+        [client, server],
+        [server, client],
+      ]) {
+        drain(from);
+        for (const packet of from.packets.splice(0)) receive(to, packet);
+        from.association.handleTurnEnd();
+        drain(from);
+      }
+    }
+  };
+  const connect = () => {
+    server.association.start(5000);
+    client.association.start(5000);
+    carry();
+  };
+  return { clock, client, server, drain, receive, carry, connect };
+}

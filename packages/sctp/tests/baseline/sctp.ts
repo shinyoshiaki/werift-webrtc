@@ -538,6 +538,7 @@ export class SCTP {
   private reconfigRequestInProgress = false;
   private reconfigRequestDeferred = false;
   private reconfigRequestDue = false;
+  private reconfigEarlyAnswers = 0;
   /**
    * RFC 6525 §5.2.2 deferred reset: an incoming Outgoing SSN Reset Request whose
    * Sender's Last Assigned TSN has not been received yet. DATA for the reset
@@ -1335,7 +1336,13 @@ export class SCTP {
   }
 
   private reconfigRequestDeferredByPeer(request: OutgoingSSNResetRequestParam) {
-    if (this.reconfigRequestDue) return this.renumberReconfigRequest(request);
+    const isEarly = this.reconfigEarlyAnswers > 0;
+    if (isEarly) this.reconfigEarlyAnswers--;
+    if (this.reconfigRequestDue) {
+      if (!isEarly) return this.renumberReconfigRequest(request);
+      this.restartReconfigTimer(this.timerReconfigFailures);
+      return this.sendReconfigRequest(request);
+    }
     this.reconfigRequestInProgress = true;
     this.reconfigRequestDeferred = true;
     this.restartReconfigTimer(
@@ -1351,6 +1358,7 @@ export class SCTP {
 
   private sendReconfigRequest(request: OutgoingSSNResetRequestParam) {
     this.reconfigRequestDue = this.isResetBoundaryAcknowledged();
+    if (!this.reconfigRequestDue) this.reconfigEarlyAnswers++;
     return this.sendReconfigParam(request);
   }
 
@@ -1365,6 +1373,7 @@ export class SCTP {
     this.reconfigRequestInProgress = false;
     this.reconfigRequestDeferred = false;
     this.reconfigRequestDue = false;
+    this.reconfigEarlyAnswers = 0;
     this.restartReconfigTimer(this.timerReconfigFailures);
     return this.sendReconfigParam(this.reconfigRequest);
   }
@@ -2896,6 +2905,7 @@ export class SCTP {
         this.reconfigRequestInProgress = false;
         this.reconfigRequestDeferred = false;
         this.reconfigRequestDue = this.isResetBoundaryAcknowledged();
+        this.reconfigEarlyAnswers = this.reconfigRequestDue ? 0 : 1;
         log("sendReconfigParam", param);
       },
     };

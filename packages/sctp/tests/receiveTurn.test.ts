@@ -106,7 +106,7 @@ describe("one packet with several DATA chunks", () => {
     await disposeMockSctp(sctp);
   });
 
-  test("a chunk that throws while a paused packet is finished costs neither the chunks behind it nor their order", async () => {
+  test("a chunk that throws while a paused packet is finished costs neither the chunks behind it nor the next packet", async () => {
     // Arrange: 2 件目の DATA の処理だけが例外になる受信側
     const { sctp, internal } = createEstablishedMockSctp();
     const received: string[] = [];
@@ -127,9 +127,9 @@ describe("one packet with several DATA chunks", () => {
     await internal.handleData(packetFor(sctp, unordered(104)))?.catch(() => {});
     await settle();
 
-    // Assert: 失敗したチャンクは 1 回だけ処理され、後ろの DATA は届く
+    // Assert: 失敗したチャンクは 1 回だけ処理され、後ろの DATA も次のパケットも順に届く
     expect(failures).toBe(1);
-    expect(received).toEqual(["m101", "m103"]);
+    expect(received).toEqual(["m101", "m103", "m104"]);
     await disposeMockSctp(sctp);
   });
 

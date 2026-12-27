@@ -60,6 +60,10 @@ export const refusedNumber = (packet: Buffer) => {
     : undefined;
 };
 
+/** Whether `packet` carries a stream reset request or an answer to one. */
+export const hasReconfig = (packet: Buffer) =>
+  parsePacket(packet)[3].some((chunk) => chunk.type === ReconfigChunk.type);
+
 /** The only parameter of a RE-CONFIG chunk of werift, if `type` it is. */
 const paramOf = (chunk: Chunk, type: number) => {
   if (chunk.type !== ReconfigChunk.type) return undefined;

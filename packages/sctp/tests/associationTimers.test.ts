@@ -8,71 +8,14 @@ import {
   serializePacket,
 } from "../src/chunk";
 import { SCTP_STATE } from "../src/const";
-import { SctpAssociation, type SctpEvent, SctpPacketKind } from "../src/sctp";
+import type { SctpAssociation, SctpEvent } from "../src/sctp";
 import { SCTP } from "../src/socket";
-import { createMockSctp, disposeMockSctp, settle } from "./utils";
-
-/** Arrange: two associations on one hand-driven clock, without any I/O. */
-function createPair() {
-  const clock = { now: 1_000 };
-  const create = (isServer: boolean) => {
-    const association = new SctpAssociation({
-      isServer,
-      now: () => clock.now,
-      monotonicNow: () => clock.now,
-    });
-    association.setRemotePort(5000);
-    return { association, events: [] as SctpEvent[], packets: [] as Buffer[] };
-  };
-  const client = create(false);
-  const server = create(true);
-  type End = typeof client;
-
-  /** Takes every output of `end`, keeping the events and packets. */
-  const drain = (end: End) => {
-    for (;;) {
-      const event = end.association.pollEvent();
-      if (event) {
-        end.events.push(event);
-        continue;
-      }
-      const packet = end.association.pollPacket();
-      if (!packet) {
-        if (end.association.hasEvent) continue;
-        return;
-      }
-      if (end.association.polledPacketKind === SctpPacketKind.transmission) {
-        end.association.packetSent();
-      }
-      end.packets.push(packet);
-    }
-  };
-  const receive = (end: End, packet: Buffer) => {
-    let rest = end.association.receive(packet);
-    while (rest) rest = end.association.resumeReceive(rest);
-    drain(end);
-  };
-  /** Delivers both ways, and the SACKs owed, until nothing is on its way. */
-  const carry = () => {
-    for (let turn = 0; turn < 100; turn++) {
-      for (const [from, to] of [
-        [client, server],
-        [server, client],
-      ]) {
-        drain(from);
-        for (const packet of from.packets.splice(0)) receive(to, packet);
-        from.association.handleTurnEnd();
-        drain(from);
-      }
-    }
-  };
-  const connect = () => {
-    server.association.start(5000);
-    client.association.start(5000);
-    carry();
-  };
-  return { clock, client, server, drain, receive, carry, connect };
-}
+import {
+  createAssociationPair,
+  createMockSctp,
+  disposeMockSctp,
+  settle,
+} from "./utils";
 
 const states = (events: SctpEvent[]) =>
   events.flatMap((e) => (e.type === "state" ? [e.state] : []));
@@ -83,7 +26,7 @@ const send = (association: SctpAssociation, expiry?: number) =>
 describe("sctp association timers and lifecycle", () => {
   test("no timer waits while the ABORT of a stop() is pending in the transport", () => {
     // Arrange: 確認応答のない DATA があり、T3 が動いている
-    const { clock, client, drain, connect } = createPair();
+    const { clock, client, drain, connect } = createAssociationPair();
     connect();
     send(client.association);
     drain(client);
@@ -103,7 +46,7 @@ describe("sctp association timers and lifecycle", () => {
     "a lifetime of %s ms expires when the host advances to nextTimeoutAt",
     (lifetime) => {
       // Arrange: 受信窓が 0 で DATA が queue に残り、期限 timer だけが待つ
-      const { clock, client, drain, connect } = createPair();
+      const { clock, client, drain, connect } = createAssociationPair();
       connect();
       Object.assign(client.association, { peerAdvertisedRwnd: 0 });
       send(client.association);
@@ -129,7 +72,7 @@ describe("sctp association timers and lifecycle", () => {
 
   test("start() after close() sends nothing and the association stays closed", () => {
     // Arrange: 開始前に閉じる
-    const { client, drain } = createPair();
+    const { client, drain } = createAssociationPair();
     client.association.close();
     drain(client);
     client.packets.length = 0;
@@ -147,7 +90,7 @@ describe("sctp association timers and lifecycle", () => {
 
   test("closed is reported once", () => {
     // Arrange: 接続済み
-    const { client, drain, connect } = createPair();
+    const { client, drain, connect } = createAssociationPair();
     connect();
 
     // Act: 2 回閉じる
@@ -163,7 +106,7 @@ describe("sctp association timers and lifecycle", () => {
     "a reset asked before the handshake is sent once connected (%s)",
     (side) => {
       // Arrange: 接続前にリセットを頼む
-      const pair = createPair();
+      const pair = createAssociationPair();
       const end = pair[side];
       end.association.resetStreams([1]);
 
@@ -184,7 +127,7 @@ describe("sctp association timers and lifecycle", () => {
     "a message sent before the handshake is delivered and a later reset completes (%s first)",
     (side) => {
       // Arrange: 開始前に送り、そのパケットは失われる
-      const pair = createPair();
+      const pair = createAssociationPair();
       const end = pair[side];
       const peer = pair[side === "client" ? "server" : "client"];
       send(end.association);
@@ -217,7 +160,7 @@ describe("sctp association timers and lifecycle", () => {
     "a message sent before the handshake is sent once connected (%s, %s)",
     (side, reliability) => {
       // Arrange: server は開始済みで COOKIE ECHO をまだ受けていない
-      const pair = createPair();
+      const pair = createAssociationPair();
       const end = pair[side];
       const peer = pair[side === "client" ? "server" : "client"];
       pair.server.association.start(5000);
@@ -248,7 +191,7 @@ describe("sctp association timers and lifecycle", () => {
 
   test("an empty send() with an out-of-range argument is rejected", () => {
     // Arrange: 接続済み
-    const { client, connect } = createPair();
+    const { client, connect } = createAssociationPair();
     connect();
     const before = client.association.nextSendId;
 
@@ -268,7 +211,7 @@ describe("sctp association timers and lifecycle", () => {
 
   test("a FORWARD-TSN that arrives before the peer's INIT is ignored", () => {
     // Arrange: 開始しただけで、INIT ACK を受け取っていない initiator
-    const { client, drain, receive } = createPair();
+    const { client, drain, receive } = createAssociationPair();
     client.association.start(5000);
     drain(client);
     const tag = (client.association as any).localVerificationTag;
@@ -284,7 +227,7 @@ describe("sctp association timers and lifecycle", () => {
 
   test("every INIT ACK before the association is up announces the same Initial TSN", () => {
     // Arrange: PR-SCTP を告げる INIT に答えた responder
-    const { clock, server, drain, receive, client } = createPair();
+    const { clock, server, drain, receive, client } = createAssociationPair();
     client.association.start(5000);
     drain(client);
     const [init] = client.packets.splice(0);
@@ -313,7 +256,7 @@ describe("sctp association timers and lifecycle", () => {
     "DATA that arrives before the handshake fixed the peer's TSN is ignored (%s)",
     (when) => {
       // Arrange: 開始しただけの initiator。条件によって相手の INIT だけを受け取る
-      const { client, server, drain, receive } = createPair();
+      const { client, server, drain, receive } = createAssociationPair();
       const end = when === "CLOSED" ? server : client;
       end.association.start(5000);
       drain(end);
