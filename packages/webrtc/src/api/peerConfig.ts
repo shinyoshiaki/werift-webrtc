@@ -179,8 +179,10 @@ export interface PeerConfig {
    * - `"auto"` (default): only when no IPv4 host socket could be bound, or
    *   when the OS sends to the STUN / TURN servers from an address without a
    *   host socket (an excluded interface). This saves one port of the range
-   *   per ICE transport otherwise. A peer routed from another address than
-   *   those servers, or a DNAT to another local address, may need `"always"`.
+   *   per ICE transport otherwise. A remote candidate routed from such an
+   *   address opens it as well; when it arrives after gathering, no candidate
+   *   is signaled for the socket, so a peer behind a NAT may still need
+   *   `"always"`, as does a DNAT to another local address.
    * - `"always"`: always opened, taking a port of the range.
    *
    * Like `icePortRange`, a change by `setConfiguration()` applies to the ICE

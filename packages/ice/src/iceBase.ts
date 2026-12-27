@@ -812,9 +812,13 @@ export interface IceOptions {
    *   STUN servers and one port per agent is saved. An unknown route (no
    *   server resolves or is routed) counts as covered. A covering host socket
    *   that does not reach the STUN server is not replaced: the server is
-   *   reported as not reached (701). A remote candidate routed from another
-   *   address than the STUN servers, and a DNAT to another local address, are
-   *   not covered either.
+   *   reported as not reached (701).
+   *   It is also opened, until a pair is selected, for an IPv4 UDP remote
+   *   candidate routed from an address without a host socket. Known while
+   *   gathering (an answerer), the socket is gathered as usual. Added later,
+   *   it only sends checks and no candidate is signaled for it, so a peer
+   *   behind a NAT that drops packets from unknown addresses is not reached.
+   *   That peer and a DNAT to another local address need `"always"`.
    * - `"always"`: opened as without `portRange`, taking a port of the range.
    */
   wildcardStunSocket?: "auto" | "always";

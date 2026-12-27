@@ -44,7 +44,8 @@ type GatherFailure = { errorCode: number; errorText: string };
  * representative that gathering waits for:
  * - `bound`: it opened (whether or not a STUN server answered it).
  * - `suppressed`: not opened on purpose, the IPv4 host sockets query instead
- *   (see `ipv4HostsCoverRoute`).
+ *   (see `ipv4HostsCoverRoute`). A remote candidate no host socket covers
+ *   may still open it later (`CandidateGatherer.openForRemotePath`).
  * - `failed`: it could not be bound.
  * - `stale`: its generation ended before it was opened.
  */
@@ -93,6 +94,10 @@ export type GatherHost = {
   isGathering: (generation: number) => boolean;
   /** Aborted by close(): a TURN allocation still running is released. */
   closing: () => AbortSignal;
+  /** The remote candidates known so far. */
+  remoteCandidates: () => readonly Candidate[];
+  /** No pair is selected yet: another socket may still help to connect. */
+  selecting: () => boolean;
   /** Listen to the socket's checks and data. */
   ensureProtocol: (protocol: Protocol) => void;
   /** Pair a socket gathered after the remote candidates arrived. */
@@ -136,6 +141,13 @@ export class CandidateGatherer {
    * its local candidate. Kept across ICE restarts like the host sockets.
    */
   readonly wildcardProtocols = new Map<4 | 6, StunProtocol>();
+  /**
+   * The generation that gathered without the IPv4 wildcard socket because
+   * the host sockets cover the route to the STUN servers (`openForRemotePath`).
+   */
+  private suppressedGeneration?: number;
+  /** The wildcard socket `openForRemotePath` is binding. */
+  private openingForRemote?: Promise<StunProtocol | undefined>;
   private readonly host: GatherHost;
 
   constructor(host: GatherHost) {
@@ -668,6 +680,9 @@ export class CandidateGatherer {
       // not, the server is reported (701) and no wildcard socket is opened
       // afterwards, which would exhaust the range again. IPv6 host sockets
       // query no STUN server, so the IPv6 wildcard socket is always opened.
+      // A peer may be routed through another interface than the STUN
+      // servers: the remote candidates are looked at as well, the known ones
+      // here and the later ones in openForRemotePath.
       const { portRange, wildcardStunSocket } = this.host.options();
       const preferIpv4Hosts =
         portRange !== undefined && wildcardStunSocket !== "always";
@@ -703,7 +718,18 @@ export class CandidateGatherer {
           if (family === 4 && preferIpv4Hosts) {
             const covered = await hostsCoverRoute();
             if (stale()) return "stale";
-            if (covered) return "suppressed";
+            if (covered) {
+              // The remote candidates an answerer already knows: a path no
+              // host socket covers needs the wildcard socket now, while its
+              // server-reflexive candidate can still be advertised.
+              await Promise.allSettled(localStunPromises);
+              const uncovered = await this.hasUncoveredRemote();
+              if (stale()) return "stale";
+              if (!uncovered) {
+                this.suppressedGeneration = generation;
+                return "suppressed";
+              }
+            }
           }
           return this.gatherWildcardReflexive(
             family,
@@ -958,17 +984,143 @@ export class CandidateGatherer {
    * socket cannot reach the address either.
    */
   async wildcardPathUncovered(remoteCandidate: Candidate) {
+    return (await this.uncoveredRouteTo(remoteCandidate)) !== undefined;
+  }
+
+  /** The source address of the route to `remoteCandidate`, if no host socket covers it. */
+  private async uncoveredRouteTo(remoteCandidate: Candidate) {
     const source = await getRouteSourceAddress(remoteCandidate.host);
-    if (!source) return false;
-    return !this.host
+    if (!source) return undefined;
+    const covered = this.udpHostSockets().some(
+      (protocol) =>
+        normalizeIp(protocol.localCandidate!.host) === normalizeIp(source),
+    );
+    return covered ? undefined : source;
+  }
+
+  private udpHostSockets() {
+    return this.host
       .protocols()
-      .some(
-        (protocol) =>
+      .filter(
+        (protocol): protocol is StunProtocol =>
           protocol instanceof StunProtocol &&
           protocol.localCandidate?.type === "host" &&
-          protocol.localCandidate.transport === "udp" &&
-          normalizeIp(protocol.localCandidate.host) === normalizeIp(source),
+          protocol.localCandidate.transport === "udp",
       );
+  }
+
+  /**
+   * As `uncoveredRouteTo`, for deciding whether a suppressed wildcard socket
+   * is needed: a host socket bound to the wildcard address
+   * (`additionalHostAddresses`) follows the routing table and covers every
+   * path.
+   */
+  private async routeNeedingWildcard(remoteCandidate: Candidate) {
+    if (
+      remoteCandidate.transport.toLowerCase() !== "udp" ||
+      !isIPv4(remoteCandidate.host)
+    ) {
+      return undefined;
+    }
+    const route = await this.uncoveredRouteTo(remoteCandidate);
+    const followsRoutes = this.udpHostSockets().some(
+      (protocol) => protocol.getExtraInfo()[0] === "0.0.0.0",
+    );
+    return followsRoutes ? undefined : route;
+  }
+
+  /** Looks at the remote candidates that arrive meanwhile as well. */
+  private async hasUncoveredRemote() {
+    const checked = new Set<Candidate>();
+    for (;;) {
+      const pending = this.host
+        .remoteCandidates()
+        .filter((candidate) => !checked.has(candidate));
+      if (pending.length === 0) return false;
+      for (const candidate of pending) checked.add(candidate);
+      const routes = await Promise.all(
+        pending.map((candidate) => this.routeNeedingWildcard(candidate)),
+      );
+      if (routes.some((route) => route !== undefined)) return true;
+    }
+  }
+
+  /**
+   * Open the IPv4 wildcard socket this generation gathered without
+   * (`suppressed`) when the path to `remoteCandidate` turns out to leave from
+   * an address no host socket is bound to. Resolves with the socket, which
+   * has joined the agent, or undefined when it is not needed or the port
+   * range is used up (a later candidate tries again). Returns undefined at
+   * once when there is nothing to decide.
+   *
+   * The local candidates may be complete by then, so nothing is advertised:
+   * the socket only checks, and the peer learns it as peer-reflexive. A peer
+   * behind a NAT that drops packets from unknown addresses does not.
+   */
+  openForRemotePath(
+    remoteCandidate: Candidate,
+  ): Promise<StunProtocol | undefined> | undefined {
+    const generation = this.host.generation();
+    const wanted = () =>
+      this.host.isGathering(generation) && this.host.selecting();
+    if (
+      this.suppressedGeneration !== generation ||
+      this.wildcardProtocols.has(4) ||
+      !wanted()
+    ) {
+      return undefined;
+    }
+    return this.routeNeedingWildcard(remoteCandidate).then((route) => {
+      if (route === undefined || !wanted()) return undefined;
+      const opened = this.wildcardProtocols.get(4);
+      if (opened) return opened;
+      this.openingForRemote ??= this.openUnadvertisedWildcard(
+        route,
+        wanted,
+      ).finally(() => {
+        this.openingForRemote = undefined;
+      });
+      return this.openingForRemote;
+    });
+  }
+
+  private async openUnadvertisedWildcard(route: string, wanted: () => boolean) {
+    const protocol = new StunProtocol();
+    try {
+      await protocol.connectionMade(
+        true,
+        this.host.options().portRange,
+        undefined,
+        this.udpBufferSizes(),
+      );
+    } catch (error) {
+      log("failed to bind the wildcard UDP socket for a remote path", error);
+      return undefined;
+    }
+    if (!wanted()) {
+      await protocol.close();
+      return undefined;
+    }
+    const [, port] = protocol.getExtraInfo();
+    protocol.localIp = "0.0.0.0";
+    protocol.localCandidate = new Candidate(
+      candidateFoundation("prflx", "udp", route),
+      1,
+      "udp",
+      candidatePriority("prflx"),
+      route,
+      port,
+      "prflx",
+      "0.0.0.0",
+      port,
+      undefined,
+      this.host.generation(),
+      this.host.localUsername(),
+    );
+    this.wildcardProtocols.set(4, protocol);
+    this.host.ensureProtocol(protocol);
+    this.host.protocols().push(protocol);
+    return protocol;
   }
 
   /** The base of a wildcard socket's server-reflexive candidates. */

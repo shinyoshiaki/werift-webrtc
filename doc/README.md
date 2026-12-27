@@ -399,7 +399,7 @@ effect without `icePortRange`.
 
 | `iceWildcardStunSocket` | with `icePortRange` |
 | --- | --- |
-| `"auto"` (default) | The IPv4 host sockets query STUN. The wildcard socket is opened only when no IPv4 host socket is bound, or when the OS sends to the STUN / TURN servers from an address without a host socket. |
+| `"auto"` (default) | The IPv4 host sockets query STUN. The wildcard socket is opened only when no IPv4 host socket is bound, or when the OS sends to the STUN / TURN servers or to a remote candidate from an address without a host socket. |
 | `"always"` | The wildcard socket is always opened as well, as before v0.29.5. |
 
 With `"auto"`, the route to the configured STUN / TURN servers is looked up at
@@ -410,10 +410,24 @@ port on such hosts. Host sockets kept by an ICE restart count as bound, for the
 address they were bound to. If the route is unknown (no server name resolves, or
 there is no route) the wildcard socket is not opened next to a bound host socket.
 
+The route to each IPv4 UDP remote candidate is looked up too, until a pair is
+selected. This covers a peer reached through another, not gathered interface
+than the STUN / TURN servers (split routing), and takes the same extra port:
+
+- A remote candidate known while gathering (werift answers, or restarts ICE with
+  the peer's candidates known) opens the wildcard socket as usual, and its
+  server-reflexive candidate is signaled.
+- One that arrives later (werift offers) opens it for connectivity checks only.
+  No candidate is signaled after the end of gathering; the peer learns the
+  address from the checks.
+
 What `"auto"` gives up, connectivity checks included:
 
-- a peer reached through another, not gathered interface than the STUN / TURN
-  servers (split routing),
+- split routing when werift offers and the peer is behind a NAT that drops
+  packets from addresses it has not sent to (port-restricted): the peer never
+  learns the address of the late socket,
+- split routing that no remote candidate shows (the peer's address is not among
+  its candidates),
 - a DNAT to a local address other than the host sockets',
 - a retry after a failure: a host socket on the right route is not proof that it
   reaches the STUN server. When none does, werift reports `icecandidateerror`

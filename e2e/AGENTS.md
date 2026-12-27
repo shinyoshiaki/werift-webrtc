@@ -39,6 +39,7 @@ Instructions for coding agents working in `e2e/`, the browser E2E suite: browser
 | Chrome suite as CI runs it (build, server, vitest, stop) | `npm run ci` |
 | DTLS version suite against a running server | `npm run dtls` |
 | Chromium SPED interop suite (build, server, vitest, stop; opt-in, not in CI) | `npm run sped:ci` |
+| ICE with a fixed port range across NATs and split routes, in network namespaces (Docker, not in CI; settings in `simulations/netns/icePaths.sim.ts`) | `npm run test:sim:netns:ice` |
 | Firefox suite with a run record under `firefox-runs/` | `npm run firefox:record [-- <vitest args>]` |
 | Firefox suite as the CI `firefox-e2e` job runs it (record outside the repo, no prune, 20 min limit) | `npm run firefox:ci` |
 | prune / clear Firefox run records | `npm run firefox:record:prune [-- --keep <n> \| --dry-run]` |
@@ -55,6 +56,7 @@ Instructions for coding agents working in `e2e/`, the browser E2E suite: browser
 * DTLS suite changes (`tests/dtls/**`, `vitest.dtls.config.mts`, `run-dtls-*.js`): the DTLS suite through `npm run e2e` at the root (it runs after the Chrome suite), plus `npm run sped:ci` when `tests/dtls/fixture.ts` or the SPED handling changes.
 * SPED suite or werift SPED changes (`tests/sped/**`, `vitest.sped.config.mts`, SPED in `packages/ice` / `packages/webrtc`): `npm run sped:ci`.
 * Harness script changes (`run-firefox.js`, `firefox-run-record.js`, `firefox-run-reporter.mjs`, `firefox-runs-prune.js`) or the `firefox-e2e` job: `npm run test:tools`, and update `firefox-runs/README.md`.
+* `portRange` / wildcard STUN socket changes in `packages/ice`: `npm run test:sim:netns:ice`.
 
 ## Maintenance
 

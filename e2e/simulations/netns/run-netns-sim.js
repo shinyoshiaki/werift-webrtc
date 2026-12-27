@@ -1,11 +1,13 @@
 /**
- * Chrome 受信側ボトルネックの GCC シミュレーション実行ランナー（CI 対象外）。
+ * network namespace を使うシミュレーションの実行ランナー（CI 対象外）。
  *
- * 1. e2e の Playwright と同じ版の公式イメージに iproute2 を足したイメージを作る
- * 2. 特権コンテナで repo をマウントし、in-container.sh を実行する
+ * 1. e2e の Playwright と同じ版の公式イメージに iproute2 / iptables を足したイメージを作る
+ * 2. 特権コンテナで repo をマウントし、引数のスクリプト
+ *    （既定は in-container.sh: Chrome 受信側ボトルネックの GCC）を実行する
  *    （network namespace と tc はコンテナ内だけで作り、ホストのネットワークは変えない）
  *
  * 実行: `cd e2e && npm run test:sim:netns`
+ *       `cd e2e && npm run test:sim:netns:ice`（in-container-ice.sh: NAT / 複数経路の ICE 接続）
  */
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
@@ -28,6 +30,11 @@ function run(cmd, args, options = {}) {
 }
 
 function main() {
+  const script = process.argv[2] ?? "in-container.sh";
+  // Settings of the simulations (see their *.sim.ts).
+  const settings = Object.keys(process.env)
+    .filter((name) => name.startsWith("ICE_PATHS_"))
+    .flatMap((name) => ["-e", name]);
   if (spawnSync("docker", ["version"], { stdio: "ignore" }).status !== 0) {
     console.error(
       "[netns-sim] docker is not available (needs a daemon that can run --privileged containers)",
@@ -62,11 +69,12 @@ function main() {
       name,
       "-v",
       `${repoRoot}:${repoRoot}`,
+      ...settings,
       "-w",
       e2eRoot,
       image,
       "sh",
-      "simulations/netns/in-container.sh",
+      `simulations/netns/${script}`,
     ],
     { stdio: "inherit" },
   );

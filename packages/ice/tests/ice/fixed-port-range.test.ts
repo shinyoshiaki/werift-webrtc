@@ -9,15 +9,19 @@ import {
   vi,
 } from "vitest";
 import { UdpTransport } from "../../../common/src";
+import { Candidate } from "../../src/candidate";
 import type { CandidateGatherer } from "../../src/candidateGatherer";
 import type { Connection } from "../../src/ice";
 import { HostAddressBind } from "../../src/internal/resolveHostAddresses";
 import {
   canBindAddress,
   canBindIpv6Loopback,
+  createInterfaceBoundConnection,
   createSelectiveStunServer,
   createSilentUdpServer,
   createTestConnection,
+  deliverLocalCandidates,
+  exchangeIceCredentials,
   fakeNetworkInterfaces,
   findFreeUdpPortRange,
   freeUdpPorts,
@@ -528,5 +532,266 @@ describe("ICE restart with a fixed port range", () => {
     expect(await freeUdpPorts(portRange)).toEqual(free);
     expect(srflxBasesOf(connection)).toEqual(["0.0.0.0"]);
     expect(stun.answeredSources).toHaveLength(2);
+  });
+});
+
+describe("a peer routed through an address without a host socket (portRange, auto)", () => {
+  // STUN への経路は host socket (127.0.0.2) が担当し、peer (127.0.0.1) への経路の
+  // 送信元は列挙されない 127.0.0.1 になる。
+  beforeEach(async (context) => {
+    if (!(await canBindAddress("127.0.0.2"))) context.skip();
+    os.succeed(fakeNetworkInterfaces({ eth1: ["127.0.0.2"] }));
+    route.sources = ["127.0.0.2"];
+  });
+  /** An agent whose host socket cannot reach the peer: only another socket connects. */
+  const createSplitAgent = async (
+    ports: number,
+    options: Parameters<typeof createAgent>[0] = {},
+  ) => {
+    const stun = await createStun();
+    const portRange = await findFreeUdpPortRange(ports);
+    const agent = createAgent({
+      portRange,
+      stunServers: [stun.address],
+      filterCandidatePair: (pair) => pair.localCandidate.host !== "127.0.0.2",
+      ...options,
+    });
+    return { agent, portRange };
+  };
+  const createPeer = async (address = "127.0.0.1") => {
+    const peer = createInterfaceBoundConnection(false, { udp4: address });
+    connections.push(peer);
+    await gather(peer);
+    return peer;
+  };
+  const wildcardPortsOf = (connection: Connection) =>
+    [...gathererOf(connection).wildcardProtocols.values()].map(
+      (protocol) => protocol.getExtraInfo()[1],
+    );
+
+  test("opens the wildcard socket when the candidate arrives after gathering, without advertising it", async () => {
+    // Arrange: 相手の候補を知らずに収集を終えた agent。
+    const { agent, portRange } = await createSplitAgent(3);
+    await gather(agent);
+    expect(wildcardFamiliesOf(agent)).toEqual([]);
+    const advertised = agent.localCandidates.map((c) => c.toSdp());
+    const signaled: unknown[] = [];
+    agent.onIceCandidate.subscribe((candidate) => signaled.push(candidate));
+    const peer = await createPeer();
+    exchangeIceCredentials(agent, peer);
+    // host socket には届かない相手なので、その候補は渡さない。
+    await peer.addRemoteCandidate(undefined);
+
+    // Act: 相手の候補を渡して接続する。
+    await deliverLocalCandidates(peer, agent, { endOfCandidates: true });
+    await Promise.all([agent.connect(), peer.connect()]);
+
+    // Assert: 後から開いた socket で接続し、相手はその port を prflx として学習する。
+    const [port] = wildcardPortsOf(agent);
+    expect(agent.nominated?.localCandidate.type).toBe("prflx");
+    expect(agent.nominated?.localCandidate.port).toBe(port);
+    expect(port).toBeGreaterThanOrEqual(portRange[0]);
+    expect(port).toBeLessThanOrEqual(portRange[1]);
+    expect(peer.nominated?.remoteCandidate).toMatchObject({
+      type: "prflx",
+      port,
+    });
+    // Assert: 完了済みの local candidate は変わらず、新しい通知もない。
+    expect(agent.localCandidates.map((c) => c.toSdp())).toEqual(advertised);
+    expect(signaled).toEqual([]);
+
+    // Act: 閉じる。
+    await agent.close();
+
+    // Assert: 範囲のポートがすべて解放される。
+    expect(await freeUdpPorts(portRange)).toHaveLength(3);
+  });
+
+  test("gathers and advertises the wildcard socket when the candidate is known before gathering", async () => {
+    // Arrange: 収集の前に相手の候補を受け取った agent (answer 側)。
+    const { agent } = await createSplitAgent(3);
+    const peer = await createPeer();
+    await deliverLocalCandidates(peer, agent, { endOfCandidates: true });
+
+    // Act: 収集する。
+    await gather(agent);
+
+    // Assert: wildcard の srflx が候補として載る。
+    expect(srflxBasesOf(agent)).toEqual(["0.0.0.0", "127.0.0.2"]);
+    expect(wildcardFamiliesOf(agent)).toEqual([4]);
+  });
+
+  test.each([
+    {
+      name: "a host socket covers its path",
+      nic: "127.0.0.1",
+      host: "127.0.0.1",
+    },
+    { name: "it is IPv6", nic: "127.0.0.2", host: "::1" },
+  ])(
+    "stays closed for a remote candidate when $name",
+    async ({ nic, host }) => {
+      // Arrange: 収集を終えた agent。
+      os.succeed(fakeNetworkInterfaces({ eth1: [nic] }));
+      route.sources = [nic];
+      const { agent } = await createSplitAgent(3);
+      await gather(agent);
+
+      // Act: 候補を渡し、経路の判定が終わるのを待つ。
+      await agent.addRemoteCandidate(
+        new Candidate("f", 1, "udp", 1, host, 5000, "host"),
+      );
+      await setTimeout(100);
+
+      // Assert: wildcard socket は開かれない。
+      expect(wildcardFamiliesOf(agent)).toEqual([]);
+    },
+  );
+
+  test("stays closed for a peer-reflexive candidate, whose checks reach a host socket", async () => {
+    // Arrange: 相手の候補を受け取っていない agent と、agent の候補を知る peer。
+    const { agent } = await createSplitAgent(3);
+    await gather(agent);
+    const peer = await createPeer();
+    exchangeIceCredentials(agent, peer);
+    await deliverLocalCandidates(agent, peer, { endOfCandidates: true });
+
+    // Act: peer の確認が host socket に届き、prflx として学習される。
+    for (const connection of [agent, peer])
+      connection.connect().catch(() => {});
+    await vi.waitFor(() =>
+      expect(agent.remoteCandidates.map(({ type }) => type)).toEqual(["prflx"]),
+    );
+    await setTimeout(100);
+
+    // Assert: wildcard socket は開かれない。
+    expect(wildcardFamiliesOf(agent)).toEqual([]);
+  });
+
+  test("stays closed when a host socket bound to 0.0.0.0 follows the routes", async () => {
+    // Arrange: additionalHostAddresses の host socket (0.0.0.0) を持つ agent。
+    const { agent } = await createSplitAgent(4, {
+      additionalHostAddresses: ["192.0.2.10"],
+    });
+    await gather(agent);
+
+    // Act: 127.0.0.1 の候補を渡し、経路の判定が終わるのを待つ。
+    await agent.addRemoteCandidate(
+      new Candidate("f", 1, "udp", 1, "127.0.0.1", 5000, "host"),
+    );
+    await setTimeout(100);
+
+    // Assert: wildcard socket は開かれない。
+    expect(wildcardFamiliesOf(agent)).toEqual([]);
+  });
+
+  test("several candidates share one socket, which an ICE restart keeps", async () => {
+    // Arrange: 収集を終えた agent。
+    const { agent, portRange } = await createSplitAgent(4);
+    await gather(agent);
+
+    // Act: 担当外の経路の候補を同時に 3 つ渡す。
+    await Promise.all(
+      [5000, 5001, 5002].map((port) =>
+        agent.addRemoteCandidate(
+          new Candidate(`f${port}`, 1, "udp", 1, "127.0.0.1", port, "host"),
+        ),
+      ),
+    );
+
+    // Assert: 開く socket は 1 つで、3 候補すべてと pair になる。
+    await vi.waitFor(() => expect(agent.checkList).toHaveLength(3));
+    expect(await freeUdpPorts(portRange)).toHaveLength(2);
+    const ports = wildcardPortsOf(agent);
+
+    // Act: ICE restart して収集する。
+    await agent.restart();
+    await gather(agent);
+
+    // Assert: 同じ socket を使い、今度は srflx を通知できる。
+    expect(wildcardPortsOf(agent)).toEqual(ports);
+    expect(await freeUdpPorts(portRange)).toHaveLength(2);
+    expect(srflxBasesOf(agent)).toEqual(["0.0.0.0", "127.0.0.2"]);
+  });
+
+  test.each([
+    { name: "known when the checks begin", connectFirst: false },
+    { name: "delivered after the checks began", connectFirst: true },
+  ])(
+    "the check list does not fail while the socket is opening: candidates $name",
+    async ({ connectFirst }) => {
+      // Arrange: 猶予なし (incomingCheckTimeout: 0) で、後から開く bind に 300ms かかる agent。
+      const { agent } = await createSplitAgent(3, { incomingCheckTimeout: 0 });
+      await gather(agent);
+      const peer = await createPeer();
+      exchangeIceCredentials(agent, peer);
+      // host socket には届かない相手なので、その候補は渡さない。
+      await peer.addRemoteCandidate(undefined);
+      const init = UdpTransport.init.bind(UdpTransport);
+      vi.spyOn(UdpTransport, "init").mockImplementation(async (...args) => {
+        await setTimeout(300);
+        return init(...args);
+      });
+
+      // Act: 双方の候補が出そろっても pair が 1 つもない状態で接続する。
+      const early = connectFirst ? agent.connect() : undefined;
+      await deliverLocalCandidates(peer, agent, { endOfCandidates: true });
+      expect(agent.checkList).toEqual([]);
+      await Promise.all([early ?? agent.connect(), peer.connect()]);
+
+      // Assert: 失敗と判定せずに待ち、開いた socket で接続する。
+      expect(agent.nominated?.localCandidate.type).toBe("prflx");
+    },
+  );
+
+  test("without a free port the connection fails as before, and does not hang", async () => {
+    // Arrange: host socket だけで使い切る 1 ポートの範囲。
+    const { agent, portRange } = await createSplitAgent(1, {
+      incomingCheckTimeout: 0,
+    });
+    await gather(agent);
+    expect(await freeUdpPorts(portRange)).toEqual([]);
+    const peer = await createPeer();
+    exchangeIceCredentials(agent, peer);
+
+    // Act: 担当外の経路の候補だけで接続する。
+    await deliverLocalCandidates(peer, agent, { endOfCandidates: true });
+    const connecting = agent.connect();
+
+    // Assert: socket を開けず、待ち続けずに失敗する。
+    await expect(connecting).rejects.toThrow("ICE negotiation failed");
+    expect(wildcardFamiliesOf(agent)).toEqual([]);
+  });
+
+  test("a socket still opening when the agent closes is released", async () => {
+    // Arrange: 後から開く bind を保留する agent。
+    const { agent, portRange } = await createSplitAgent(3);
+    await gather(agent);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const init = UdpTransport.init.bind(UdpTransport);
+    const spy = vi
+      .spyOn(UdpTransport, "init")
+      .mockImplementation(async (...args) => {
+        const transport = await init(...args);
+        await held;
+        return transport;
+      });
+    await agent.addRemoteCandidate(
+      new Candidate("f", 1, "udp", 1, "127.0.0.1", 5000, "host"),
+    );
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+
+    // Act: bind の途中で閉じ、その後 bind を終わらせる。
+    await agent.close();
+    release();
+
+    // Assert: 開いた socket も閉じられ、範囲のポートがすべて解放される。
+    await vi.waitFor(async () =>
+      expect(await freeUdpPorts(portRange)).toHaveLength(3),
+    );
+    expect(wildcardFamiliesOf(agent)).toEqual([]);
   });
 });
