@@ -30,7 +30,7 @@ import {
  * - an unsupported or out-of-range value rejects, changes no TSN, SSN, queue
  *   or flightSize, and the other messages arrive as if it was never sent;
  * - an already passed expiry is `abandoned` and delivers nothing; an empty
- *   userData is `sent` and delivers nothing.
+ *   userData with valid arguments is `sent` and delivers nothing.
  *
  * CI runs `WERIFT_SCTP_SEND_INPUT_SEEDS` (default 60) seeds from
  * `WERIFT_SCTP_SEND_INPUT_SEED` (default 1), `WERIFT_SCTP_SEND_INPUT_STEPS`
@@ -165,6 +165,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
     kinds: new Set<Kind>(),
     fragmentedUint8Array: 0,
     orderedAfterRejected: 0,
+    emptyRejected: 0,
     badArguments: new Set<BadArgument>(),
     abandoned: 0,
     farTsn: 0,
@@ -224,9 +225,8 @@ describe("SCTP send input (property)", propertyOptions(), () => {
             expiry: number | undefined;
             maxRetransmits: number | undefined;
           };
-          // 空の userData は、ほかの引数を見ずに sent になる（develop と同じ）
-          const rejected =
-            kind === "unsupported" || (kind !== "empty" && bad !== undefined);
+          // 空の userData でも、ほかの引数が不正なら失敗する
+          const rejected = kind === "unsupported" || bad !== undefined;
           const abandoned = !rejected && kind !== "empty" && passed;
           coverage.kinds.add(kind);
 
@@ -275,6 +275,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
             results.push(expect(sending, at).rejects.toBeInstanceOf(error));
             expect(sendState(internalsOf(client)), at).toEqual(before);
             if (kind !== "unsupported") coverage.badArguments.add(bad!);
+            if (kind === "empty") coverage.emptyRejected++;
             rejectedOn.add(stream);
           } else {
             // Assert: 受け付けた入力は sent、期限切れなら abandoned になる
@@ -338,6 +339,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
       expect([...coverage.kinds].sort()).toEqual([...KINDS].sort());
       expect(coverage.fragmentedUint8Array).toBeGreaterThan(0);
       expect(coverage.orderedAfterRejected).toBeGreaterThan(0);
+      expect(coverage.emptyRejected).toBeGreaterThan(0);
       expect([...coverage.badArguments].sort()).toEqual(
         [...BAD_ARGUMENTS].sort(),
       );

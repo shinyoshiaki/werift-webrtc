@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { runInNewContext } from "vm";
 
@@ -9,6 +9,7 @@ import {
   createConnectedSctpPair,
   createMockSctp,
   disposeMockSctp,
+  flushImmediates,
   internalsOf,
 } from "./utils";
 
@@ -156,6 +157,93 @@ describe("SCTP.send() input", () => {
           valid.map(() => SctpSendResult.sent),
         );
         expect((await done).map(String)).toEqual(["v0", "v1", "v2", "v3"]);
+      } finally {
+        await stop();
+      }
+    },
+  );
+
+  test.each(OUT_OF_RANGE)(
+    "an empty message with an out-of-range %s is rejected like any other (%s)",
+    async (_argument, _name, streamId, ppId) => {
+      // Arrange: 接続済みのペアと、送信前の状態
+      const { client, stop } = await createConnectedSctpPair();
+      try {
+        const before = sendState(internalsOf(client));
+        const onResult = vi.fn();
+        const onError = vi.fn();
+
+        // Act: 公開の send() で空のデータを送る
+        const sending = client.send(
+          streamId as number,
+          ppId as number,
+          Buffer.alloc(0),
+        );
+
+        // Assert: sent にならず RangeError で reject する
+        await expect(sending).rejects.toBeInstanceOf(RangeError);
+
+        // Act / Assert: コールバック版は、空でないときと同じく例外を投げる
+        expect(() =>
+          client.sendWithCallback(
+            streamId as number,
+            ppId as number,
+            Buffer.alloc(0),
+            undefined,
+            undefined,
+            true,
+            onResult,
+            onError,
+          ),
+        ).toThrow(RangeError);
+        await flushImmediates();
+        expect(onResult).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+
+        // Assert: 状態も、結果を待つ送信も残らない
+        expect(sendState(internalsOf(client))).toEqual(before);
+        expect((client as any).sendCallbacks.size).toBe(0);
+      } finally {
+        await stop();
+      }
+    },
+  );
+
+  test.each([
+    ["Buffer", Buffer.alloc(0)],
+    ["Uint8Array", new Uint8Array(0)],
+    ["string", ""],
+    ["array", []],
+  ])(
+    "an empty message with valid arguments is sent, once and after the call returned (%s)",
+    async (_name, value) => {
+      // Arrange: 接続済みのペアと、送信前の状態
+      const { client, stop } = await createConnectedSctpPair();
+      try {
+        const before = sendState(internalsOf(client));
+        const results: SctpSendResult[] = [];
+
+        // Act: Promise 版とコールバック版で送る
+        const sending = client.send(1, WEBRTC_PPID.BINARY, untyped(value));
+        client.sendWithCallback(
+          1,
+          WEBRTC_PPID.BINARY,
+          untyped(value),
+          undefined,
+          undefined,
+          true,
+          (result) => results.push(result),
+          () => {},
+        );
+
+        // Assert: コールバックは同期では呼ばれない
+        expect(results).toEqual([]);
+        // Assert: どちらも sent になり、TSN・番号・キューを変えない
+        expect(await sending).toBe(SctpSendResult.sent);
+        await flushImmediates();
+        expect(results).toEqual([SctpSendResult.sent]);
+        expect(sendState(internalsOf(client))).toEqual(before);
+        expect((client as any).sendCallbacks.size).toBe(0);
       } finally {
         await stop();
       }

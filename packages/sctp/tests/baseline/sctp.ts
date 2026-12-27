@@ -131,6 +131,7 @@ const removeAbandoned = (chunks: Chunk[]): boolean => {
 const toPayload = (userData: Buffer): Buffer => {
   if (Buffer.isBuffer(userData)) return userData;
   if (isUint8Array(userData)) return Buffer.from(userData);
+  if ((userData as Buffer).length === 0) return Buffer.alloc(0);
   throw new TypeError("userData must be a Buffer or Uint8Array");
 };
 
@@ -1919,16 +1920,6 @@ export class SCTP {
     } = { expiry: undefined, maxRetransmits: undefined, ordered: true },
   ): Promise<SctpSendResult> => {
     if (this.isStopped) return Promise.resolve(SctpSendResult.discarded);
-    // send() was async: an invalid userData (null, undefined, ...) rejects
-    // the returned promise instead of throwing synchronously.
-    // Test: tests/sendResult.test.ts "send() with invalid userData rejects instead of throwing, as before"
-    let empty: boolean;
-    try {
-      empty = userData.length === 0;
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    if (empty) return Promise.resolve(SctpSendResult.sent);
     return new Promise<SctpSendResult>((resolve, reject) => {
       this.enqueueMessage(
         streamId,
@@ -1962,10 +1953,6 @@ export class SCTP {
   ): void => {
     if (this.isStopped) {
       queueMicrotask(() => onResult(SctpSendResult.discarded));
-      return;
-    }
-    if (userData.length === 0) {
-      queueMicrotask(() => onResult(SctpSendResult.sent));
       return;
     }
     this.enqueueMessage(
@@ -2013,6 +2000,12 @@ export class SCTP {
       maxRetransmitsInput == undefined
         ? undefined
         : Number(maxRetransmitsInput);
+    // Intended change: only after the checks (it was before them).
+    if (userData.length === 0) {
+      if (deferred) queueMicrotask(() => resolve(SctpSendResult.sent));
+      else resolve(SctpSendResult.sent);
+      return;
+    }
     const streamSeqNum = ordered ? this.outboundStreamSeq[streamId] || 0 : 0;
 
     const fragments = Math.ceil(userData.length / this.maxPayloadSize);

@@ -249,8 +249,9 @@ I/O 層が守る順序は 1 つにまとめる。
 - ハンドシェイクで相手の TSN が決まる前（CLOSED、COOKIE-WAIT）の DATA と FORWARD-TSN は捨てる（変更前は、分割の重複で例外になった）。
 - 接続前に頼んだ stream のリセットは、接続したときに送る。
 - `stop()` の後の `start()` は何もしない。`closed` の通知は 1 回だけ。`stop()` の ABORT を送っている間に HEARTBEAT を送らない。
+- 空のデータの `send()` も、ほかの引数が不正なら失敗する（変更前は `sent`）。
 
-このうち比較の入力に現れる 4 点（Initial TSN、TSN が決まる前の DATA / FORWARD-TSN、接続前のリセット、停止中の HEARTBEAT）は、固定した複製にも同じ変更を入れた。比較は、同じ ms に続く `flush` を 1 回と数える。比較の property test は、最初の 4 点が現れない条件に入力を絞っている（`associationOracle/world.ts` のコメント）。
+このうち比較の入力に現れる 5 点（Initial TSN、TSN が決まる前の DATA / FORWARD-TSN、接続前のリセット、停止中の HEARTBEAT、空のデータと範囲外の `streamId`）は、固定した複製にも同じ変更を入れた。比較は、同じ ms に続く `flush` を 1 回と数える。比較の property test は、最初の 4 点が現れない条件に入力を絞っている（`associationOracle/world.ts` のコメント）。
 
 ### 検証
 
@@ -335,7 +336,7 @@ Swift の smoke、Android の package、ベンチマーク（`benchmark/compare.
 | 指摘 | 対応 |
 | --- | --- |
 | 接続前に送った再送制限付きのメッセージが失われ、`sent` になる | `CLOSED` の間も DATA を送り出さず、確立したときに送る（固定した複製にも同じ変更）。client と server × 信頼性あり・`maxRetransmits: 0`・`lifetime` の回帰テストを足した。`send()` の結果は接続後の受け渡しで返る（`changelog.md` と `native/README.md` に記載） |
-| 空の送信が何も送らず `sent` になる | 範囲外の `streamId` / `ppId` は早期 return の前に拒否する。何も送らないことを README とヘッダーに書いた |
+| 空の送信が何も送らず `sent` になる | 範囲外の `streamId` / `ppId` は早期 return の前に拒否する（この時点で直ったのは association とネイティブだけ。JS の公開 API は「レビュー対応 6 回目」で直した）。何も送らないことを README とヘッダーに書いた |
 | パケットの後続の chunk が例外を投げると、保持した購読者の例外が消える | 捨てる前にログに出す。回帰テストを足した |
 
 操作列の PBT に「`sent` になったメッセージは届く」の検査を足した。損失も停止もない経路で、両側が接続して閉じていないときに調べる。修正を外すと、この検査と回帰テストが失敗する。リセットした stream のメッセージは対象外。経路の時間の進みは 1.1 秒以下に限る。限らないと、50,000 シード中 3 件で、信頼性ありのメッセージが `sent` のまま届かなかった（追えた 1 件は、両側が INIT を送り、State Cookie が 60 秒の寿命を過ぎた場合。原因は未調査で、変更前との比較もしていない）。
@@ -427,3 +428,28 @@ dc-small には約 4〜6% の悪化が残っていて、5% の線の上にある
 回帰の修正の後には、Swift の smoke、`native:package -- android`、`cargo fmt`、`cargo clippy`、`test:types`、`rtp` の `test:browser`、`native:bench`、`bench_sctp` を実行していない。既定の archive は SCTP の module を含まず、Rust のコードは変えていない。`rtp` の `test:browser` は打開策の後にも実行していない。`common` / `rtp` は、レビュー 5 回目の後は変えていない。`common/src/queue.ts` の変更を含む版の `test:browser` は、レビュー 5 回目で成功している。
 
 `associationOracle` の不一致は、レビュー 5 回目の実行では 65928 は一致し、69043 だけが不一致だった（`flush` の位置の差）。
+
+### レビュー対応 6 回目（2026-12-27）
+
+| 指摘 | 対応 |
+| --- | --- |
+| JS の公開 API では、空データの `send()` が範囲外の `streamId` / `ppId` でも `sent` を返す | `socket.ts` の `send()` と `sendWithCallback()` から空データの早期 return を消し、association に判断させる。`send()` は reject し、内部の `sendWithCallback()` は空でないときと同じく例外を投げる。`changelog.md` の「throws」は「rejects」に直した |
+| テストが `association.send` だけを見ていた | `tests/sendInput.test.ts` に、公開の `SCTP` の両方のメソッドで範囲外の 9 通りと、正しい引数の空データを足した。修正前のコードでは、範囲外のテストが失敗する |
+
+同種の問題を探して、次も直した。
+
+- `sendInput` の property test が「空データはほかの引数を見ずに `sent`」を正しい動作としていた。不正なら失敗する、に直し、その組み合わせが必ず現れることも検査する。
+- ネイティブの `sctpSend` に、空データと範囲外の `streamId` / `ppId` のテストを足した（もとから拒否していた）。
+- 接続前と停止後の動作（`start()`、`closed` の回数、メッセージ、リセット）は、association だけで検査していた。公開の `SCTP` を通すテスト（`tests/publicLifecycle.test.ts`）を足した。不具合はなかった。
+- `socket.ts` に残る早期 return は、停止後の `discarded` だけである。association も同じ結果を返すが、停止後は不正な引数でも `discarded` にする従来の動作のため、引数を変換する前に返す（理由はコメントに書いた）。
+
+比較用の複製にも同じ変更を入れた。`associationOracle` の入力と比べ方は変えていない。
+
+| 検証 | 結果 |
+| --- | --- |
+| `type`、`packages/sctp` の全テスト（`--retry=0`、3,216 件）、webrtc の全テスト（3 つに分けて実行、7,829 件） | 成功 |
+| `sans-io:check`、`test:sans-io`、`native:check`、`doc:check` | 成功 |
+| sctp の `pbt:deep`、`associationOracle` 24,000 シード、`associationOps` 40,000 シード、`sendInput` 3,000 シード | 失敗 0 件 |
+| `test:interop-develop`、`npm run e2e` | 成功（161 件、137 件） |
+
+`sctp.ts` とネイティブのコードは変えていないので、`sans-io:scriptc`、`native:smoke`、`benchmark/compare.ts`、`native:bench` は実行していない。

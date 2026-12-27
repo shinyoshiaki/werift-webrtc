@@ -45,7 +45,7 @@ These come from making more protocol modules Sans-I/O (`// werift:sans-io`, buil
 - **SCTP before the handshake and after a close** (`werift-sctp`, `werift`):
   - A message sent before the association was ever up is no longer lost. The INIT / INIT ACK announced a TSN after it, so the peer took its retransmission for a duplicate (while `send()` resolved `sent`), and the peer refused every later stream reset. They now announce the first TSN.
   - DATA is not sent before the handshake: a message queued while CLOSED (a client before `start()`, a server before the COOKIE ECHO) waits and is sent once connected. It was sent at once and dropped by the peer, so it arrived only with the retransmission about 3 s later, or never with `maxRetransmits: 0` or a shorter lifetime, while `send()` resolved `sent`. `send()` now resolves when the DATA is handed over after connecting; a lifetime that ends first resolves `abandoned`.
-  - An empty `send()` with an out-of-range `streamId` or `ppId` throws as a non-empty one does; it resolved `sent`.
+  - An empty `send()` with an invalid `streamId`, `ppId` or option rejects as a non-empty one does; it resolved `sent`.
   - DATA and FORWARD-TSN that arrive before the handshake fixed the peer's TSN (in CLOSED or COOKIE-WAIT) are ignored; a fragment kept from then failed in reassembly when it came again.
   - `resetStreams` / `transmitReconfigRequest` before the handshake ended is sent once the association is connected; it stayed queued until the next call.
   - `start()` after `stop()` does nothing. It reported `connecting` again and sent an INIT from a closed association.

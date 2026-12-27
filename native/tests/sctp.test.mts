@@ -108,6 +108,8 @@ test("an argument out of range is refused and changes nothing", () => {
     facade.sctpStart(id, 1, 0),
     facade.sctpStart(id, 1, 0x1_0000),
     facade.sctpSend(id, 1, 0x1_0000, 0, true, -1, -1, data),
+    facade.sctpSend(id, 1, 0x1_0000, 0, true, -1, -1, Buffer.alloc(0)),
+    facade.sctpSend(id, 1, 0, -1, true, -1, -1, Buffer.alloc(0)),
     facade.sctpResetStreams(id, 1, Buffer.alloc(3)),
   ]) {
     expect(code).toBe(INVALID_ARGUMENT);

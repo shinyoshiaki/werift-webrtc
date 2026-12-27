@@ -73,12 +73,15 @@ const logUnthrown = (error: unknown) =>
  * a plain Uint8Array: its bytes are copied, as `Uint8Array.prototype.slice`
  * did when messages were cut into chunks. Anything else throws here, before a
  * TSN is assigned: a chunk that cannot be serialized would block its stream.
+ * An empty value of any type has no bytes, as before (`""`, `[]`).
  * Test: tests/sendInput.test.ts "a plain Uint8Array is delivered and its bytes are taken at send()"
  * Test: tests/sendInput.test.ts "an unsupported userData rejects and does not block later messages (%s)"
  */
 const toPayload = (userData: Buffer): Buffer => {
   if (Buffer.isBuffer(userData)) return userData;
   if (isUint8Array(userData)) return Buffer.from(userData);
+  // `null` and `undefined` throw a TypeError here.
+  if ((userData as Buffer).length === 0) return Buffer.alloc(0);
   throw new TypeError("userData must be a Buffer or Uint8Array");
 };
 
@@ -746,7 +749,9 @@ export class SCTP {
   // # send
 
   /**
-   * Queue a message on `streamId` and transmit what cwnd / rwnd allow.
+   * Queue a message on `streamId` and transmit what cwnd / rwnd allow. An
+   * argument out of range rejects, also with an empty message.
+   * Test: tests/sendInput.test.ts "an empty message with an out-of-range %s is rejected like any other (%s)"
    * @see tests/sendResult.test.ts "TSNs are assigned synchronously, before send() first awaits"
    * @see tests/sendResult.test.ts "an empty message creates no chunk, resolves sent and keeps the stream sequence number"
    * @see {@link SctpSendResult}
@@ -774,19 +779,14 @@ export class SCTP {
       ordered?: boolean;
     } = { expiry: undefined, maxRetransmits: undefined, ordered: true },
   ): Promise<SctpSendResult> => {
+    // As the association answers, but before the arguments are converted: a
+    // stopped one discards invalid ones, too.
     if (this.association.isStopped) {
       return Promise.resolve(SctpSendResult.discarded);
     }
-    // send() was async: an invalid userData (null, undefined, ...) rejects
-    // the returned promise instead of throwing synchronously.
+    // send() was async: an invalid argument rejects the returned promise
+    // (enqueueMessage throws inside its executor) instead of throwing.
     // Test: tests/sendResult.test.ts "send() with invalid userData rejects instead of throwing, as before"
-    let empty: boolean;
-    try {
-      empty = userData.length === 0;
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    if (empty) return Promise.resolve(SctpSendResult.sent);
     return new Promise<SctpSendResult>((resolve, reject) => {
       this.enqueueMessage(
         streamId,
@@ -806,6 +806,7 @@ export class SCTP {
    * Queue a message and report its result through callbacks instead of a
    * Promise. The success callback runs in a microtask (as a resolved
    * `send()` promise's reaction does); `onError` receives a transmit error.
+   * An invalid argument throws.
    * @internal
    */
   sendWithCallback = (
@@ -820,10 +821,6 @@ export class SCTP {
   ): void => {
     if (this.association.isStopped) {
       queueMicrotask(() => onResult(SctpSendResult.discarded));
-      return;
-    }
-    if (userData.length === 0) {
-      queueMicrotask(() => onResult(SctpSendResult.sent));
       return;
     }
     this.enqueueMessage(
