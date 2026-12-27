@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import { describe, expect, test, vi } from "vitest";
 import {
   propertyOptions,
@@ -8,7 +9,6 @@ import { entropy, randomBytesFromSeed } from "./entropy";
 import { MAX_HOLD, runWorld, type Trace } from "./world";
 
 vi.mock("crypto", async (importOriginal) => {
-  const { randomBytesFromSeed } = await import("./entropy");
   return {
     ...(await importOriginal<typeof import("crypto")>()),
     randomBytes: (size: number) => randomBytesFromSeed(size),
@@ -138,7 +138,6 @@ describe(
 // The mock must be the one the modules under test use.
 test("the randomness of both implementations comes from the seed", async () => {
   // Arrange / Act: 同じシードの生成器から 2 回取り出す
-  const { randomBytes } = await import("crypto");
   entropy.random = seededRandom(9);
   const first = randomBytes(8);
   entropy.random = seededRandom(9);
