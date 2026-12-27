@@ -6,7 +6,7 @@ ide:
   dock: right
   baseCommit: "dd3bf63d0fd1473639dcd493d950e6ac2db3b177"
   lineBase:
-    ".": "458978a743107828bed668b8d773577ee2bb14dc"
+    ".": "b427734a79302d8b360b91bca972823dc62332c5"
 ---
 # RTP 受信の改善と jitter 折り返し修正（#992〜#995、#997）
 
@@ -196,29 +196,26 @@ ide:
 - **大きな timestamp の跳び**: jitter は負にはなりませんが、非常に大きな値を報告し、その後 1/16 ずつ減衰します。
 - **`jitter_q4` の範囲**: int32 を超える値を取り得ます。直接読むコードがあれば影響を受けます。
 - **`extensionInfo` の直接書き換え**: `pendingCount` は `handleTWCC` 経由の登録だけを数えます。直接代入したエントリは 100 ms 周期の送信には含まれますが、11 件のしきい値には数えられません。
-- **PR 本文の扱い**: チケット本文の「約 53,000 パケットで新旧一致」は当初の #992 / #995 の実装に対する記述と読めます。#997 の記載と合わせて、そのまま使う前に見直してください。
+- **PR 本文の扱い**: チケット本文は現状と合いません。#997 の記載がなく、#992 / #995 の説明は実装が develop に入る前の状態のままです。PR 本文に使う場合は更新が必要です。
+- **#997 の丸めを守るテストは 1 件**: 固定の 15 到着を使うテストだけです。PBT のうち `receiverProperty` は受信時刻を検証しません。`twccProperty` が使うテスト用の `wireTwccFeedback` は、変更前と同じ「直前の実時刻との差を切り捨てる」計算です。[packages/webrtc/tests/media/twccTestUtils.ts:60](review-file:packages/webrtc/tests/media/twccTestUtils.ts:60)
 - **最終レビューで残った軽微な指摘**: `receiverJitter` が `suites.ts` 冒頭の一覧と `AGENTS.md` の `--suite` 例にないこと、入力生成が `generator.ts` に分かれていないこと、`timestamp wrap` の計数が折り返しでない後退も含むことです。
 - **既存の問題（この差分では未変更）**: RR の `highestSequence` は `stream.max_seq` だけで、sequence number の周回数を含みません。[packages/webrtc/src/media/rtpReceiver.ts:988](review-file:packages/webrtc/src/media/rtpReceiver.ts:988)
 
 ## 検証結果
 
-この文書の作成時に HEAD `458978a74` で実行したものです。
-
-| 対象 | 結果 |
-| --- | --- |
-| webrtc: `statistics` / `receiverTwcc` / `transport/dtls` / `pbt/receiverJitter` | 4 ファイル 165 件成功 |
-| rtp: `packetSansIo` / `decryptPacket` | 2 ファイル 11 件成功 |
-
-次は同じ HEAD に対する最終レビューの記録です（この文書の作成時には再実行していません）。
+最終レビュー（承認）が HEAD `b427734a7`、Node 24.24 で実行した記録です。この文書の更新時には再実行していません。`458978a74` からの変更はこの解説文書だけで、ソースとテストは同じです。
 
 | 対象 | 結果 |
 | --- | --- |
 | `type`、`sans-io:check`、`doc:check`、`test:sim` | 成功 |
-| `packages/webrtc` の全テスト（`--retry=0`） | 7939 件成功、218 件スキップ、1 件失敗 |
-| `packages/rtp` の `tests/rtp` と `tests/srtp` | 234 件成功 |
-| jitter PBT の深い探索（5000 シード × 200 パケット） | 失敗 0 |
-| `pbt:deep`（twcc, bwe, sender, receiver, simulcastRtx, retransmissionHistory） | 6000 件成功 |
-| 新しいテストを変更前のソースで実行 | 125 件中 102 件失敗（回帰を検出できる） |
-| TWCC の到着 16 万件のランダム比較 | 契機・区間・開始番号は develop と一致。復元誤差の最大は 2135 µs から 125 µs |
+| `packages/webrtc` のテスト（4 回に分割、`--retry=0`） | 7945 件成功、218 件スキップ、1 件失敗 |
+| `packages/rtp` の全テスト | 2006 件成功 |
+| `pbt:deep`（receiverJitter, twcc, receiver, bwe, sender, simulcastRtx, retransmissionHistory） | 6300 件成功、失敗 0 |
+| jitter PBT の追加探索（別の 3000 シード × 200 パケット） | 失敗 0 |
+| develop との相互接続（`test:interop-develop`） | 161 件成功 |
+| 新しい statistics / receiverTwcc / jitter PBT のテストを develop の 2 ソースで実行 | 125 件中 102 件失敗（回帰を検出できる） |
+| TWCC の到着 8 万件（報告 7619 回）を develop と新実装で比較 | 契機・開始番号・件数・カーソルは一致。復元時刻の最大誤差は 2463 µs から 125 µs |
 
-失敗の 1 件は `wptJsTest.test.ts` で、`third_party/wpt` サブモジュールが未初期化のためです。ブラウザ E2E、WPT、`sans-io:scriptc`、`native:smoke`、CI の結果は確認していません。
+失敗の 1 件は `wptJsTest.test.ts` で、`third_party/wpt` サブモジュールが未初期化でファイルがないためです。
+
+次は確認していません。ブラウザ E2E、WPT、`sans-io:scriptc`、`native:smoke`、CI の結果、実ブラウザを相手にした帯域推定への影響です。
