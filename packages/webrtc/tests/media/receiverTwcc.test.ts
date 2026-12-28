@@ -1,17 +1,19 @@
-import { describe, expect, test, vi } from "vitest";
-import {
-  PacketStatus,
-  RtcpPacketConverter,
-  type RtcpTransportLayerFeedback,
-  type TransportWideCC,
-} from "../../src";
+import { describe, expect, type Mock, test, vi } from "vitest";
+import { PacketStatus } from "../../src";
 import {
   acquireTransportReceiverTWCC,
   ReceiverTWCC,
 } from "../../src/media/receiver/receiverTwcc";
+import { decodeTwccFeedback } from "./twccTestUtils";
 
 // 欠番の未受信報告・feedback 境界をまたぐ報告・16-bit wrap は tests/pbt/receiver の性質テストで確かめる。
 describe("ReceiverTWCC", () => {
+  /** 送った feedback をすべて wire 形式から読み戻す */
+  const sentFeedbacks = (dtls: { sendRtcp: Mock }) =>
+    dtls.sendRtcp.mock.calls.flatMap(([packets]) =>
+      (packets as { serialize(): Buffer }[]).map(decodeTwccFeedback),
+    );
+
   function makeReceiver() {
     const dtls = {
       sendRtcp: vi.fn(async (_packets: unknown[]) => {}),
@@ -61,13 +63,7 @@ describe("ReceiverTWCC", () => {
     rx.handleTWCC(102);
     (rx as any).sendTWCC();
     expect(dtls.sendRtcp).toHaveBeenCalledTimes(1);
-    const wire1 = (
-      (dtls.sendRtcp as any).mock.calls[0][0] as { serialize: () => Buffer }[]
-    )[0].serialize();
-    const [fb1] = RtcpPacketConverter.deSerialize(wire1) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const twcc1 = fb1.feedback as TransportWideCC;
+    const [twcc1] = sentFeedbacks(dtls);
     expect(
       twcc1.packetResults.map((r) => [r.sequenceNumber, r.received]),
     ).toEqual([
@@ -86,13 +82,7 @@ describe("ReceiverTWCC", () => {
     // Assert: 報告済みの 101 は再報告せず（corrective feedback なし）、
     //         次の feedback は frontier 103 から始まる
     expect(dtls.sendRtcp).toHaveBeenCalledTimes(2);
-    const wire2 = (
-      (dtls.sendRtcp as any).mock.calls[1][0] as { serialize: () => Buffer }[]
-    )[0].serialize();
-    const [fb2] = RtcpPacketConverter.deSerialize(wire2) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const twcc2 = fb2.feedback as TransportWideCC;
+    const twcc2 = sentFeedbacks(dtls)[1];
     expect(
       twcc2.packetResults.map((r) => [r.sequenceNumber, r.received]),
     ).toEqual([[103, true]]);
@@ -108,14 +98,8 @@ describe("ReceiverTWCC", () => {
     (rx as any).sendTWCC();
 
     expect(dtls.sendRtcp).toHaveBeenCalled();
-    const wire = (
-      (dtls.sendRtcp as any).mock.calls[0][0] as { serialize: () => Buffer }[]
-    )[0].serialize();
     // Round-trip must succeed (13-bit field not overflowed)
-    const [fb] = RtcpPacketConverter.deSerialize(wire) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const twcc = fb.feedback as TransportWideCC;
+    const [twcc] = sentFeedbacks(dtls);
     expect(twcc.baseSequenceNumber).toBe(0);
     expect(twcc.packetStatusCount).toBe(9001);
     // multiple run-length chunks for the not-received prefix
@@ -141,17 +125,7 @@ describe("ReceiverTWCC", () => {
     const { rx, dtls } = makeReceiver();
     rx.handleTWCC(0);
     (rx as any).sendTWCC();
-    const reportOf = (call: number) => {
-      const wire = (
-        (dtls.sendRtcp as any).mock.calls[call][0] as {
-          serialize: () => Buffer;
-        }[]
-      )[0].serialize();
-      const [fb] = RtcpPacketConverter.deSerialize(wire) as [
-        RtcpTransportLayerFeedback,
-      ];
-      return fb.feedback as TransportWideCC;
-    };
+    const reportOf = (call: number) => sentFeedbacks(dtls)[call];
 
     // Act 1: 32767 を受信して最大長の報告を送る
     rx.handleTWCC(32767);
@@ -191,16 +165,8 @@ describe("ReceiverTWCC", () => {
     (rx as any).sendTWCC();
 
     // Assert: 欠落は 1 つの報告窓（最大 32767 件）を埋めるので飛ばし、受信 packet から報告する
-    const reports = (dtls.sendRtcp as any).mock.calls.map(
-      ([packets]: [{ serialize: () => Buffer }[]]) => {
-        const [fb] = RtcpPacketConverter.deSerialize(
-          packets[0].serialize(),
-        ) as [RtcpTransportLayerFeedback];
-        return (fb.feedback as TransportWideCC).packetResults.map((r) => [
-          r.sequenceNumber,
-          r.received,
-        ]);
-      },
+    const reports = sentFeedbacks(dtls).map((f) =>
+      f.packetResults.map((r) => [r.sequenceNumber, r.received]),
     );
     expect(reports.slice(1)).toEqual([
       [
@@ -223,13 +189,7 @@ describe("ReceiverTWCC", () => {
     rx.extensionInfo[11] = { tsn: 11, timestamp: t1 };
     (rx as any).sendTWCC();
 
-    const wire = (
-      (dtls.sendRtcp as any).mock.calls[0][0] as { serialize: () => Buffer }[]
-    )[0].serialize();
-    const [fb] = RtcpPacketConverter.deSerialize(wire) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const twcc = fb.feedback as TransportWideCC;
+    const [twcc] = sentFeedbacks(dtls);
 
     // Assert: referenceTime units = floor(1000/64) = 15
     expect(twcc.referenceTime).toBe(15);
@@ -257,12 +217,7 @@ describe("ReceiverTWCC", () => {
 
     // Act: 送信した RTCP を復号し、受信側と同じ手順で時刻を復元する。
     (rx as any).sendTWCC();
-    const [packet] = dtls.sendRtcp.mock
-      .calls[0][0] as RtcpTransportLayerFeedback[];
-    const [decoded] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const feedback = decoded.feedback as TransportWideCC;
+    const [feedback] = sentFeedbacks(dtls);
 
     // Assert: 各パケットの誤差は量子化幅の半分以内に収まる。
     expect(feedback.recvDeltas).toHaveLength(arrivals.length);
@@ -283,17 +238,11 @@ describe("ReceiverTWCC", () => {
       rx.extensionInfo[tsn] = { tsn, timestamp: BigInt((960 + ms) * 1000) };
     }
 
-    // Act
+    // Act: feedback を送る
     (rx as any).sendTWCC();
 
     // Assert: 2 つの feedback になり、どの packet の時刻も実際の受信時刻と一致する
-    const feedbacks = dtls.sendRtcp.mock.calls.map(([packets]) => {
-      const [packet] = packets as RtcpTransportLayerFeedback[];
-      const [decoded] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
-        RtcpTransportLayerFeedback,
-      ];
-      return decoded.feedback as TransportWideCC;
-    });
+    const feedbacks = sentFeedbacks(dtls);
     expect(
       feedbacks.map((f) =>
         f.packetResults.map((r) => [r.sequenceNumber, r.receivedAtMs - 960]),
@@ -318,12 +267,9 @@ describe("ReceiverTWCC", () => {
     (rx as any).sendTWCC();
 
     // Assert: 3 個とも受信として報告する
-    const received = dtls.sendRtcp.mock.calls.flatMap(([packets]) => {
-      const [packet] = packets as RtcpTransportLayerFeedback[];
-      return (packet.feedback as TransportWideCC).packetResults
-        .filter((r) => r.received)
-        .map((r) => r.sequenceNumber);
-    });
+    const received = sentFeedbacks(dtls).flatMap((f) =>
+      f.packetResults.filter((r) => r.received).map((r) => r.sequenceNumber),
+    );
     expect(received).toEqual([100, 100 + 0x8000, 100]);
   });
 
@@ -345,14 +291,7 @@ describe("ReceiverTWCC", () => {
     // Assert: 共有インスタンス。101 は video のパケットであり loss ではない
     expect(audio).toBe(video);
     expect(dtls.sendRtcp).toHaveBeenCalledTimes(1);
-    const packets = (dtls.sendRtcp as any).mock.calls[0][0] as {
-      serialize: () => Buffer;
-    }[];
-    const wire = packets[0].serialize();
-    const [rtpfb] = RtcpPacketConverter.deSerialize(wire) as [
-      RtcpTransportLayerFeedback,
-    ];
-    const twcc = rtpfb.feedback as TransportWideCC;
+    const [twcc] = sentFeedbacks(dtls);
     expect(
       twcc.packetResults.map((r) => [r.sequenceNumber, r.received]),
     ).toEqual([

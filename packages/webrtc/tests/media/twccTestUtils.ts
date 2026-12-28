@@ -52,6 +52,16 @@ export function syntheticTwccFeedback(
   return feedback;
 }
 
+/** Read a sent TWCC feedback back from the wire. */
+export function decodeTwccFeedback(packet: {
+  serialize(): Buffer;
+}): TransportWideCC {
+  const [rtpfb] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
+    RtcpTransportLayerFeedback,
+  ];
+  return rtpfb.feedback as TransportWideCC;
+}
+
 /**
  * Arrange: wire-accurate TWCC feedback for a contiguous 16-bit range.
  * `recvUs[i]` is the receive time (µs) of `base + i`, or `undefined` for lost.
@@ -99,11 +109,7 @@ export function wireTwccFeedback(
     recvDeltas,
     packetChunks,
   });
-  const wire = new RtcpTransportLayerFeedback({ feedback }).serialize();
-  const [rtpfb] = RtcpPacketConverter.deSerialize(wire) as [
-    RtcpTransportLayerFeedback,
-  ];
-  return rtpfb.feedback as TransportWideCC;
+  return decodeTwccFeedback(new RtcpTransportLayerFeedback({ feedback }));
 }
 
 /** Internal TWCC adapter of a lightweight / GCC estimator. */

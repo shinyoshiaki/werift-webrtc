@@ -11,6 +11,7 @@ import {
   RTCPeerConnection,
   RTCRtpHeaderExtensionParameters,
   RTP_EXTENSION_URI,
+  RtcpPacketConverter,
   type RtcpSrPacket,
   RtcpTransportLayerFeedback,
   RtpBuilder,
@@ -2896,6 +2897,20 @@ describe("media/rtpSender RTCP Sender Report clock mapping", () => {
     // Assert: 経過 0ms なので RTP ts はアンカーそのもの、NTP は生成時刻。
     expect(sr.senderInfo.rtpTimestamp).toBe(480000);
     expectNtpCloseTo(sr.senderInfo.ntpTimestamp, expectedNtp(clock.nowMs));
+  });
+
+  test("送信量が 4 GiB を超えても SR を作れ、octet count は uint32 で一周する", () => {
+    // Arrange: payload を 2^32 + 5 byte 送信済み
+    const { sender, clock } = arrangeSender();
+    (sender as any).stats.octetCount = 2 ** 32 + 5;
+
+    // Act: SR を作り、wire 形式から読み戻す
+    const [sr] = RtcpPacketConverter.deSerialize(
+      buildSenderReportAt(sender, clock.nowMs).serialize(),
+    ) as [RtcpSrPacket];
+
+    // Assert: 上位を落とした値を送る
+    expect(sr.senderInfo.octetCount).toBe(5);
   });
 
   test("最後の RTP から 700ms 後の SR は送信時刻の NTP と外挿した RTP ts (48kHz)", async () => {

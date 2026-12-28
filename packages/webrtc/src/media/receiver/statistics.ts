@@ -1,16 +1,23 @@
-import { int, uint16Gt } from "../../imports/commonSansIo";
+import { int, uint16Add, uint16Gt } from "../../imports/commonSansIo";
 import type { RtpPacket } from "../../imports/rtp";
 import { getStatsTimestamp } from "../stats";
 
 // from aiortc
 
-/** Largest cumulative loss of a reception report block (signed 24 bits). */
-const MAX_CUMULATIVE_LOST = 0x7fffff;
+/**
+ * How far behind the highest sequence number a packet still counts as late
+ * (reordered or retransmitted). Packets further back are a gap of more than
+ * half the sequence space, or a restarted sequence, once two of them are
+ * consecutive (as RFC 3550 A.1 and libwebrtc do).
+ */
+const MAX_MISORDER = 3000;
 
 export class StreamStatistics {
   base_seq?: number;
   max_seq?: number;
   cycles = 0;
+  /** Sequence number that confirms a far jump when it arrives next. */
+  private jump_seq?: number;
   packets_received = 0;
   bytesReceived = 0;
   headerBytesReceived = 0;
@@ -37,7 +44,8 @@ export class StreamStatistics {
   add(packet: RtpPacket, now?: number) {
     const inOrder =
       this.max_seq == undefined ||
-      uint16Gt(packet.header.sequenceNumber, this.max_seq);
+      uint16Gt(packet.header.sequenceNumber, this.max_seq) ||
+      this.confirmsFarJump(packet.header.sequenceNumber, this.max_seq);
     this.packets_received++;
     this.bytesReceived += packet.payload.length;
     this.headerBytesReceived += packet.header.serializeSize;
@@ -59,6 +67,7 @@ export class StreamStatistics {
         this.cycles += 1 << 16;
       }
       this.max_seq = packet.header.sequenceNumber;
+      this.jump_seq = undefined;
 
       if (
         packet.header.timestamp !== this.last_timestamp &&
@@ -78,6 +87,14 @@ export class StreamStatistics {
       this.last_arrival = arrival;
       this.last_timestamp = packet.header.timestamp;
     }
+  }
+
+  /** Whether `seq`, not ahead of `max`, is the second packet after a far jump. */
+  private confirmsFarJump(seq: number, max: number) {
+    if (uint16Add(max, -seq) <= MAX_MISORDER) return false;
+    if (seq === this.jump_seq) return true;
+    this.jump_seq = uint16Add(seq, 1);
+    return false;
   }
 
   get fraction_lost() {
@@ -108,14 +125,13 @@ export class StreamStatistics {
   }
 
   /**
-   * Loss and sequence fields of a reception report block (RFC 3550 §6.4.1),
-   * within the range of their wire fields. Reading them starts the next
-   * `fractionLost` interval.
+   * Loss and sequence fields of a reception report block (RFC 3550 §6.4.1).
+   * Reading them starts the next `fractionLost` interval.
    */
   takeReceptionReport() {
     return {
       fractionLost: this.fraction_lost,
-      packetsLost: Math.min(this.packets_lost, MAX_CUMULATIVE_LOST),
+      packetsLost: this.packets_lost,
       // Sequence number cycles in the upper 16 bits.
       highestSequence: (this.cycles + (this.max_seq ?? 0)) >>> 0,
       jitter: this.jitter,

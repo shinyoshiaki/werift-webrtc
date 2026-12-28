@@ -23,7 +23,7 @@ import type { ReceiverNegotiationState } from "../negotiation/internalState";
 import { codecParametersFromString } from "../sdp";
 import type { RTCDtlsTransport } from "../transport/dtls";
 import type { Kind } from "../types/domain";
-import { compactNtp, ntpTimeToEpochMs, timestampSeconds } from "../utils";
+import { compactNtp, ntpTimeToEpochMs } from "../utils";
 import { deliveredTrackCodec, primaryTrackCodec } from "./codecCompatibility";
 import { usePLI, useTWCC } from "./extension/rtcpFeedback";
 import type {
@@ -71,6 +71,9 @@ const MAX_RTX_SSRCS_PER_RID = 8;
 const MAX_RETIRED_SSRCS_PER_RID = 8;
 /** Timestamp slack, in seconds of the media clock, of a hole (see `NackHandler.canRepair`). */
 const RTX_TIMESTAMP_SLACK_SECONDS = 1;
+
+/** The report count of an RTCP header is 5 bits (RFC 3550 §6.4.2). */
+const MAX_REPORT_BLOCKS = 31;
 
 const log = debug("werift:packages/webrtc/src/media/rtpReceiver.ts");
 
@@ -197,7 +200,7 @@ export class RTCRtpReceiver {
    * compactNtp
    */
   readonly lastSRtimestamp: { [ssrc: number]: number } = {};
-  /**seconds */
+  /** Epoch seconds of the monotonic clock ({@link getStatsTimestamp}). */
   readonly receiveLastSRTimestamp: { [ssrc: number]: number } = {};
   readonly onPacketLost = this.nack.onPacketLost;
   readonly onRtcp = new Event<[RtcpPacket]>();
@@ -968,13 +971,16 @@ export class RTCRtpReceiver {
           signal: this.rtcpCancel.signal,
         });
 
-        const packet = this.buildReceiverReport();
+        const packets = this.buildReceiverReports();
 
         try {
           if (this.config.debug.receiverReportDelay) {
             await setTimeout(this.config.debug.receiverReportDelay);
           }
-          await this.dtlsTransport.sendRtcp([packet]);
+          // One datagram each: many report blocks do not fit an MTU.
+          for (const packet of packets) {
+            await this.dtlsTransport.sendRtcp([packet]);
+          }
         } catch (error) {
           log("sendRtcp failed", error);
           await setTimeout(500 + Math.random() * 1000);
@@ -983,15 +989,18 @@ export class RTCRtpReceiver {
     } catch (error) {}
   }
 
-  /** Receiver Report of every remote stream; starts their next loss interval. */
-  private buildReceiverReport() {
+  /**
+   * Receiver Reports covering every remote stream, at least one; starts their
+   * next loss interval.
+   */
+  private buildReceiverReports() {
     const reports = Object.entries(this.remoteStreams).map(([ssrc, stream]) => {
       let lastSRtimestamp = 0,
         delaySinceLastSR = 0;
       if (this.lastSRtimestamp[ssrc]) {
         lastSRtimestamp = this.lastSRtimestamp[ssrc];
         const delaySeconds =
-          timestampSeconds() - this.receiveLastSRTimestamp[ssrc];
+          getStatsTimestamp() / 1000 - this.receiveLastSRTimestamp[ssrc];
         if (delaySeconds > 0 && delaySeconds < 65536) {
           delaySinceLastSR = int(delaySeconds * 65536);
         }
@@ -1004,7 +1013,16 @@ export class RTCRtpReceiver {
         dlsr: delaySinceLastSR,
       });
     });
-    return new RtcpRrPacket({ ssrc: this.rtcpSsrc, reports });
+    const packets: RtcpRrPacket[] = [];
+    do {
+      packets.push(
+        new RtcpRrPacket({
+          ssrc: this.rtcpSsrc,
+          reports: reports.splice(0, MAX_REPORT_BLOCKS),
+        }),
+      );
+    } while (reports.length > 0);
+    return packets;
   }
 
   private getInboundRtpStatsId(track: MediaStreamTrack) {
@@ -1186,7 +1204,7 @@ export class RTCRtpReceiver {
           this.lastSRtimestamp[sr.ssrc] = compactNtp(
             sr.senderInfo.ntpTimestamp,
           );
-          this.receiveLastSRTimestamp[sr.ssrc] = timestampSeconds();
+          this.receiveLastSRTimestamp[sr.ssrc] = getStatsTimestamp() / 1000;
           this.senderReportsReceivedBySsrc[sr.ssrc] =
             (this.senderReportsReceivedBySsrc[sr.ssrc] ?? 0) + 1;
           this.remoteTimestampsBySsrc[sr.ssrc] = ntpTimeToEpochMs(

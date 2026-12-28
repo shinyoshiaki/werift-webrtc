@@ -4,13 +4,7 @@ import {
   propertySeeds,
   seededRandom,
 } from "../../../../pbt/src";
-import {
-  defaultPeerConfig,
-  type PeerConfig,
-  RtcpPacketConverter,
-  type RtcpTransportLayerFeedback,
-  type TransportWideCC,
-} from "../../../src";
+import { defaultPeerConfig, type PeerConfig } from "../../../src";
 import { ReceiverTWCC } from "../../../src/media/receiver/receiverTwcc";
 import { microTime } from "../../../src/utils";
 import {
@@ -19,6 +13,7 @@ import {
   createPaddingOnlyRtpPacket,
   createVideoReceiver,
 } from "../../media/rtpReceiverTestUtils";
+import { decodeTwccFeedback } from "../../media/twccTestUtils";
 import {
   type ReceivedStep,
   randomMediaPaddingStream,
@@ -80,14 +75,6 @@ const seqDelta = (a: number, b: number) =>
 const TICK_US = 250;
 const MAX_DELTA_US = 0x7fff * TICK_US;
 
-/** Read a serialized TWCC feedback back from the wire. */
-function decodeTwcc(packet: { serialize(): Buffer }) {
-  const [rtpfb] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
-    RtcpTransportLayerFeedback,
-  ];
-  return rtpfb.feedback as TransportWideCC;
-}
-
 /**
  * Act: receive `arrivals` at their times and return every feedback with the
  * receive times known when it was sent (the last one of a duplicated packet).
@@ -134,7 +121,7 @@ function receiveTimedTwcc(arrivals: TimedTwccArrival[]) {
     clock.mockRestore();
   }
   return sent.map(({ packet, ...known }) => ({
-    twcc: decodeTwcc(packet),
+    twcc: decodeTwccFeedback(packet),
     ...known,
   }));
 }
@@ -230,10 +217,7 @@ describe("rtp receiver property", propertyOptions(), () => {
       let near = arrivals[0]!.ext;
       for (const [packets] of sendRtcp.mock.calls) {
         for (const packet of packets as { serialize(): Buffer }[]) {
-          const [rtpfb] = RtcpPacketConverter.deSerialize(
-            packet.serialize(),
-          ) as [RtcpTransportLayerFeedback];
-          for (const r of (rtpfb.feedback as TransportWideCC).packetResults) {
+          for (const r of decodeTwccFeedback(packet).packetResults) {
             // 受信側と同じく、ちょうど半周の差は前方とみなす
             const delta = seqDelta(near, r.sequenceNumber);
             const ext = near + (delta === -0x8000 ? 0x8000 : delta);
@@ -245,27 +229,26 @@ describe("rtp receiver property", propertyOptions(), () => {
         }
       }
       // Assert: 受信した TSN はちょうど 1 回、受信として報告される
-      const arrived = new Set(arrivals.map((a) => a.ext));
-      expect([...receivedCount.keys()].sort((a, b) => a - b)).toEqual([
-        ...arrived,
-      ]);
+      expect([...receivedCount.keys()].sort((a, b) => a - b)).toEqual(
+        arrivals.map((a) => a.ext),
+      );
       expect([...receivedCount.values()].every((n) => n === 1)).toBe(true);
       // Assert: 最初と最後の間の欠番は未受信として報告され、受信した TSN は未受信にならない。
       //         例外は 1 つの報告窓（32767 件）以上続く欠落で、未受信として報告しなくてよい
       const first = arrivals[0]!.ext;
       const last = arrivals.at(-1)!.ext;
-      const skippable = new Set<number>();
+      // 番号は 100 万を超えることがあり、1 件ずつ expect すると時間切れになる
+      const wrong = arrivals.filter((a) => reportedLost.has(a.ext));
+      const unreported: number[] = [];
       for (let i = 1; i < arrivals.length; i++) {
         const prev = arrivals[i - 1]!.ext;
-        if (arrivals[i]!.ext - prev - 1 < 0x7fff) continue;
+        if (arrivals[i]!.ext - prev - 1 >= 0x7fff) continue;
         for (let ext = prev + 1; ext < arrivals[i]!.ext; ext++) {
-          skippable.add(ext);
+          if (!reportedLost.has(ext)) unreported.push(ext);
         }
       }
-      for (let ext = first; ext <= last; ext++) {
-        if (arrived.has(ext)) expect(reportedLost.has(ext)).toBe(false);
-        else if (!skippable.has(ext)) expect(reportedLost.has(ext)).toBe(true);
-      }
+      expect(wrong.slice(0, 10), "received, reported lost").toEqual([]);
+      expect(unreported.slice(0, 10), "lost, not reported").toEqual([]);
       expect([...reportedLost].every((e) => e > first && e < last)).toBe(true);
     },
   );

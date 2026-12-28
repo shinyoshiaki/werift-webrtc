@@ -173,7 +173,7 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     // Arrange: 65535 をまたぐ 10 個
     const counter = new StreamStatistics(8000);
 
-    // Act
+    // Act: 番号順に受信する
     createRtpPackets(10, 65530).forEach((p) => counter.add(p));
 
     // Assert: 上位 16 bit に一周した回数が入る
@@ -186,6 +186,45 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     expect(counter.takeReceptionReport().highestSequence).toBe(3);
   });
 
+  test("a loss of more than half the sequence space is counted from two consecutive packets", () => {
+    // Arrange: 100 の後、40000 個を失う
+    const counter = new StreamStatistics(8000);
+    createRtpPackets(1, 100).forEach((p) => counter.add(p));
+
+    // Act: 再開後の 1 個目を受信する
+    const resumed = createRtpPackets(3, 40100);
+    counter.add(resumed[0]);
+
+    // Assert: 遅れて届いた 1 個と区別できないので、まだ進めない
+    expect(counter.takeReceptionReport().highestSequence).toBe(100);
+
+    // Act: 連続する番号を受信する
+    counter.add(resumed[1]);
+    counter.add(resumed[2]);
+
+    // Assert: 欠落の後ろへ進み、間の番号を損失に数える
+    expect(counter.takeReceptionReport().highestSequence).toBe(40102);
+    expect(counter.packets_lost).toBe(39999);
+
+    // Act: そのまま一周するまで受信する
+    createRtpPackets(29898, 40103).forEach((p) => counter.add(p));
+
+    // Assert: 一周の回数も欠けない
+    expect(counter.takeReceptionReport().highestSequence).toBe(70000);
+  });
+
+  test("late consecutive retransmissions do not restart the sequence", () => {
+    // Arrange: 最大番号は 5000
+    const counter = new StreamStatistics(8000);
+    createRtpPackets(1, 5000).forEach((p) => counter.add(p));
+
+    // Act: 3000 個前から連続する 10 個が遅れて届く
+    createRtpPackets(10, 2000).forEach((p) => counter.add(p));
+
+    // Assert: 最大番号は戻らず、一周にも数えない
+    expect(counter.takeReceptionReport().highestSequence).toBe(5000);
+  });
+
   test("a system clock correction does not count as jitter", () => {
     // Arrange: 同じ瞬間に届いた 2 個の間に、システム時刻が 1 時間進む
     const counter = new StreamStatistics(8000);
@@ -193,7 +232,7 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     const date = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const monotonic = vi.spyOn(performance, "now").mockReturnValue(5_000);
 
-    // Act
+    // Act: 2 個を受信し、その間にシステム時刻だけを大きく進める
     counter.add(packets[0]);
     date.mockReturnValue(1_000_000 + 3_600_000);
     monotonic.mockReturnValue(5_020);

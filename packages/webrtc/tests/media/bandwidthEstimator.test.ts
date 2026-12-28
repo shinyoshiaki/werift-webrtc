@@ -279,6 +279,17 @@ describe("media/sender bandwidth estimator", () => {
   });
 
   describe("TWCC 入力の解釈", () => {
+    test("損失が 2^23 個を超えても RR の損失率は上限で止まる", () => {
+      // Arrange
+      const { gcc } = createClockGcc(300_000);
+
+      // Act: 1 回の報告で 2^23 個すべてを失う
+      gcc.updatePacketsLost(2 ** 23, 2 ** 23);
+
+      // Assert: 全損を表す 255 になる
+      expect((gcc as any).lastFractionLoss).toBe(255);
+    });
+
     test("TWCC 受信時刻が壁時計と大きくずれても acked bitrate > 0 になる", () => {
       // Arrange: TWCC receivedAtMs は referenceTime 由来で壁時計と無関係。
       // send / feedback は injectable clock で同一 domain（pin Timestamp）。
@@ -1173,7 +1184,7 @@ describe("media/sender bandwidth estimator", () => {
       const gcc = new GccBandwidthEstimator(300_000);
       const { sender, dtls } = await prepareConnectedSender(gcc);
       startGccProbing(gcc);
-      // 送信時刻は GCC の clock（壁時計）と同じ domain にする
+      // 送信時刻は GCC の clock（epoch ms）と同じ domain にする
       const t0 = Date.now();
       gcc.rtpPacketSent(sent(1, 200, t0, { isProbation: true }));
       gcc.rtpPacketSent(sent(2, 200, t0 + 10, { isProbation: true }));

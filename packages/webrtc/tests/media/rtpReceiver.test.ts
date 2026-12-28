@@ -100,6 +100,39 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
     });
   });
 
+  test("32 本以上の SSRC は 31 個ずつ別の datagram の Receiver Report で送る", async () => {
+    // Arrange: 70 本の SSRC から 1 個ずつ受信する。送信ループの待ちは最短にする
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const { receiver, dtls } = createVideoReceiver();
+    const sent: Buffer[] = [];
+    vi.spyOn(dtls, "sendRtcp").mockImplementation(async (packets) => {
+      sent.push(Buffer.concat(packets.map((packet) => packet.serialize())));
+      return 0;
+    });
+    const ssrcs = Array.from({ length: 70 }, (_, i) => i + 1);
+    for (const ssrc of ssrcs) {
+      receiver.handleRtpBySsrc(createMediaRtpPacket({ ssrc }), {});
+    }
+
+    // Act: 送信ループの最初の報告を待つ
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(3), 3000);
+    receiver.stop();
+    random.mockRestore();
+
+    // Assert: どの datagram も読み戻せ、すべての SSRC を 1 回ずつ報告する
+    const reports = sent
+      .slice(0, 3)
+      .map((data) => RtcpPacketConverter.deSerialize(data) as RtcpRrPacket[]);
+    expect(reports.map((r) => r.map((rr) => rr.reports.length))).toEqual([
+      [31],
+      [31],
+      [8],
+    ]);
+    expect(
+      reports.flatMap((r) => r.flatMap((rr) => rr.reports.map((b) => b.ssrc))),
+    ).toEqual(ssrcs);
+  });
+
   test("TWCC extension が無い RTP は handleTWCC に undefined を渡さない", () => {
     // Arrange
     const dtls = createDtlsTransport();

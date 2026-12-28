@@ -192,7 +192,8 @@ export class SenderStatistics {
         ntpTimestamp,
         rtpTimestamp,
         packetCount: this.packetCount,
-        octetCount: this.octetCount,
+        // The wire field wraps; `bytesSent` keeps the full count.
+        octetCount: this.octetCount % 0x1_0000_0000,
       }),
     });
   }
