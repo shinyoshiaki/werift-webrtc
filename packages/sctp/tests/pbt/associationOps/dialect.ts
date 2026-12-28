@@ -10,6 +10,7 @@ import {
   reconfigResult,
 } from "../../../src/param";
 import type { SctpAssociation } from "../../../src/sctp";
+import { associationInternals } from "../../internals";
 
 /**
  * How other implementations answer a stream reset, put around a
@@ -86,7 +87,7 @@ export class Responder {
     this.dialect = dialect;
     this.count = count;
     if (dialect === "dcsctp125") {
-      (association as any).maybePerformDeferredReset = () => {};
+      associationInternals(association).maybePerformDeferredReset = () => {};
     }
   }
 

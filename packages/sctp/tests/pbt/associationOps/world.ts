@@ -1,5 +1,6 @@
 import { type SeededRandom, seededRandom } from "../../../../pbt/src";
 import { SctpAssociation, SctpPacketKind } from "../../../src/sctp";
+import { associationInternals } from "../../internals";
 import { entropy } from "../associationOracle/entropy";
 import { DIALECTS, hasReconfig, Responder, refusedNumber } from "./dialect";
 
@@ -126,7 +127,7 @@ export function runOperations(
     });
     association.setRemotePort(5000);
     const requested = new Map<number, number>();
-    const internal = association as any;
+    const internal = associationInternals(association);
     const commit = internal.commitReconfigRequest;
     internal.commitReconfigRequest = (plan: any) => {
       for (const id of plan.param.streams) add(requested, id);
@@ -191,7 +192,8 @@ export function runOperations(
             self.closed = true;
             // Events are taken before packets: an ABORT, or a SACK of the
             // turn a timer then closed in (seed 66474), is still to come.
-            const { firstDirectPacket, directPackets } = association as any;
+            const { firstDirectPacket, directPackets } =
+              associationInternals(association);
             self.queuedAtClose =
               (firstDirectPacket ? 1 : 0) + directPackets.length;
           }
@@ -256,7 +258,7 @@ export function runOperations(
     const peer = peerOf(self);
     const incoming = self.responder.incoming(
       packet,
-      (peer.association as any).localVerificationTag,
+      associationInternals(peer.association).localVerificationTag,
     );
     if (incoming.answer && !self.association.isStopped) {
       fly(peer, incoming.answer);
@@ -338,7 +340,7 @@ export function runOperations(
       }
       case "renumber": {
         // As dcsctp does after every In progress, whatever is acknowledged.
-        const internal = association as any;
+        const internal = associationInternals(association);
         if (association.isStopped || !internal.reconfigRequestDeferred) break;
         if (!internal.isResetBoundaryAcknowledged()) count("early renumber");
         internal.renumberReconfigRequest(association.reconfigRequest);
@@ -414,7 +416,7 @@ export function runOperations(
     });
   /** What a receiver still keeps of messages it did not deliver. */
   const leftover = ({ association }: Side) => {
-    const internal = association as any;
+    const internal = associationInternals(association);
     let chunks = 0;
     internal.inboundStreams.forEach((stream: any) => {
       chunks += stream.reassembly.length;

@@ -230,7 +230,7 @@ I/O 層が守る順序は 1 つにまとめる。
 
 | 処理 | ファイル |
 | --- | --- |
-| プロトコル全体（状態遷移、輻輳制御、再送、SACK、分割と再構成、期限、stream のリセット、timer の期限、引数の検査） | `packages/sctp/src/sctp.ts` の `SctpAssociation` |
+| プロトコル全体（状態遷移、輻輳制御、再送、SACK、分割と再構成、期限、stream のリセット、timer の期限、引数の検査） | `packages/sctp/src/sctp.ts` の `SctpAssociation` と、その部品の `packages/sctp/src/association/`（分け方は、この章の「`sctp.ts` のファイル分割」） |
 | `Transport`・timer・`Event`・Promise・microtask の待ち・JS の値の変換 | `packages/sctp/src/socket.ts` の `SCTP` |
 | セッションの番号、ABI の型の変換、例外を結果のコードに変えること | `native/slices/sctp.mts` |
 | Rust の型と所有権 | `native/rust/src/sctp.rs` の `SctpSession` |
@@ -601,3 +601,38 @@ dc-small には約 2〜3% の悪化が残る。dc-bulk は値の幅が広く（�
 実行していないこと: Swift の smoke、`native:package -- android`、`native:bench`（Rust・Kotlin・Swift のコードは変えていない）、`rtp` の `test:browser`（`common` と `rtp` は変えていない）、`examples` と `import-test` のほかのテスト。
 
 直していないこと: 相手の dcSCTP が、`In progress` の後に次の番号で頼み直したとき、werift の側がリセットを 2 回通知しうる（計画書 6.2 に追加。変更前からの動作で、再現はしていない）。
+
+### `sctp.ts` のファイル分割（2026-12-28）
+
+4,379 行の `packages/sctp/src/sctp.ts` を、`sctp.ts`（1,458 行）と `src/association/` の 19 ファイル（最大は `streamReset.ts` の 656 行）に分けた。動作と公開 API は変えていない。`sctp.ts` は入口のままで、前に export していたものをすべて re-export する。
+
+| 処理 | ファイル |
+| --- | --- |
+| 入出力、受信の順番、handshake、T1 / T2 / heartbeat の timer、開始と停止 | `sctp.ts` |
+| 共有する状態、時計、ホストを待つイベントとパケット | `context.ts` |
+| RTT と RTO / 輻輳ウィンドウ | `rtt.ts` / `congestion.ts` |
+| 受信した TSN、SACK、配送 / 1 stream の再構成 | `receiver.ts` / `inboundStream.ts` |
+| 送信キュー、未確認の DATA、期限 / `send()` の結果 | `outboundData.ts` / `sendWaiters.ts` |
+| SACK の処理、再送、FORWARD-TSN、次に送る DATA | `sender.ts` |
+| RE-CONFIG | `streamReset.ts` |
+| 次のパケットに入れるもの | `transmission.ts` |
+| state cookie と拡張の交換 | `handshake.ts` |
+| 型、定数、小さな関数 | `event.ts`、`errors.ts`、`packetKind.ts`、`mtu.ts`、`tsn.ts`、`fields.ts`、`dataFlags.ts`、`bundleItem.ts` |
+
+- 部品の参照は一方向だけにした。ネイティブの実行時は参照を数えて解放するので、部品が `SctpAssociation` を参照し返すと、捨てた association が残る。`tests/layering.test.ts` がこの向きを検査する。
+- `sctp.ts` をこれ以上分けていないのは、handshake、timer、状態の遷移が互いを呼び合い、分けると参照が循環するためである。
+- 型としてしか使わないクラスは、ファイル単独の scriptc の検査で落ちる。該当するファイルには副作用だけの import を足した（計画書 4 章の表）。
+- テストの期待値は変えていない。内部を直接見るテストは、部品を探す補助関数（`tests/internals.ts` の `associationInternals`）を通すようにした。
+
+| 検証 | 結果 |
+| --- | --- |
+| `type`、`sans-io:check`、`test:sans-io`、`sans-io:scriptc`（248 件）、`native:check`、`native:smoke`（C・Rust・Kotlin、SCTP あり） | 成功 |
+| `packages/sctp` の全テスト（`--retry=0`、3,236 件）、sctp の `pbt:deep` | 成功 |
+| `associationOps` 10,000 シード、`associationOracle`（分割前の実装との比較）20,000 シード、`sctpInterop` 4,000 シード | 失敗 0 件 |
+| `test:small` | 1 回目は `import-test` だけ失敗（公開する型定義が、`@internal` で消える `SctpPacketKind` を参照していた）。直した後に `import-test` の `test:ci` と `test:types` を実行し、成功。`test:small` 全体は再実行していない |
+| `test:interop-develop`（161 件）、`npm run e2e`（137 件）、`doc:check` | 成功 |
+| `compare.ts`（既定の設定、`CONTROL=1`、7 回、分割の直前 `79309e385` との比較） | dc-small 99.81 → 98.62 µs / 件（-1.2%、同じコードの差 -1.9%）、dc-bulk 40.59 → 38.82 ms / MB（-4.4%、同じコードの差 -3.8%）。悪化はない |
+
+`test:interop-develop`、`e2e`、`doc:check`、`compare.ts` は型定義の修正の前に実行した。その後の変更は `sctp.ts` の `@internal` のコメント 1 行と文書だけである。
+
+実行していないこと: Swift の smoke、`native:package -- android`、`native:bench`、`rtp` の `test:browser`、`examples`。

@@ -19,7 +19,7 @@ Instructions for coding agents working in `native/` and `tools/native/`.
 7. Pin Rust dependencies exactly, commit `Cargo.lock`, and list a new license in `README.md`.
 8. Write tests as Arrange / Act / Assert with Japanese Act / Assert comments.
 9. What `NodeTurnServer` adds around the protocol belongs in the slice when every host needs it (e.g. stream padding), else in `rust/src/server.rs`. Extend `tests/pbt/turnNodeHost`, which compares the two hosts, on IPv4 and IPv6. Addresses go through `TurnSession.address` in the slice, because the protocol compares them as text; `tests/pbt/turnAddress` covers the forms.
-10. The SCTP slice runs the association of `packages/sctp/src/sctp.ts`, which `werift-sctp` uses too. Fix the protocol there; `slices/sctp.mts` maps types, IDs and errors only. `tests/pbt/sctpInterop` connects it to the JavaScript `SCTP`, `rust/tests/sctp.rs` two of them.
+10. The SCTP slice runs the association of `packages/sctp/src/sctp.ts` (its parts are in `src/association/`), which `werift-sctp` uses too. Fix the protocol there; `slices/sctp.mts` maps types, IDs and errors only. `tests/pbt/sctpInterop` connects it to the JavaScript `SCTP`, `rust/tests/sctp.rs` two of them.
 11. Run sessions that outlive a call on a worker of `rust/src/pool.rs`, never on a thread of their own: an ended thread leaves its instance behind. A new kind of session implements `Session` and `Hooks` (`rust/src/worker.rs`); it does a bounded amount of work per turn and never calls the library with a lock of the worker, the pool or its hooks held, because the trap handler takes them.
 12. Tests that trap use a `WorkerPool` of their own: a trap in the default pool ends the sessions of other tests.
 

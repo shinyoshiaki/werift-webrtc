@@ -57,7 +57,7 @@
 | DataChannel の CPU 削減 | 1bf45505 | 220 件（+2） | sctp `bundle.ts`（バンドリングの純粋な計算）と ice `internal/stunKeyCache.ts` を、マーカー付きで新設。SRTP の provider に鍵の取り込みと HMAC-SHA1 を追加（3.2） |
 | 第 6 段階 | 93a5c1ff | 223 件（+3） | ネイティブライブラリの基盤と、最初の 2 つの縦切り（8 章、`native/README.md`）。<br>・N1: 製品 facade、生成器、C と Rust、TURN / STUN server<br>・W1: dtls `alert.ts`、`record/builder.ts`、`record/receive.ts`<br>・7-N2: UDP の I/O、Kotlin と Swift、Android の AAR と iOS の script<br>・7-N3: SRTP / SRTCP（rtp の「計画」「確定」と Rust の暗号） |
 | ワーカープール | c0308a14 | 225 件（+2） | common の `crc.ts` から `crc32c.ts` と `crcCore.ts` を分け、`isIPv4` / `isIPv6` を文字の走査にした（ネイティブの instance に残るメモリの削減、8.2）。`crc32c.ts` は、使わない archive に表を作らせないために、Sans-I/O barrel に入れていない |
-| 第 7 段階 | f2bd4c2e | 229 件（+4） | SCTP の縦切り（7-N6、8 章）。<br>・sctp `chunk.ts` と `sctp.ts`。`sctp.ts` は `SctpAssociation`（状態機械。timer と送信を持たない）になり、JS の公開クラス `SCTP` は `socket.ts`（I/O だけ）に移した。ネイティブと JS は同じ状態機械を使う<br>・ネイティブの `werift_sctp_*` と Rust の `SctpSession`<br>・`sans-io:scriptc` に実行の検査を追加（1 章）。`FifoQueue` はクラスの要素でも動くようにした（4.6）<br>・ice `connectivityCheck.ts` と webrtc `media/rtpHeaderExtensionMode.ts`（facade から呼ぶだけで通った） |
+| 第 7 段階 | f2bd4c2e | 248 件（+23） | SCTP の縦切り（7-N6、8 章）。<br>・sctp `chunk.ts` と `sctp.ts`。`sctp.ts` は `SctpAssociation`（状態機械。timer と送信を持たない）になり、JS の公開クラス `SCTP` は `socket.ts`（I/O だけ）に移した。ネイティブと JS は同じ状態機械を使う<br>・`SctpAssociation` の部品を `packages/sctp/src/association/` の 19 ファイルに分けた（構成は `packages/sctp/README.md`）<br>・ネイティブの `werift_sctp_*` と Rust の `SctpSession`<br>・`sans-io:scriptc` に実行の検査を追加（1 章）。`FifoQueue` はクラスの要素でも動くようにした（4.6）<br>・ice `connectivityCheck.ts` と webrtc `media/rtpHeaderExtensionMode.ts`（facade から呼ぶだけで通った） |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -71,9 +71,9 @@
 - DTLS の `createAlertRecord` の引数を、使うメンバーだけの interface に広げた。
 - sctp `chunk.ts` のクラスで、継承したフィールドの再宣言をやめ、型を直した。これらは werift-sctp の entry から export していないので、影響するのは `lib/` のファイルを直接読む使い方だけである。
 
-### 2.2 現状の件数（2026-12-26、第 7 段階の後、`npm run sans-io:inventory`）
+### 2.2 現状の件数（2026-12-28、第 7 段階の後、`npm run sans-io:inventory`）
 
-`packages/*/src` には 482 件のファイルがある。マーカー付きは 229 件で、パッケージ別には common 12、dtls 64、ice 23、ice-server 10、rtp 76、sctp 6、webrtc 38 になる。未マーカーは 253 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 247 件である。
+`packages/*/src` には 501 件のファイルがある。マーカー付きは 248 件で、パッケージ別には common 12、dtls 64、ice 23、ice-server 10、rtp 76、sctp 25、webrtc 38 になる。未マーカーは 253 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 247 件である。
 
 製品コード 247 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。さらに webrtc の `negotiation/unsupportedMedia.ts` で C が 1 件増えた。第 7 段階で A が 3 件（`chunk.ts`、`connectivityCheck.ts`、`rtpHeaderExtensionMode.ts`）減った。D は、`sctp.ts` が抜けて `socket.ts` が入ったので変わらない。
 
@@ -200,7 +200,7 @@ facade は provider に facade 内の鍵付き XOR（AES ではない）を渡�
 | `Partial<…>` の値（プロパティの読み取り、引数） | SC1090 / SC2009 / SC2001 | 元の型（`RTCRtpCodec` など）や明示した型で受ける |
 | generic class の型引数に `undefined` を明示する | SC1090 | 使わない型引数は `unknown` にする |
 | 関数を持つ object（`binaryData` の `DataType`）を、再帰的な union や `unknown` の変数で受ける | coverage は通るが `--lib` で SC4005 | generic の型引数（`<S extends TypeOrSchema>`）で受ける |
-| `import type` しただけのクラスを、引数・field・Map の値の型に使う | SC2001 / SC2009 | 構造的な型にするか、実行時に import する。値を `as` で cast するだけなら通る（`internal/checkMessages.ts` の `isRoleConflict`） |
+| `import type` しただけのクラスを、引数・field・Map の値の型に使う | SC2001 / SC2009 | 構造的な型にするか、実行時に import する。型としてしか使わないと、`type` を外しただけでは import が消えて通らないので、`import "./context";` のような副作用だけの import を足す（sctp `association/`）。値を `as` で cast するだけなら通る（`internal/checkMessages.ts` の `isRoleConflict`） |
 | I/O を持つクラス型（`DtlsContext`、`Message`、`RTCRtpReceiver`、`RTCRtpTransceiver`、`RTCRtpCodecParameters`、SDP の `GroupDescription` など）を、引数や field に持つ | SC2009 / SC2001 | 必要な値だけを受け取る形にするか、構造的な interface / generics で受ける。元のクラスがその interface を構造的に満たせば、呼び出し側は変えずに済む（dtls `record/builder.ts` / `alert.ts` で coverage と `tsc` を試作して確認、2026-12-20） |
 | マーカー付きの `Message`（ice `stun/message.ts`）を class field の型にする（`response?: Message`、`response: Message`） | SC2009（`'appendRawAttribute().appendRawAttribute' … return type 'Message' does not compile`）。`import type` を実行時の import に変えても同じ | 関数の引数の型なら通る（`internal/checkMessages.ts`）。field には必要な値だけを持たせる（6.2 の 7-N4 で確かめる。2026-12-20 の試作） |
 

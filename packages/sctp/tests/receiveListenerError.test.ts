@@ -218,7 +218,7 @@ describe("SCTP receive / T3 error handling", () => {
       });
       const internal = internalsOf(sctp);
       const { association } = sctp as any;
-      vi.spyOn(association, "receiveDataChunk").mockImplementation(() => {
+      vi.spyOn(internal, "receiveDataChunk").mockImplementation(() => {
         throw new Error("chunk failed");
       });
       const chunks = [

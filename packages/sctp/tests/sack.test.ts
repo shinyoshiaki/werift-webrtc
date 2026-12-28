@@ -19,9 +19,9 @@ import {
  * end of the event-loop turn. Bundling with DATA is in bundling.test.ts.
  */
 describe("SACK frequency", () => {
-  /** SCTP_PACKET_SACKS in src/sctp.ts */
+  /** SCTP_PACKET_SACKS in src/association/receiver.ts */
   const PACKET_SACKS = 2000;
-  /** SCTP_PACKET_SACKS_AFTER_LOSS in src/sctp.ts */
+  /** SCTP_PACKET_SACKS_AFTER_LOSS in src/association/receiver.ts */
   const PACKET_SACKS_AFTER_LOSS = 200;
 
   afterEach(() => {

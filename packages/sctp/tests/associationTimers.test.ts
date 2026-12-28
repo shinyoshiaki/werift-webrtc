@@ -10,6 +10,7 @@ import {
 import { SCTP_STATE } from "../src/const";
 import type { SctpAssociation, SctpEvent } from "../src/sctp";
 import { SCTP } from "../src/socket";
+import { associationInternals } from "./internals";
 import {
   createAssociationPair,
   createMockSctp,
@@ -214,7 +215,7 @@ describe("sctp association timers and lifecycle", () => {
     const { client, drain, receive } = createAssociationPair();
     client.association.start(5000);
     drain(client);
-    const tag = (client.association as any).localVerificationTag;
+    const tag = associationInternals(client.association).localVerificationTag;
     const forward = new ForwardTsnChunk(0, undefined);
     forward.cumulativeTsn = 7;
 
@@ -222,7 +223,9 @@ describe("sctp association timers and lifecycle", () => {
     receive(client, serializePacket(5000, 5000, tag, forward));
 
     // Assert: 数え始める TSN はまだない
-    expect((client.association as any).lastReceivedTsn).toBeUndefined();
+    expect(
+      associationInternals(client.association).lastReceivedTsn,
+    ).toBeUndefined();
   });
 
   test("every INIT ACK before the association is up announces the same Initial TSN", () => {
@@ -272,7 +275,7 @@ describe("sctp association timers and lifecycle", () => {
       const chunk = new DataChunk(0x06, undefined);
       chunk.tsn = 7;
       chunk.userData = Buffer.from("x");
-      const tag = (end.association as any).localVerificationTag;
+      const tag = associationInternals(end.association).localVerificationTag;
       const packet = serializePacket(5000, 5000, tag, chunk);
 
       // Act: 分割の先頭の DATA が 2 回届く
@@ -281,7 +284,7 @@ describe("sctp association timers and lifecycle", () => {
         receive(end, packet);
         receive(end, packet);
       }).not.toThrow();
-      expect((end.association as any).inboundStreams.size).toBe(0);
+      expect(associationInternals(end.association).inboundStreams.size).toBe(0);
     },
   );
 

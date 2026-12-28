@@ -1,4 +1,4 @@
-import { readFileSync } from "fs";
+import { readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { describe, expect, test } from "vitest";
 
@@ -66,5 +66,45 @@ describe("the SCTP I/O layer", () => {
 
     // Assert: 実行時に読むものだけが残る
     expect(modules).toEqual(["./chunk", "./d", "./e", "./f", "./g"]);
+  });
+});
+
+describe("the parts of the association", () => {
+  const directory = join(__dirname, "../src/association");
+
+  /** The modules of `src/association/` a file refers to, types included. */
+  const partsUsedBy = (file: string) =>
+    [
+      ...readFileSync(join(directory, file), "utf8").matchAll(
+        /\bfrom\s+"([^"]+)"/g,
+      ),
+    ].map(([, from]) => from);
+
+  test("refer to each other one way only, and never to the association", () => {
+    // Arrange: 部品ごとの参照先（型だけの import を含む）
+    const uses = new Map(
+      readdirSync(directory).map((file) => [
+        file.replace(/\.ts$/, ""),
+        partsUsedBy(file),
+      ]),
+    );
+
+    // Act: ほかの部品への参照をたどり、自分に戻る経路を集める
+    const cycles: string[] = [];
+    const visit = (part: string, path: string[]) => {
+      if (path.includes(part)) {
+        cycles.push([...path, part].join(" -> "));
+        return;
+      }
+      for (const from of uses.get(part) ?? []) {
+        if (from.startsWith("./")) visit(from.slice(2), [...path, part]);
+      }
+    };
+    for (const part of uses.keys()) visit(part, []);
+
+    // Assert: 集め方が空振りしておらず、循環も本体への参照もない（ネイティブでは参照の循環が解放されない）
+    expect(uses.get("transmission")).toContain("./sender");
+    expect(cycles).toEqual([]);
+    expect([...uses.values()].flat()).not.toContain("../sctp");
   });
 });
