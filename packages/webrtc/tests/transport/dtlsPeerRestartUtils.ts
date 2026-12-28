@@ -50,7 +50,8 @@ export const connectedMediaAndDataPeers = async () => {
   const [client, server] =
     dtls1.role === "client" ? [dtls1, dtls2] : [dtls2, dtls1];
   let sequenceNumber = 0;
-  const sendRtp = async (count: number) => {
+  const sendRtp = async (count: number, from = sequenceNumber) => {
+    sequenceNumber = from;
     for (let i = 0; i < count; i++) {
       track.writeRtp(
         new RtpPacket(

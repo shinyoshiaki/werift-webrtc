@@ -273,6 +273,40 @@ describe("ReceiverTWCC", () => {
     expect(received).toEqual([100, 100 + 0x8000, 100]);
   });
 
+  test.each([3, 60000])(
+    "SRTP の鍵が入れ替わったら、どの番号 (%i) からの再開でも報告を続ける",
+    (restart) => {
+      // Arrange: 鍵を入れ替える前に 30000, 30001 を受信する
+      const { rx, dtls } = makeReceiver();
+      const transport = dtls as { srtp?: object } & typeof dtls;
+      transport.srtp = {};
+      rx.handleTWCC(30000);
+      rx.handleTWCC(30001);
+
+      // Act: 相手が DTLS を張り直し、別の番号から続ける
+      transport.srtp = {};
+      rx.handleTWCC(restart);
+      rx.handleTWCC(restart + 1);
+      (rx as any).sendTWCC();
+
+      // Assert: 前の分を先に報告し、再開後は欠落なしで報告する
+      expect(
+        sentFeedbacks(dtls).map((f) =>
+          f.packetResults.map((r) => [r.sequenceNumber, r.received]),
+        ),
+      ).toEqual([
+        [
+          [30000, true],
+          [30001, true],
+        ],
+        [
+          [restart, true],
+          [restart + 1, true],
+        ],
+      ]);
+    },
+  );
+
   test("同一 DTLS の interleaved TSN は PacketNotReceived にしない", async () => {
     // Arrange: BUNDLE audio/video が TSN を交互に使う
     const dtls = {

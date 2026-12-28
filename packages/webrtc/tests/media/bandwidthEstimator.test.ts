@@ -25,6 +25,7 @@ import {
   TWCC_REFERENCE_TIME_MOD,
   TWCC_REFERENCE_TIME_UNIT_MS,
 } from "../../src";
+import { milliTime } from "../../src/utils";
 import { createRtpPacket } from "../fixture";
 import { bitrateAt, type GccLink, runGccSimulation } from "./gccSimulation";
 import {
@@ -1063,9 +1064,9 @@ describe("media/sender bandwidth estimator", () => {
 
     test("使用済み estimator の再注入で reset され履歴が残らない", async () => {
       // Arrange: 一度 TWCC を処理して availableBitrate を立てる
-      // （送信 sender の process は壁時計で呼ぶので、送信時刻も壁時計にする）
+      // （送信時刻は、送信側の process と同じ milliTime で作る）
       const gcc = new GccBandwidthEstimator(300_000);
-      const t0 = Date.now();
+      const t0 = milliTime();
       for (let i = 0; i < 20; i++) {
         gcc.rtpPacketSent(sent(i + 1, 800, t0 + i * 20));
       }
@@ -1184,8 +1185,8 @@ describe("media/sender bandwidth estimator", () => {
       const gcc = new GccBandwidthEstimator(300_000);
       const { sender, dtls } = await prepareConnectedSender(gcc);
       startGccProbing(gcc);
-      // 送信時刻は GCC の clock（epoch ms）と同じ domain にする
-      const t0 = Date.now();
+      // 送信時刻は GCC の既定の clock と同じ milliTime で作る
+      const t0 = milliTime();
       gcc.rtpPacketSent(sent(1, 200, t0, { isProbation: true }));
       gcc.rtpPacketSent(sent(2, 200, t0 + 10, { isProbation: true }));
       expect(twccHistoryOf(gcc).size).toBeGreaterThan(0);

@@ -6,19 +6,15 @@ ide:
   dock: right
   baseCommit: "b37da4f700cdf621914b9f702703e626c9fcbc66"
   lineBase:
-    ".": "c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/src/media/receiver/statistics.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/src/media/rtpReceiver.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/tests/media/receiverTwcc.test.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/tests/media/rtpReceiver.test.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/tests/media/statistics.test.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/tests/media/twccTestUtils.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/tests/pbt/receiver/receiverProperty.test.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/rtp/src/rtcp/rr.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/src/media/sender/senderStats.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/webrtc/src/utils.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
-    "packages/rtp/tests/pbt/receptionReport/receptionReportProperty.test.ts": "working@c058f8be31cd0ef414dc0664559d877281cc977f"
+    ".": "3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/src/media/receiver/receiverTwcc.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/src/media/receiver/statistics.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/src/media/rtpReceiver.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/tests/media/receiverTwcc.test.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/tests/media/rtpReceiver.test.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/tests/media/statistics.test.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
+    "packages/webrtc/tests/transport/dtlsPeerRestart.test.ts": "working@3d71d087539b021d4566ca2bf8fbbfede651f389"
 ---
 # RTP 受信の改善と jitter 折り返し修正（#992〜#995、#997）
 
@@ -85,10 +81,10 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 </style>
 <svg class="fig" viewBox="0 0 720 215" role="img" aria-label="jitter 計算の変更前と変更後">
   <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:78" tabindex="0"><rect x="10" y="80" width="160" height="44" rx="6"/><text x="20" y="98">① 間隔の差</text><text x="20" y="114">statistics.ts:78</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:82" tabindex="0"><rect x="220" y="20" width="150" height="44" rx="6"/><text x="230" y="38">② 32 bit 化</text><text x="230" y="54">statistics.ts:82</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:84" tabindex="0"><rect x="420" y="80" width="150" height="44" rx="6"/><text x="430" y="98">③ 蓄積</text><text x="430" y="114">statistics.ts:84</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:115" tabindex="0"><rect x="420" y="150" width="150" height="44" rx="6"/><text x="430" y="168">④ 読み出し</text><text x="430" y="184">statistics.ts:115</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:97" tabindex="0"><rect x="10" y="80" width="160" height="44" rx="6"/><text x="20" y="98">① 間隔の差</text><text x="20" y="114">statistics.ts:97</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:101" tabindex="0"><rect x="220" y="20" width="150" height="44" rx="6"/><text x="230" y="38">② 32 bit 化</text><text x="230" y="54">statistics.ts:101</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:103" tabindex="0"><rect x="420" y="80" width="150" height="44" rx="6"/><text x="430" y="98">③ 蓄積</text><text x="430" y="114">statistics.ts:103</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:154" tabindex="0"><rect x="420" y="150" width="150" height="44" rx="6"/><text x="430" y="168">④ 読み出し</text><text x="430" y="184">statistics.ts:154</text></g>
   <path class="removed" d="M170 112H420" marker-end="url(#a1)"/>
   <text x="180" y="132">そのまま蓄積（一周で約 2^32）</text>
   <path class="added" d="M90 80V42H220" marker-end="url(#a1)"/>
@@ -103,13 +99,13 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 変更前は、値が 32 bit を超える箇所が 2 つありました。timestamp の一周が約 2^32 の差として蓄積値に入り、その蓄積値を `>> 4` が符号付き 32 bit として読むため、負になっていました。
 
-① 「到着間隔」と「timestamp の間隔」の差を求めます。両者は同じ単位（tick）なので、揺らぎがなければ 0 です。[packages/webrtc/src/media/receiver/statistics.ts:78](review-diff:packages/webrtc/src/media/receiver/statistics.ts:78)
+① 「到着間隔」と「timestamp の間隔」の差を求めます。両者は同じ単位（tick）なので、揺らぎがなければ 0 です。[packages/webrtc/src/media/receiver/statistics.ts:97](review-diff:packages/webrtc/src/media/receiver/statistics.ts:97)
 
-② その差を `| 0` で符号付き 32 bit に収めます。timestamp が一周した分の 2^32 がここで消えます。[packages/webrtc/src/media/receiver/statistics.ts:82](review-diff:packages/webrtc/src/media/receiver/statistics.ts:82)
+② その差を `| 0` で符号付き 32 bit に収めます。timestamp が一周した分の 2^32 がここで消えます。[packages/webrtc/src/media/receiver/statistics.ts:101](review-diff:packages/webrtc/src/media/receiver/statistics.ts:101)
 
-③ 差の絶対値を蓄積値 `jitter_q4`（jitter の 16 倍）に加え、1/16 ずつ減衰させます。蓄積値は最大で約 2^35 になるので、`>> 4` ではなく除算を使います。[packages/webrtc/src/media/receiver/statistics.ts:84](review-diff:packages/webrtc/src/media/receiver/statistics.ts:84)
+③ 差の絶対値を蓄積値 `jitter_q4`（jitter の 16 倍）に加え、1/16 ずつ減衰させます。蓄積値は最大で約 2^35 になるので、`>> 4` ではなく除算を使います。[packages/webrtc/src/media/receiver/statistics.ts:103](review-diff:packages/webrtc/src/media/receiver/statistics.ts:103)
 
-④ 読み出すときも除算します。結果は 0〜2^31 で、RR の欄に必ず収まります。[packages/webrtc/src/media/receiver/statistics.ts:115](review-diff:packages/webrtc/src/media/receiver/statistics.ts:115)
+④ 読み出すときも除算します。結果は 0〜2^31 で、RR の欄に必ず収まります。[packages/webrtc/src/media/receiver/statistics.ts:154](review-diff:packages/webrtc/src/media/receiver/statistics.ts:154)
 
 変更前後のコードに同じ入力を与えた実測値です。
 
@@ -129,7 +125,7 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 - 差がちょうど 2^31: [packages/webrtc/tests/media/statistics.test.ts:145](review-diff:packages/webrtc/tests/media/statistics.test.ts:145)
 - 桁あふれのない BigInt の計算と毎回照合する PBT（ランダム入力のテスト）: [packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:58](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:58)
 
-**差分の読み順**: [statistics.ts:78](review-diff:packages/webrtc/src/media/receiver/statistics.ts:78) → [statistics.ts:115](review-diff:packages/webrtc/src/media/receiver/statistics.ts:115) → [statistics.test.ts:72](review-diff:packages/webrtc/tests/media/statistics.test.ts:72) → [PBT の参照モデル:27](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:27) → [suites.ts:431](review-diff:packages/webrtc/tests/pbt/suites.ts:431)
+**差分の読み順**: [statistics.ts:97](review-diff:packages/webrtc/src/media/receiver/statistics.ts:97) → [statistics.ts:154](review-diff:packages/webrtc/src/media/receiver/statistics.ts:154) → [statistics.test.ts:72](review-diff:packages/webrtc/tests/media/statistics.test.ts:72) → [PBT の参照モデル:27](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:27) → [suites.ts:431](review-diff:packages/webrtc/tests/pbt/suites.ts:431)
 
 ## 2章 TWCC の未報告パケットをカウンタで数える（#993）
 
@@ -150,9 +146,9 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 </style>
 <svg class="fig" viewBox="0 0 700 185" role="img" aria-label="未報告パケットの数え方の変更前と変更後">
   <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:177" tabindex="0"><rect x="10" y="56" width="180" height="44" rx="6"/><text x="20" y="74">① 受信を登録</text><text x="20" y="90">receiverTwcc.ts:177</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:180" tabindex="0"><rect x="270" y="56" width="170" height="44" rx="6"/><text x="280" y="74">② 11 件に達した？</text><text x="280" y="90">receiverTwcc.ts:180</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:195" tabindex="0"><rect x="520" y="56" width="170" height="44" rx="6"/><text x="530" y="74">③ 送って空にする</text><text x="530" y="90">receiverTwcc.ts:195</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:197" tabindex="0"><rect x="10" y="56" width="180" height="44" rx="6"/><text x="20" y="74">① 受信を登録</text><text x="20" y="90">receiverTwcc.ts:197</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:200" tabindex="0"><rect x="270" y="56" width="170" height="44" rx="6"/><text x="280" y="74">② 11 件に達した？</text><text x="280" y="90">receiverTwcc.ts:200</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:215" tabindex="0"><rect x="520" y="56" width="170" height="44" rx="6"/><text x="530" y="74">③ 送って空にする</text><text x="530" y="90">receiverTwcc.ts:215</text></g>
   <path class="removed" d="M100 56V28H355V56" marker-end="url(#a2)"/>
   <text x="120" y="20">毎回すべてのキーを列挙</text>
   <path class="added" d="M190 78H270" marker-end="url(#a2)"/>
@@ -165,15 +161,15 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
   <line class="added" x1="270" y1="174" x2="294" y2="174"/><text x="300" y="178">足した経路</text>
 </svg>
 
-① まだ登録されていない番号のときだけ 1 を足します。同じ番号が重複して届いても増えません。[packages/webrtc/src/media/receiver/receiverTwcc.ts:177](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:177)
+① まだ登録されていない番号のときだけ 1 を足します。同じ番号が重複して届いても増えません。[packages/webrtc/src/media/receiver/receiverTwcc.ts:197](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:197)
 
-② カウンタが 10 を超えたら feedback を送ります。変更前はここで `Object.keys(...).length` を計算していました。[packages/webrtc/src/media/receiver/receiverTwcc.ts:180](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:180)
+② カウンタが 10 を超えたら feedback を送ります。変更前はここで `Object.keys(...).length` を計算していました。[packages/webrtc/src/media/receiver/receiverTwcc.ts:200](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:200)
 
-③ 登録を空にするのと同時にカウンタも 0 に戻します。100 ms ごとの定期送信も同じ箇所を通るので、ずれません。[packages/webrtc/src/media/receiver/receiverTwcc.ts:195](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:195)
+③ 登録を空にするのと同時にカウンタも 0 に戻します。100 ms ごとの定期送信も同じ箇所を通るので、ずれません。[packages/webrtc/src/media/receiver/receiverTwcc.ts:215](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:215)
 
 **確認方法**: 重複、番号の折り返し、途中の定期送信をまとめて確かめます。[packages/webrtc/tests/media/receiverTwcc.test.ts:34](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:34)
 
-**差分の読み順**: [receiverTwcc.ts:125](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:125) → [receiverTwcc.ts:177](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:177) → [receiverTwcc.ts:195](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:195)
+**差分の読み順**: [receiverTwcc.ts:126](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:126) → [receiverTwcc.ts:197](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:197) → [receiverTwcc.ts:215](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:215)
 
 ## 3章 TWCC の到着時刻の誤差をためない（#997）
 
@@ -194,9 +190,9 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 </style>
 <svg class="fig" viewBox="0 0 700 205" role="img" aria-label="delta の測り方の変更前と変更後">
   <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:231" tabindex="0"><rect x="10" y="70" width="170" height="44" rx="6"/><text x="20" y="88">① 到着時刻</text><text x="20" y="104">receiverTwcc.ts:231</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:232" tabindex="0"><rect x="265" y="70" width="170" height="44" rx="6"/><text x="275" y="88">② delta に丸める</text><text x="275" y="104">receiverTwcc.ts:232</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:235" tabindex="0"><rect x="520" y="70" width="170" height="44" rx="6"/><text x="530" y="88">③ 復元時刻</text><text x="530" y="104">receiverTwcc.ts:235</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:251" tabindex="0"><rect x="10" y="70" width="170" height="44" rx="6"/><text x="20" y="88">① 到着時刻</text><text x="20" y="104">receiverTwcc.ts:251</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:252" tabindex="0"><rect x="265" y="70" width="170" height="44" rx="6"/><text x="275" y="88">② delta に丸める</text><text x="275" y="104">receiverTwcc.ts:252</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:255" tabindex="0"><rect x="520" y="70" width="170" height="44" rx="6"/><text x="530" y="88">③ 復元時刻</text><text x="530" y="104">receiverTwcc.ts:255</text></g>
   <path class="removed" d="M95 70V38H350V70" marker-end="url(#a3)"/>
   <text x="110" y="30">直前の到着との差を切り捨て</text>
   <path class="added" d="M180 92H265" marker-end="url(#a3)"/>
@@ -210,11 +206,11 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 送信側は delta を足し合わせて到着時刻を復元します。変更前は delta を 1 つずつ切り捨てていたため、捨てた端数が後のパケットにも残り、復元した時刻が遅れていきました。
 
-① 到着時刻を、feedback の基準時刻（64 ms 単位）からの経過 µs に直します。[packages/webrtc/src/media/receiver/receiverTwcc.ts:231](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:231)
+① 到着時刻を、feedback の基準時刻（64 ms 単位）からの経過 µs に直します。[packages/webrtc/src/media/receiver/receiverTwcc.ts:251](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:251)
 
-② 送信側が復元している時刻との差を delta にします。差は tick 単位の四捨五入で求めます。16 bit に収まらない差なら、ここで feedback を区切ります（5章）。[packages/webrtc/src/media/receiver/receiverTwcc.ts:232](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:232)
+② 送信側が復元している時刻との差を delta にします。差は tick 単位の四捨五入で求めます。16 bit に収まらない差なら、ここで feedback を区切ります（5章）。[packages/webrtc/src/media/receiver/receiverTwcc.ts:252](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:252)
 
-③ 丸めた後の delta を足し、送信側と同じ復元時刻を持ちます。今回の丸め誤差は次の delta で打ち消されます。[packages/webrtc/src/media/receiver/receiverTwcc.ts:235](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:235)
+③ 丸めた後の delta を足し、送信側と同じ復元時刻を持ちます。今回の丸め誤差は次の delta で打ち消されます。[packages/webrtc/src/media/receiver/receiverTwcc.ts:255](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:255)
 
 249 µs 間隔で 5 個届いた場合の実測値（µs）です。
 
@@ -261,7 +257,7 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 - その入力（250 µs 未満から 8.19 秒超の間隔、欠番、並べ替え、重複）: [packages/webrtc/tests/pbt/receiver/generator.ts:110](review-diff:packages/webrtc/tests/pbt/receiver/generator.ts:110)
 - 利用者向けの説明: [packages/webrtc/README.md:559](review-diff:packages/webrtc/README.md:559)
 
-**差分の読み順**: [receiverTwcc.ts:18](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:18) → [receiverTwcc.ts:226](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:226) → [receiverTwcc.ts:231](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:231) → [receiverTwcc.test.ts:207](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:207)
+**差分の読み順**: [receiverTwcc.ts:19](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:19) → [receiverTwcc.ts:246](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:246) → [receiverTwcc.ts:251](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:251) → [receiverTwcc.test.ts:207](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:207)
 
 ## 4章 RTP ヘッダーの構築と SRTP 受信（#992 / #995）
 
@@ -307,21 +303,25 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 | 送信待ちの間に 16 bit の番号が一周して重なると、TWCC で 1 件が報告されない | 一周分を含めた拡張番号で管理する |
 | 送信待ちの 1 回分の中で約 8.19 秒を超えて空くと、delta が打ち切られる | そこで feedback を区切り、新しい基準時刻で次を始める |
 | 受信 SSRC が 32 本以上になると、5 bit の件数欄があふれて RR を読めない | 31 個ずつの RR に分け、1 つずつ別の datagram で送る |
-| 32,768 個以上続けて失うと「遅れて届いた」と扱われ、周回数が 1 つ足りなくなる | 3,000 より後ろの番号が 2 個連続したら、新しい位置へ進む |
+| 相手が DTLS を張り直して別の番号から再開すると、統計、NACK、TWCC が古い番号を基準にし続ける | SRTP の鍵が変わった後の最初のパケットを、新しい位置として扱う |
+| 鍵が同じまま、大きく後ろの番号から再開すると、追いつくまで RR の番号が止まる | 3,000 より後ろの番号が 2 個連続したら、新しい位置として扱う |
 | DLSR（最後の SR からの経過時間）が、システム時刻の補正でずれる | SR の受信時刻を単調時計で記録する |
 | ペーサー、probe、帯域推定の時計も、システム時刻の補正で動く | 単調時計から作った epoch ミリ秒を使う |
 | 負の累積損失（重複が損失より多い）を、−1 なら 16,777,215 と読む | 符号付き 24 bit として読み書きする |
 | 4 GiB を超えて送ると SR の octet count が 32 bit を超え、以後 SR が送られない | SR の値だけ 32 bit で一周させる。`bytesSent` は制限しない |
 | GCC の `updatePacketsLost` の損失率が、2^23 個の損失であふれる | シフトをやめて乗算にした |
 
-長い欠落の例です。番号 100 を受信した後、40100 から 70000 まで続けて受信します。
+番号 20000〜20099 を受信した後、相手が DTLS を張り直して 5000 から再開した例です。
 
-| 受信 | 変更前の `highestSequence` | 修正後 |
+| 機能 | 変更前 | 修正後 |
 | --- | --- | --- |
-| 100 | 100 | 100 |
-| 40100（1 個目） | 100 | 100（遅れた 1 個と区別できないので待つ） |
-| 40101（2 個目） | 100 | 40101 |
-| 70000 まで | **4464** | 70000 |
+| RR の `highestSequence` | 20099 のまま止まる | 一周分を足した 70536 から進み、後退しない |
+| RR の累積損失 | 0 | 0（跳んだ番号は送られていないので、損失に数えない） |
+| jitter | 更新が止まる | 跳んだ timestamp を除いて更新を続ける |
+| 再開後の欠落の NACK | 送られない | 送られる |
+| TWCC feedback（TWCC も後ろの番号から再開した場合） | 追いつくまで送られない | すぐに送られる |
+
+先の番号から再開した場合、変更前は間の番号をすべて損失と報告していました。
 
 20 秒止まった例では、停止後のパケットの時刻は次のように伝わります（最初のパケットからの ms）。
 
@@ -333,25 +333,28 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 **ソース**
 
-- RR の損失と番号の欄: [packages/webrtc/src/media/receiver/statistics.ts:131](review-diff:packages/webrtc/src/media/receiver/statistics.ts:131)
-- 損失率の計算: [packages/webrtc/src/media/receiver/statistics.ts:110](review-diff:packages/webrtc/src/media/receiver/statistics.ts:110)
-- 拡張番号での管理: [packages/webrtc/src/media/receiver/receiverTwcc.ts:177](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:177)
-- 長い欠落の判定: [packages/webrtc/src/media/receiver/statistics.ts:93](review-diff:packages/webrtc/src/media/receiver/statistics.ts:93)
+- RR の損失と番号の欄: [packages/webrtc/src/media/receiver/statistics.ts:170](review-diff:packages/webrtc/src/media/receiver/statistics.ts:170)
+- 損失率の計算: [packages/webrtc/src/media/receiver/statistics.ts:149](review-diff:packages/webrtc/src/media/receiver/statistics.ts:149)
+- 拡張番号での管理: [packages/webrtc/src/media/receiver/receiverTwcc.ts:197](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:197)
+- 新しい位置への移動: [packages/webrtc/src/media/receiver/statistics.ts:124](review-diff:packages/webrtc/src/media/receiver/statistics.ts:124)
+- 鍵の入れ替わりの検知: 統計と NACK は [packages/webrtc/src/media/rtpReceiver.ts:289](review-diff:packages/webrtc/src/media/rtpReceiver.ts:289)、TWCC は [packages/webrtc/src/media/receiver/receiverTwcc.ts:176](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:176)
+- 後ろの番号が 2 個連続したかの判定: [packages/webrtc/src/media/receiver/statistics.ts:132](review-diff:packages/webrtc/src/media/receiver/statistics.ts:132)
 - 符号付きの累積損失: [packages/rtp/src/rtcp/rr.ts:126](review-diff:packages/rtp/src/rtcp/rr.ts:126)
 - SR の octet count: [packages/webrtc/src/media/sender/senderStats.ts:196](review-diff:packages/webrtc/src/media/sender/senderStats.ts:196)
 - 送信側の時計: [packages/webrtc/src/utils.ts:73](review-diff:packages/webrtc/src/utils.ts:73)
-- feedback を区切る判定: [packages/webrtc/src/media/receiver/receiverTwcc.ts:234](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:234)
-- RR の組み立て: [packages/webrtc/src/media/rtpReceiver.ts:996](review-diff:packages/webrtc/src/media/rtpReceiver.ts:996)
+- feedback を区切る判定: [packages/webrtc/src/media/receiver/receiverTwcc.ts:254](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:254)
+- RR の組み立て: [packages/webrtc/src/media/rtpReceiver.ts:1016](review-diff:packages/webrtc/src/media/rtpReceiver.ts:1016)
 
 **確認方法**
 
-- RR を作って読み戻し、番号を折り返さない参照モデルと比べる PBT: [packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:100](review-diff:packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:100)
+- 実際の SRTP で暗号化・復号したパケットから RR を作り、参照モデル、実際に失った数、到着の揺らぎと比べる PBT（鍵の入れ替え、再開、長い欠落を含む）: [packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:205](review-diff:packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:205)
+- 実際の DTLS 再起動の後に、後ろの番号から再開しても損失と jitter が増えない: [packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:69](review-diff:packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:69)
 - DLSR が時刻の補正に影響されないことの PBT: 同じファイルの `DLSR is the time since the last Sender Report`
 - RR と SR の報告ブロックを往復させる PBT: [packages/rtp/tests/pbt/receptionReport/receptionReportProperty.test.ts:35](review-diff:packages/rtp/tests/pbt/receptionReport/receptionReportProperty.test.ts:35)
 - 70 本の SSRC を 31・31・8 個の RR に分けて送る: [packages/webrtc/tests/media/rtpReceiver.test.ts:103](review-diff:packages/webrtc/tests/media/rtpReceiver.test.ts:103)
 - 実際の送信ループで、損失が上限を超えても RR が送られる: [packages/webrtc/tests/media/rtpReceiver.test.ts:70](review-diff:packages/webrtc/tests/media/rtpReceiver.test.ts:70)
 - 番号の周回: [packages/webrtc/tests/media/statistics.test.ts:172](review-diff:packages/webrtc/tests/media/statistics.test.ts:172)
-- 時計の補正: [packages/webrtc/tests/media/statistics.test.ts:228](review-diff:packages/webrtc/tests/media/statistics.test.ts:228)
+- 時計の補正: [packages/webrtc/tests/media/statistics.test.ts:252](review-diff:packages/webrtc/tests/media/statistics.test.ts:252)
 - 20 秒の停止: [packages/webrtc/tests/media/receiverTwcc.test.ts:233](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:233)
 - 番号の重なり: [packages/webrtc/tests/media/receiverTwcc.test.ts:261](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:261)
 
@@ -361,6 +364,7 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 - **差の全体を 32 bit に収める**: timestamp の間隔だけを収めると、約 6.6 時間（90 kHz）を超える無送信で jitter が負になります。
 - **蓄積値を上限で打ち切らない**: RFC 3550 の計算式どおりの値を保つため、除算に変えるだけにしました。
+- **再開で跳んだ番号は損失に数えない**: RFC 3550 A.1 は統計を初期化し、libwebrtc は跳びを損失から除きます。ここでは、それまでの損失と最大番号を保ったまま、跳びだけを除きます。連続する 2 個で確定する点は両者と同じです。しきい値（RFC は 100、libwebrtc は 50）は、同じ SSRC で遅れて届く再送を誤らないように 3,000 としました。
 - **長い間隔では feedback を分ける**: 打ち切ると誤った時刻が伝わります。分ける方法は libwebrtc と同じです。
 - **損失数の上限は RR だけに付ける**: `getStats()` の `packetsLost` には 24 bit の制限がないためです。
 - **送信側の復元時刻を基準にする**: 直前の到着からの差を四捨五入するだけでは、誤差が同じ向きに続いたときに積み上がります。
@@ -372,12 +376,14 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 - **送信側の帯域推定に渡る値が変わります**（3章）。feedback を送る契機は同じです。1 回分の中で約 8.19 秒を超えて空いたときだけ、feedback が 2 つ以上に分かれます（5章）。
 - **RR の `highestSequence` は 65,535 を超えるようになります**（5章）。RFC 3550 の定義どおりの値です。werift の送信側はこの欄を使っていません。
 - **受信 SSRC が 32 本以上だと、1 回の報告が複数の datagram になります**（5章）。31 本以下では変わりません。
-- **timestamp が大きく跳ぶと、jitter は大きな正の値になります**（1章）。負にはならず、その後 1/16 ずつ減衰します。
+- **公開している `milliTime()` は、システム時刻の補正に追従しなくなります**（5章）。独自の推定器で `sendingAtMs` を `Date.now()` と比べている場合は、`milliTime()` に替える必要があります。
+- **番号は続いたまま timestamp だけが大きく跳ぶと、jitter は大きな正の値になります**（1章）。負にはならず、その後 1/16 ずつ減衰します。
 - **`jitter_q4` は 32 bit を超えることがあります**。この値を直接読むコードがあれば影響を受けます。
 
 **ほかの制限**
 
-- **約 62,500 個以上続く欠落は、数え漏れることがあります**（5章）。16 bit の番号だけでは、少し遅れて届いたパケットと区別できないためです。
+- **32,768 個以上続く本当の欠落は、損失に数えません**（5章）。再開と区別できないためです。最大番号が追いつくのは、SRTP の番号が最初の 1 周にある間だけです。それ以降の大きな前進は SRTP（RFC 3711 の番号推定）が捨てるので、統計には届きません。develop でも同じです。
+- **鍵が同じまま先の番号へ跳ぶ再開は、これまでどおり損失に数えます**。本当の欠落と区別できないためです。
 - **DTLS の準備時間、SPED、SCTP の `maxPacketLifeTime` は `Date.now()` のままです**。RTP / RTCP とは別の処理なので、このチケットでは変えていません。
 - **`extensionInfo` に直接書き込んだ分は、11 件の判定に数えられません**。定期送信では報告されます。通常の受信は `handleTWCC` を通るので影響しません。
 
@@ -388,15 +394,15 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 | 対象 | 結果 |
 | --- | --- |
 | `type`、`sans-io:check`、`test:sans-io`、`sans-io:scriptc`、`native:check`、`build`、import-test の `test:types`、`test:sim` | 成功 |
-| `packages/webrtc` のテスト（固定版の WPT を取得した状態） | 8098 件成功、218 件スキップ |
+| `packages/webrtc` のテスト（固定版の WPT を取得した状態） | 8106 件成功、218 件スキップ |
 | `packages/rtp` のテストと `test:browser` | 2067 件成功、`test:browser` も成功 |
-| `pbt:deep`（receiver、receiverReport、receiverJitter、twcc、bwe、sender は各 1000 シード、receptionReport は 2000 シード、16 並列） | 失敗 0 |
+| `pbt:deep`（receiver、receiverReport、receiverJitter、twcc、bwe、sender、simulcastRtx、retransmissionHistory は各 1000 シード、receptionReport は 2000 シード、16 並列） | 失敗 0 |
 | develop との相互接続（`test:interop-develop`） | 161 件成功 |
 | 固定版の WPT（`npm run wpt`） | 成功 |
 | Chrome の E2E | 94 件と DTLS 43 件が成功 |
-| 今回足したソース修正を 1 つずつ元に戻して実行（8 種） | どれもテストが失敗（不具合を検出できる） |
+| 追加要件のソース修正を 1 つずつ元に戻して実行（再開の扱いだけで 8 種） | どれもテストが失敗（不具合を検出できる） |
 
-`sans-io:scriptc`、`pbt:deep`、相互接続は、`receiveLastSRTimestamp` を epoch 秒のままにする最後の変更より前に実行しています。`packages/webrtc` のテスト、WPT、E2E はその後の実行です。
+`packages/rtp` の `test:browser` と receptionReport の探索は 1 つ前の版で実行しました。その後 `packages/rtp` は変わっていません。
 
 以下は、追加要件に対応する前のレビュー記録です。
 

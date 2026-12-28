@@ -6,18 +6,25 @@ import { getStatsTimestamp } from "../stats";
 
 /**
  * How far behind the highest sequence number a packet still counts as late
- * (reordered or retransmitted). Packets further back are a gap of more than
- * half the sequence space, or a restarted sequence, once two of them are
- * consecutive (as RFC 3550 A.1 and libwebrtc do).
+ * (reordered or retransmitted). Two consecutive packets further back are a new
+ * position of the sequence ({@link StreamStatistics.moveTo}). RFC 3550 A.1
+ * (100) and libwebrtc (50) confirm a jump the same way with a lower limit; this
+ * one leaves room for late retransmissions on the same SSRC.
  */
 const MAX_MISORDER = 3000;
 
 export class StreamStatistics {
+  /**
+   * Extended sequence number the expected packets are counted from: the first
+   * one received, shifted by every jump that is not a loss.
+   */
   base_seq?: number;
   max_seq?: number;
   cycles = 0;
   /** Sequence number that confirms a far jump when it arrives next. */
   private jump_seq?: number;
+  /** The next packet starts at a new position ({@link restart}). */
+  private restarted = false;
   packets_received = 0;
   bytesReceived = 0;
   headerBytesReceived = 0;
@@ -42,17 +49,30 @@ export class StreamStatistics {
    * clock, so a system clock correction does not count as jitter.
    */
   add(packet: RtpPacket, now?: number) {
+    const seq = packet.header.sequenceNumber;
+    let moved = false;
+    if (this.max_seq != undefined) {
+      if (this.restarted) {
+        this.moveTo(seq, 1);
+        moved = true;
+      } else if (
+        !uint16Gt(seq, this.max_seq) &&
+        this.confirmsFarJump(seq, this.max_seq)
+      ) {
+        this.moveTo(seq, 2);
+        moved = true;
+      }
+    }
+    this.restarted = false;
     const inOrder =
-      this.max_seq == undefined ||
-      uint16Gt(packet.header.sequenceNumber, this.max_seq) ||
-      this.confirmsFarJump(packet.header.sequenceNumber, this.max_seq);
+      moved || this.max_seq == undefined || uint16Gt(seq, this.max_seq);
     this.packets_received++;
     this.bytesReceived += packet.payload.length;
     this.headerBytesReceived += packet.header.serializeSize;
     this.lastPacketReceivedTimestamp = getStatsTimestamp();
 
     if (this.base_seq == undefined) {
-      this.base_seq = packet.header.sequenceNumber;
+      this.base_seq = seq;
     }
 
     if (inOrder) {
@@ -60,16 +80,15 @@ export class StreamStatistics {
         (now ?? this.lastPacketReceivedTimestamp / 1000) * this.clockRate,
       );
 
-      if (
-        this.max_seq != undefined &&
-        packet.header.sequenceNumber < this.max_seq
-      ) {
+      if (this.max_seq != undefined && seq < this.max_seq) {
         this.cycles += 1 << 16;
       }
-      this.max_seq = packet.header.sequenceNumber;
+      this.max_seq = seq;
       this.jump_seq = undefined;
 
+      // The RTP timestamp may have jumped with the sequence number.
       if (
+        !moved &&
         packet.header.timestamp !== this.last_timestamp &&
         this.packets_received > 1
       ) {
@@ -87,6 +106,26 @@ export class StreamStatistics {
       this.last_arrival = arrival;
       this.last_timestamp = packet.header.timestamp;
     }
+  }
+
+  /**
+   * The sender may continue from any sequence number and timestamp (its SRTP
+   * keys changed): the next packet is a new position, not loss or jitter.
+   */
+  restart() {
+    this.restarted = true;
+  }
+
+  /**
+   * Take `seq` as the new position. The skipped numbers are not lost packets
+   * (a restarted sender never sent them): only `received` packets become
+   * expected. The extended highest sequence number does not go back.
+   */
+  private moveTo(seq: number, received: number) {
+    const expected = this.packets_expected;
+    if (seq < this.max_seq!) this.cycles += 1 << 16;
+    this.max_seq = seq;
+    this.base_seq = this.cycles + seq + 1 - (expected + received);
   }
 
   /** Whether `seq`, not ahead of `max`, is the second packet after a far jump. */

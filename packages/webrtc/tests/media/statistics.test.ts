@@ -186,32 +186,56 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     expect(counter.takeReceptionReport().highestSequence).toBe(3);
   });
 
-  test("a loss of more than half the sequence space is counted from two consecutive packets", () => {
-    // Arrange: 100 の後、40000 個を失う
+  test("a restart far behind is a new position, not loss or jitter", () => {
+    // Arrange: 20000 から 100 個を失わずに受信する (8 kHz、20 ms 間隔)
     const counter = new StreamStatistics(8000);
-    createRtpPackets(1, 100).forEach((p) => counter.add(p));
+    createRtpPackets(100, 20000).forEach((p, i) => counter.add(p, i * 0.02));
+    counter.takeReceptionReport();
+    const restarted = createRtpPackets(100, 5000);
+    for (const { header } of restarted) header.timestamp += 1_000_000;
 
-    // Act: 再開後の 1 個目を受信する
-    const resumed = createRtpPackets(3, 40100);
-    counter.add(resumed[0]);
+    // Act: 相手が 5000 と別の timestamp から再開した 1 個目を受信する
+    counter.add(restarted[0], 2);
 
-    // Assert: 遅れて届いた 1 個と区別できないので、まだ進めない
-    expect(counter.takeReceptionReport().highestSequence).toBe(100);
+    // Assert: 遅れて届いた 1 個と区別できないので、まだ動かない
+    expect(counter.max_seq).toBe(20099);
 
-    // Act: 連続する番号を受信する
-    counter.add(resumed[1]);
-    counter.add(resumed[2]);
+    // Act: 続きを受信する
+    restarted.slice(1).forEach((p, i) => counter.add(p, 2.02 + i * 0.02));
 
-    // Assert: 欠落の後ろへ進み、間の番号を損失に数える
-    expect(counter.takeReceptionReport().highestSequence).toBe(40102);
-    expect(counter.packets_lost).toBe(39999);
+    // Assert: 損失も jitter も増えず、最大番号は一周分進んで後退しない
+    expect(counter.takeReceptionReport()).toEqual({
+      fractionLost: 0,
+      packetsLost: 0,
+      highestSequence: 65536 + 5099,
+      jitter: 0,
+    });
 
-    // Act: そのまま一周するまで受信する
-    createRtpPackets(29898, 40103).forEach((p) => counter.add(p));
+    // Act: 再開後の 5100 から 5109 を失う
+    createRtpPackets(1, 5110).forEach((p) => counter.add(p, 4));
 
-    // Assert: 一周の回数も欠けない
-    expect(counter.takeReceptionReport().highestSequence).toBe(70000);
+    // Assert: 再開後の本当の損失は数える
+    expect(counter.packets_lost).toBe(10);
   });
+
+  test.each([5000, 20050, 30000])(
+    "after restart() any sequence number (%i) is a new position",
+    (seq) => {
+      // Arrange: 10 個のうち 1 個を失う
+      const counter = new StreamStatistics(8000);
+      const before = createRtpPackets(10, 20000);
+      before.splice(3, 1);
+      before.forEach((p) => counter.add(p));
+
+      // Act: SRTP の鍵が入れ替わり、任意の番号から 1 個目を受信する
+      counter.restart();
+      createRtpPackets(1, seq).forEach((p) => counter.add(p));
+
+      // Assert: 前の損失 1 個だけが残る
+      expect(counter.max_seq).toBe(seq);
+      expect(counter.packets_lost).toBe(1);
+    },
+  );
 
   test("late consecutive retransmissions do not restart the sequence", () => {
     // Arrange: 最大番号は 5000

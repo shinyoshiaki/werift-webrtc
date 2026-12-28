@@ -133,6 +133,45 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
     ).toEqual(ssrcs);
   });
 
+  test("SRTP の鍵が入れ替わったら、後ろの番号からの再開でも欠落を NACK する", () => {
+    // Arrange: 20000 と 20002 を受信し、20001 が欠落している
+    const { receiver, dtls } = createVideoReceiver({ nack: true });
+    dtls.srtp = {} as typeof dtls.srtp;
+    const receive = (sequenceNumber: number) =>
+      receiver.handleRtpBySsrc(createMediaRtpPacket({ sequenceNumber }), {});
+    receive(20000);
+    receive(20002);
+    expect(getReceiverNack(receiver).lostSeqNumbers).toEqual([20001]);
+
+    // Act: 相手が DTLS を張り直し、5000 から続けて 5001 を失う
+    dtls.srtp = {} as typeof dtls.srtp;
+    receive(5000);
+    receive(5002);
+    const { lostSeqNumbers } = getReceiverNack(receiver);
+    receiver.stop();
+
+    // Assert: 前の鍵の欠落は求めず、再開後の欠落だけを求める
+    expect(lostSeqNumbers).toEqual([5001]);
+  });
+
+  test("別の transport へ移っても、同じ番号の続きとして数える", () => {
+    // Arrange: 100 を受信する
+    const { receiver, dtls } = createVideoReceiver();
+    dtls.srtp = {} as typeof dtls.srtp;
+    receiver.handleRtpBySsrc(createMediaRtpPacket({ sequenceNumber: 100 }), {});
+
+    // Act: BUNDLE などで transport が変わり、101 を失って 102 を受信する
+    const next = createDtlsTransport();
+    next.srtp = {} as typeof dtls.srtp;
+    receiver.setDtlsTransport(next);
+    receiver.handleRtpBySsrc(createMediaRtpPacket({ sequenceNumber: 102 }), {});
+    const [{ reports }] = (receiver as any).buildReceiverReports();
+    receiver.stop();
+
+    // Assert: 再開とは扱わず、失った 1 個を数える
+    expect(reports[0].packetsLost).toBe(1);
+  });
+
   test("TWCC extension が無い RTP は handleTWCC に undefined を渡さない", () => {
     // Arrange
     const dtls = createDtlsTransport();

@@ -16,6 +16,7 @@ import {
   RtcpRrPacket,
   RtcpSrPacket,
   type RtpPacket,
+  type SrtpSession,
   type TransportWideCCPayload,
   unwrapRtx,
 } from "../imports/rtp";
@@ -221,6 +222,8 @@ export class RTCRtpReceiver {
   rtcpRunning = false;
   private rtcpCancel = new AbortController();
   private remoteStreams: { [ssrc: number]: StreamStatistics } = {};
+  /** SRTP session of the latest packet; another one means new keys. */
+  private srtpSession?: SrtpSession;
   private senderReportsReceivedBySsrc: { [ssrc: number]: number } = {};
   private remoteTimestampsBySsrc: { [ssrc: number]: number } = {};
   private remotePacketCountBySsrc: { [ssrc: number]: number } = {};
@@ -273,7 +276,24 @@ export class RTCRtpReceiver {
     if (this.receiverTWCCTransport && this.receiverTWCCTransport !== dtls) {
       this.releaseReceiverTWCC();
     }
+    // The peer continues its streams on another transport.
+    if (this.dtlsTransport !== dtls) this.srtpSession = undefined;
     this.dtlsTransport = dtls;
+  }
+
+  /**
+   * After an SRTP re-key (the peer restarted DTLS) the peer may continue every
+   * SSRC from any sequence number: start the statistics and the NACK tracking
+   * from the next packet. `ReceiverTWCC` does the same for its own numbers.
+   */
+  private followSrtpRekey() {
+    const { srtp } = this.dtlsTransport;
+    if (srtp === this.srtpSession) return;
+    const rekeyed = this.srtpSession !== undefined;
+    this.srtpSession = srtp;
+    if (!rekeyed) return;
+    for (const stream of Object.values(this.remoteStreams)) stream.restart();
+    for (const ssrc of this.nack.ssrcs) this.nack.forget(ssrc);
   }
 
   /** Drop this receiver's reference to the transport-shared TWCC generator. */
@@ -1699,6 +1719,7 @@ export class RTCRtpReceiver {
       return;
     }
 
+    this.followSrtpRekey();
     let remoteStream = this.remoteStreams[packet.header.ssrc];
     if (!remoteStream) {
       remoteStream = new StreamStatistics(codec.clockRate);

@@ -5,69 +5,122 @@ import type { SeededRandom } from "../../../../pbt/src";
  * (`receiverReportProperty.test.ts`).
  */
 
-/** One received RTP packet; `ext` is the sender's extended sequence number. */
-export interface ReportedArrival {
-  ssrc: number;
-  ext: number;
-  /** Build the Receiver Reports right after this packet. */
-  report: boolean;
-}
-
 /** Forward steps up to here are taken from a single packet. */
 export const MAX_FORWARD_STEP = 0x7fff;
 
 /** A packet this far behind is still late, not a new position. */
 export const MAX_LATE = 3000;
 
+/** Largest deviation of an arrival from its regular time. */
+export const ARRIVAL_NOISE_MS = 10;
+
+/** What a sender does; `seq` is the 16-bit sequence number. */
+export type StreamStep =
+  | {
+      kind: "send";
+      ssrc: number;
+      seq: number;
+      /** Numbers sent before this packet that never arrive. */
+      lost: number;
+      /** RTP timestamp (90 kHz). */
+      timestamp: number;
+      atMs: number;
+      /** Build the Receiver Reports right after this packet. */
+      report: boolean;
+      /** The sender moved to `seq` without sending the numbers between. */
+      restart?: boolean;
+    }
+  /** New SRTP keys (DTLS restart). */
+  | { kind: "rekey" };
+
 /**
- * About `length` packets of 1 to 100 streams with losses, late packets,
- * duplicates and far jumps. The number of streams and the share of far jumps
- * and of reports differ per seed, so the cumulative loss and the loss between
- * two reports both pass 2^23 in some seeds. A loss of more than half the
- * sequence space is followed by two consecutive packets, which is what the
- * receiver needs to tell it from a late packet.
+ * About `length` steps of the senders of 1 to 100 streams: consecutive
+ * packets, losses (short, over 3,000 and over half the sequence space), late
+ * packets, duplicates, new SRTP keys after which a stream continues from any
+ * sequence number and timestamp or where it was, and restarts far behind with
+ * the same keys. The shares differ per seed, so the cumulative loss and the
+ * loss between two reports both pass 2^23 in some seeds.
  */
-export function randomReportedArrivals(
+export function randomStreamSteps(
   rng: SeededRandom,
   length: number,
-): ReportedArrival[] {
-  const streams = rng.pick([1, 1, 1, 2, 31, 32, rng.int(3, 101)]);
+): StreamStep[] {
+  const streams = Array.from(
+    { length: rng.pick([1, 1, 1, 2, 31, 32, rng.int(3, 101)]) },
+    (_, i) => ({
+      ssrc: i + 1,
+      next: rng.chance(0.5) ? 0x10000 - rng.int(1, 64) : rng.int(0, 0x10000),
+      timestampBase: rng.int(0, 2 ** 32),
+      /** 今の鍵と位置で送った個数 */
+      sent: 0,
+      restarted: false,
+    }),
+  );
   const farJumps = rng.pick([0, 0.01, 0.9]);
   const longLosses = rng.pick([0, 0.02]);
+  const rekeys = rng.pick([0, 0, 0.01]);
+  const restarts = rng.pick([0, 0.01]);
   const reports = rng.pick([0.002, 0.02, 0.2]);
-  const highest = Array.from({ length: streams }, () =>
-    rng.chance(0.5) ? 0x10000 - rng.int(1, 64) : rng.int(0, 0xffff),
-  );
-  const arrivals: ReportedArrival[] = highest.map((ext, i) => ({
-    ssrc: i + 1,
-    ext,
-    report: false,
-  }));
-  while (arrivals.length < length) {
-    const i = rng.int(0, streams);
-    const push = (ext: number, report = rng.chance(reports)) =>
-      arrivals.push({ ssrc: i + 1, ext, report });
-    if (rng.chance(0.05)) {
-      // 遅れて届いた packet、または最新の packet の重複
-      push(highest[i]! - rng.int(0, rng.chance(0.2) ? MAX_LATE + 1 : 21));
-    } else if (rng.chance(0.005)) {
-      // 大きく遅れた 1 個だけの packet。最大番号は動かず、次の番号へ続く
-      push(highest[i]! - rng.int(MAX_LATE + 1, MAX_FORWARD_STEP));
-      push(++highest[i]!);
-    } else if (rng.chance(longLosses)) {
-      highest[i]! += rng.int(0x8000, 0x10000 - MAX_LATE);
-      push(highest[i]!, false);
-      push(++highest[i]!);
-    } else {
-      highest[i]! += rng.chance(farJumps)
-        ? rng.int(MAX_FORWARD_STEP - 100, MAX_FORWARD_STEP + 1)
-        : rng.chance(0.1)
-          ? rng.int(2, 20)
-          : 1;
-      push(highest[i]!);
+  const steps: StreamStep[] = [];
+  let nowMs = 1_000;
+
+  while (steps.length < length) {
+    if (rng.chance(rekeys)) {
+      steps.push({ kind: "rekey" });
+      for (const stream of streams) {
+        stream.sent = 0;
+        stream.restarted = false;
+        if (rng.chance(0.3)) continue;
+        stream.next = rng.int(0, 0x10000);
+        stream.timestampBase = rng.int(0, 2 ** 32);
+      }
     }
+    // 最初は全 stream が 1 個ずつ送る
+    const stream = streams[steps.length] ?? rng.pick(streams);
+    nowMs += 20;
+    const send = (seq: number, extra: { lost?: number; restart?: boolean }) =>
+      steps.push({
+        kind: "send",
+        ssrc: stream.ssrc,
+        seq: seq & 0xffff,
+        lost: 0,
+        timestamp: (stream.timestampBase + nowMs * 90) % 2 ** 32,
+        atMs: nowMs + rng.int(0, ARRIVAL_NOISE_MS),
+        report: rng.chance(reports),
+        ...extra,
+      });
+
+    if (stream.sent > 1 && rng.chance(0.05)) {
+      // 遅れて届いた packet、または最新の packet の重複。続きの番号の 2 個のこともある
+      const back = Math.min(
+        stream.sent,
+        rng.int(1, rng.chance(0.2) ? 2 * MAX_LATE : 21),
+      );
+      send(stream.next - back, {});
+      if (back > 1 && rng.chance(0.5)) send(stream.next - back + 1, {});
+      continue;
+    }
+    let lost = 0;
+    let restart = false;
+    if (stream.sent > 0 && !stream.restarted && rng.chance(restarts)) {
+      // 同じ鍵のまま、MAX_LATE より後ろの番号と別の timestamp から続ける
+      restart = stream.restarted = true;
+      stream.next += rng.int(0x8001, 0x10000 - MAX_LATE - 1);
+      stream.timestampBase = rng.int(0, 2 ** 32);
+      stream.sent = 0;
+    } else if (rng.chance(longLosses)) {
+      lost = rng.int(0x8000, 0x10000);
+    } else if (rng.chance(farJumps)) {
+      lost = rng.int(MAX_FORWARD_STEP - 100, MAX_FORWARD_STEP);
+    } else if (rng.chance(0.1)) {
+      lost = rng.chance(0.1) ? rng.int(3000, 5000) : rng.int(1, 20);
+    }
+    stream.next += lost;
+    send(stream.next, { lost, restart });
+    stream.next++;
+    stream.sent += lost + 1;
   }
-  return arrivals;
+  return steps;
 }
 
 /** One step of the DLSR property. */

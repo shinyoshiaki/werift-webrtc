@@ -150,7 +150,7 @@ export { PacketResult };
 /** pin OnNetworkAvailability(true) then first ProcessInterval SetBitrates. */
 export function startGccProbing(gcc: GccBandwidthEstimator, nowMs?: number) {
   gcc.setNetworkAvailable(true);
-  // 合成 clock の GCC では Date.now() を使わない（ALR origin が壁時計になる）。
+  // 合成 clock の GCC では実際の時計を使わない（ALR origin が合成 clock とずれる）。
   gcc.process(nowMs ?? (gcc as unknown as { clock: () => number }).clock());
 }
 

@@ -7,6 +7,7 @@ import {
   RecvDelta,
   RtcpTransportLayerFeedback,
   RunLengthChunk,
+  type SrtpSession,
   type StatusVectorChunk,
   TransportWideCC,
 } from "../../imports/rtp";
@@ -131,6 +132,8 @@ export class ReceiverTWCC {
   private nextReportExt?: number;
   /** Highest extended TSN received (unwrap reference). */
   private highestRecvExt?: number;
+  /** SRTP session of the latest packet; another one means new keys. */
+  private srtpSession?: SrtpSession;
 
   /**
    * Next transport sequence that should appear in feedback (16-bit).
@@ -165,7 +168,24 @@ export class ReceiverTWCC {
     this.mediaSourceSsrc = mediaSourceSsrc;
   }
 
+  /**
+   * After an SRTP re-key (the peer restarted DTLS) the peer may count from any
+   * TSN. Behind the cursor, its packets would not be reported until it caught
+   * up; ahead of it, the skipped numbers would be reported as lost.
+   */
+  private followSrtpRekey() {
+    const { srtp } = this.dtlsTransport;
+    if (srtp === this.srtpSession) return;
+    const rekeyed = this.srtpSession !== undefined;
+    this.srtpSession = srtp;
+    if (!rekeyed) return;
+    this.sendTWCC();
+    this.nextReportExt = undefined;
+    this.highestRecvExt = undefined;
+  }
+
   handleTWCC(transportSequenceNumber: number) {
+    this.followSrtpRekey();
     const tsn = transportSequenceNumber & 0xffff;
     const ext = this.unwrapTsn(tsn);
     this.highestRecvExt = Math.max(this.highestRecvExt ?? ext, ext);
