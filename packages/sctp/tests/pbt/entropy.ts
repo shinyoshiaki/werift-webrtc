@@ -1,4 +1,4 @@
-import { seededRandom } from "../../../../pbt/src/random";
+import { seededRandom } from "../../../pbt/src/random";
 
 /**
  * The seeded generator behind the mocked `randomBytes`. A module of its own:

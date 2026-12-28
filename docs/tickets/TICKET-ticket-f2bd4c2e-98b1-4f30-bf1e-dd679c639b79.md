@@ -171,7 +171,7 @@ I/O 層が守る順序は 1 つにまとめる。
 - **`packages/webrtc` が使う内部の値**: `reconfigQueue`（代入もある）、`reconfigRequest`、`associationState`、`onSackReceived`、`cancelStart`、`retransmitStartNow`、`startPassiveFallbackInit`、`sendWithCallback` などを `SCTP` に残す。
 - **未マージのチケット** **[決定: 待たずに始める]**: 38fc865c と e4c2b9ad のブランチは取り込まず、触らない。作業中にどちらかが `develop` に入ったら、次のように取り込む。
   - プロトコルの変更は状態機械に入れ、JS とネイティブの両方に効かせる。
-  - 比較用に固定した変更前の実装（5 章）にも同じ変更を入れ、比較が意図した差で失敗しないようにする。
+  - 比較用に固定した変更前の実装は 2026-12-28 に削除したので、同じ変更を入れる必要はない（7 章）。
   - このチケットが先にマージされた場合は、相手側が取り込む。移した先が分かるように、分割の対応（どの処理をどのファイルに置いたか）を PR に書く。
 - **メモリ**: CRC32c の表（約 17 KiB）が archive に入るので、instance 1 つの残留は約 51 KiB から約 68 KiB に増える見込み（計算値）。`examples/leak.rs` で測り、`native/README.md` の「約 51 KiB」を直す。
 - **[未確認]** RTCP の feedback だけの試験用 entry は、`--lib` は成功したが、リンクで未定義の symbol（`scr_promise_*`）が出た。原因は調べていない。7-N7 の着手前に調べることとして計画書に書く。
@@ -234,7 +234,7 @@ I/O 層が守る順序は 1 つにまとめる。
 | `Transport`・timer・`Event`・Promise・microtask の待ち・JS の値の変換 | `packages/sctp/src/socket.ts` の `SCTP` |
 | セッションの番号、ABI の型の変換、例外を結果のコードに変えること | `native/slices/sctp.mts` |
 | Rust の型と所有権 | `native/rust/src/sctp.rs` の `SctpSession` |
-| 変更前の実装の固定した複製（比較用） | `packages/sctp/tests/baseline/` |
+| 変更前の実装の固定した複製（比較用。2026-12-28 に削除） | `packages/sctp/tests/baseline/` |
 
 ### 意図した差（JS。`changelog.md` にも記載）
 
@@ -641,3 +641,12 @@ dc-small には約 2〜3% の悪化が残る。dc-bulk は値の幅が広く（�
 最初は 19 ファイルに分け、上の表の検証はその版で行った。その後、ユーザーの指摘（30 行程度のファイルは細かすぎる）で、小さい 8 ファイルを `wire.ts`・`output.ts`・`context.ts`・`congestion.ts` にまとめて 12 ファイルにした。変えたのは宣言の置き場所、import、見出しのコメントだけである。
 
 まとめた後の検証: `type`、`sans-io:check`、`test:sans-io`、`sans-io:scriptc`（241 件）、`native:check`、`native:smoke`（C・Rust・Kotlin）、`packages/sctp` の全テスト（`--retry=0`、3,236 件）、sctp の `pbt:deep`、`associationOracle` 6,000 シード、webrtc の全テスト、`import-test`、`test:interop-develop`（161 件）、`npm run e2e`（137 件）、`doc:check` がすべて成功した。CPU の比較と、`sctp`・`webrtc` のほかのパッケージのテストは、まとめた後には実行していない。
+
+### `tests/baseline/` の削除（2026-12-28）
+
+ユーザーの依頼で、変更前の実装の固定した複製（`packages/sctp/tests/baseline/`、4,948 行）を削除した。5 章の「変更前の実装との比較」と「変更前の複製を含む接続」は、削除の前に確認したものである。
+
+- 複製がないと成り立たない `associationOracle` と `bundleOracle` も削除し、`tests/pbt/suites.ts` から外した。`bundleOracle` はこのチケットの前からあったテストで、バンドリングの検査は `tests/bundling.test.ts` と `tests/pbt/bundle` に残る。
+- `sctpInterop` の相手は、現在の `SCTP` だけにした。
+- ほかのテストが使う `entropy.ts` は `packages/sctp/tests/pbt/` に、`clock.ts` は `native/tests/pbt/sctpInterop/clock.mts` に移した。
+- 分割前の版との接続は、`packages/webrtc` で `WERIFT_DEVELOP_REV=a05d1807e npm run test:interop-develop` を実行すると確かめられる。

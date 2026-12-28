@@ -1,7 +1,6 @@
 import { vi } from "vitest";
 import type { SctpAssociation } from "../src/sctp";
 import type { SCTP } from "../src/socket";
-import type { SCTP as BaselineSCTP } from "./baseline/sctp";
 
 /** The parts of a `SctpAssociation` (`src/association/`). */
 const PARTS = [
@@ -55,10 +54,9 @@ export function associationInternals(association: SctpAssociation): any {
  * `receiveSackChunk(...)`) runs as an operation of the `SCTP`, so its events
  * and packets go out as in production. When the step left sends pending in the
  * transport, the result is the promise of their completion. `handleData` and
- * `transport` are those of the `SCTP`. The frozen SCTP (`baseline/`) has no
- * association: it is returned itself.
+ * `transport` are those of the `SCTP`. What this returned may be passed again.
  */
-export function internalsOf(sctp: SCTP | BaselineSCTP): any {
+export function internalsOf(sctp: SCTP): any {
   const host = sctp as any;
   if (!host.association) return host;
   const association = associationInternals(host.association);

@@ -37,7 +37,6 @@ import {
   SctpPacketKind,
 } from "../src/sctp";
 import type { Transport } from "../src/transport";
-import { SCTP as BaselineSCTP } from "./baseline/sctp";
 import { internalsOf } from "./internals";
 
 export { internalsOf };
@@ -608,24 +607,12 @@ export type MockSctpTransport = Transport & {
   close: Mock<() => void>;
 };
 
-export const createMockSctp = ({ established = false } = {}) =>
-  setUpMockSctp(established, (transport) => SCTP.client(transport, 5000));
-
-/** createMockSctp() with the frozen SCTP of `baseline/`. */
-export const createMockBaselineSctp = ({ established = false } = {}) =>
-  setUpMockSctp(established, (transport) =>
-    BaselineSCTP.client(transport, 5000),
-  );
-
-const setUpMockSctp = <T extends SCTP | BaselineSCTP>(
-  established: boolean,
-  create: (transport: Transport) => T,
-) => {
+export const createMockSctp = ({ established = false } = {}) => {
   const transport: MockSctpTransport = {
     send: vi.fn(async (_buf: Buffer) => {}),
     close: vi.fn(),
   };
-  const sctp = create(transport);
+  const sctp = SCTP.client(transport, 5000);
   sctp.setRemotePort(5001);
   if (established) {
     internalsOf(sctp).associationState = SCTP_STATE.ESTABLISHED;
@@ -704,10 +691,8 @@ export const buildSack = (
   return sack;
 };
 
-export const receiveSack = (
-  sctp: SCTP | BaselineSCTP,
-  sack: SackChunk,
-): Promise<void> => internalsOf(sctp).receiveSackChunk(sack);
+export const receiveSack = (sctp: SCTP, sack: SackChunk): Promise<void> =>
+  internalsOf(sctp).receiveSackChunk(sack);
 
 /** TSN preceding `tsn` with uint32 wrap-around. */
 export const tsnBefore = (tsn: number) => (tsn + 0xffffffff) % 0x100000000;
@@ -740,7 +725,7 @@ export const expectFlightSizeInvariant = (sctp: SCTP) => {
 };
 
 /** Cancels timers and stops the SCTP so no open handle is left. */
-export const disposeMockSctp = async (sctp: SCTP | BaselineSCTP) => {
+export const disposeMockSctp = async (sctp: SCTP) => {
   // Unblock a transport held by holdTransport() so stop() can send ABORT.
   internalsOf(sctp).transport.send.mockImplementation?.(async () => {});
   internalsOf(sctp).timer3Cancel();

@@ -1,7 +1,7 @@
 import { type SeededRandom, seededRandom } from "../../../../pbt/src";
 import { SctpAssociation, SctpPacketKind } from "../../../src/sctp";
 import { associationInternals } from "../../internals";
-import { entropy } from "../associationOracle/entropy";
+import { entropy } from "../entropy";
 import { DIALECTS, hasReconfig, Responder, refusedNumber } from "./dialect";
 
 /**

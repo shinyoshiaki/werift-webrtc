@@ -1,8 +1,7 @@
 /**
- * An association of the product facade with the SCTP of `werift-sctp`, the
- * current one and the one frozen before the split (`packages/sctp/tests/
- * baseline`), over a path that loses, repeats and reorders packets. Whatever
- * both sides send reliably arrives once, unchanged and, if ordered, in order;
+ * An association of the product facade with the SCTP of `werift-sctp`, over a
+ * path that loses, repeats and reorders packets. Whatever both sides send
+ * reliably arrives once, unchanged and, if ordered, in order;
  * what has a limit arrives in order or not at all; every send of the facade
  * ends with one result; stream resets are reported on both sides, also when
  * messages are sent on the stream before the reset completes; damaged and
@@ -27,14 +26,13 @@ import {
 } from "../../../../packages/pbt/src/seeds.ts";
 import { SCTP } from "../../../../packages/sctp/src/index.ts";
 import type { Transport } from "../../../../packages/sctp/src/transport.ts";
-import { SCTP as BaselineSCTP } from "../../../../packages/sctp/tests/baseline/sctp.ts";
-import { VirtualClock } from "../../../../packages/sctp/tests/pbt/associationOracle/clock.ts";
-import { entropy } from "../../../../packages/sctp/tests/pbt/associationOracle/entropy.ts";
+import { entropy } from "../../../../packages/sctp/tests/pbt/entropy.ts";
 import { FacadeSctp, PORT, type SctpOutput } from "../../sctpUtils.mts";
+import { VirtualClock } from "./clock.mts";
 
 vi.mock("crypto", async (importOriginal) => {
   const { randomBytesFromSeed } = await import(
-    "../../../../packages/sctp/tests/pbt/associationOracle/entropy.ts"
+    "../../../../packages/sctp/tests/pbt/entropy.ts"
   );
   return {
     ...(await importOriginal<typeof import("crypto")>()),
@@ -70,7 +68,7 @@ class World {
   readonly random: SeededRandom;
   readonly path: { loss: number; duplicate: number; jitter: number };
   readonly native: FacadeSctp;
-  readonly js: SCTP | BaselineSCTP;
+  readonly js: SCTP;
   readonly jsTransport: Transport;
   /** What each side sent and received. */
   readonly sent = { native: [] as Message[], js: [] as Message[] };
@@ -105,12 +103,10 @@ class World {
       send: async (packet) => this.fly(packet, (data) => this.toNative(data)),
       close: () => {},
     };
-    const Implementation = random.chance(0.5) ? SCTP : BaselineSCTP;
-    count(Implementation === SCTP ? "current" : "baseline");
     count(nativeIsClient ? "nativeClient" : "nativeServer");
     this.js = nativeIsClient
-      ? Implementation.server(this.jsTransport, PORT)
-      : Implementation.client(this.jsTransport, PORT);
+      ? SCTP.server(this.jsTransport, PORT)
+      : SCTP.client(this.jsTransport, PORT);
     this.js.onReceive.subscribe((streamId, ppid, data) =>
       this.receive("js", streamId, ppid, data),
     );
@@ -412,8 +408,6 @@ describe(
     test.skipIf(seedSelected)("the seeds cover every kind of input", () => {
       // Assert: 比較の前提となる事象が起きている
       for (const what of [
-        "current",
-        "baseline",
         "nativeClient",
         "nativeServer",
         "lost",

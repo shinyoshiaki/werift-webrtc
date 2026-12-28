@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { propertyOptions, propertySeeds } from "../../../../pbt/src";
-import { randomBytesFromSeed } from "../associationOracle/entropy";
+import { randomBytesFromSeed } from "../entropy";
 import { runOperations } from "./world";
 
 vi.mock("crypto", async (importOriginal) => {
