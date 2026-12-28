@@ -16,7 +16,7 @@
 
 ##### props?
 
-`Partial`\<`RtpHeader`\> = `{}`
+`Partial`\<`RtpHeader`\>
 
 #### Returns
 

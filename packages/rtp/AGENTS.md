@@ -36,7 +36,7 @@ Instructions for coding agents working in `packages/rtp`.
 ## Validation
 
 * RTP source changes: run `npm test` (includes `type:public`, which type-checks generated declarations with `skipLibCheck: false`).
-* Public entry or browser compatibility changes: also run `npm run test:browser`.
+* Public entry or browser compatibility changes: also run `npm run test:browser`. The entry re-exports all of `packages/common/src`, so changes there, and changes to `src/srtp`, count too. `npm run ci` does not run it (a separate step of `nodejs.yml` does); `tests/browserImports.test.ts` in `npm test` only catches missing polyfill exports and `process` / `global` references.
 
 ## Maintenance
 

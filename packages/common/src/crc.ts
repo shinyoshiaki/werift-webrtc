@@ -28,7 +28,11 @@ function generateCRCTable(polynomial: number): Int32Array {
   return table;
 }
 
-function generateSliceBy16Tables(table0: Int32Array): Int32Array[] {
+/**
+ * The 16 slice-by-16 tables in one array (table k at `k * 256`; table 0 is
+ * `table0`), so a checksum reads them without looking up 16 arrays first.
+ */
+function generateSliceBy16Tables(table0: Int32Array): Int32Array {
   const table = new Int32Array(4096);
   let c = 0;
   let v = 0;
@@ -41,12 +45,7 @@ function generateSliceBy16Tables(table0: Int32Array): Int32Array[] {
       v = table[c] = (v >>> 8) ^ table0[v & 0xff];
     }
   }
-
-  const out: Int32Array[] = [];
-  for (n = 1; n < 16; ++n) {
-    out[n - 1] = table.subarray(n * 256, n * 256 + 256);
-  }
-  return out;
+  return table;
 }
 
 function crcGenericString(
@@ -88,36 +87,37 @@ function crcGenericString(
 function crcBuffer(
   value: Buffer | Uint8Array,
   seed: number,
-  table0: Int32Array,
-  tables16: Int32Array[],
+  t: Int32Array,
+  start = 0,
+  end = value.length,
 ) {
-  const [t1, t2, t3, t4, t5, t6, t7, t8, t9, ta, tb, tc, td, te, tf] = tables16;
   let crc = seed ^ -1;
-  let i = 0;
-  let len = value.length - 15;
+  let i = start;
+  const sliceBy16End = end - 15;
 
-  while (i < len) {
+  while (i < sliceBy16End) {
     crc =
-      tf[value[i++] ^ (crc & 255)] ^
-      te[value[i++] ^ ((crc >>> 8) & 255)] ^
-      td[value[i++] ^ ((crc >>> 16) & 255)] ^
-      tc[value[i++] ^ (crc >>> 24)] ^
-      tb[value[i++]] ^
-      ta[value[i++]] ^
-      t9[value[i++]] ^
-      t8[value[i++]] ^
-      t7[value[i++]] ^
-      t6[value[i++]] ^
-      t5[value[i++]] ^
-      t4[value[i++]] ^
-      t3[value[i++]] ^
-      t2[value[i++]] ^
-      t1[value[i++]] ^
-      table0[value[i++]];
+      t[0xf00 | (value[i] ^ (crc & 255))] ^
+      t[0xe00 | (value[i + 1] ^ ((crc >>> 8) & 255))] ^
+      t[0xd00 | (value[i + 2] ^ ((crc >>> 16) & 255))] ^
+      t[0xc00 | (value[i + 3] ^ (crc >>> 24))] ^
+      t[0xb00 | value[i + 4]] ^
+      t[0xa00 | value[i + 5]] ^
+      t[0x900 | value[i + 6]] ^
+      t[0x800 | value[i + 7]] ^
+      t[0x700 | value[i + 8]] ^
+      t[0x600 | value[i + 9]] ^
+      t[0x500 | value[i + 10]] ^
+      t[0x400 | value[i + 11]] ^
+      t[0x300 | value[i + 12]] ^
+      t[0x200 | value[i + 13]] ^
+      t[0x100 | value[i + 14]] ^
+      t[value[i + 15]];
+    i += 16;
   }
 
-  for (len += 15; i < len; ) {
-    crc = (crc >>> 8) ^ table0[(crc ^ value[i++]) & 0xff];
+  for (; i < end; ) {
+    crc = (crc >>> 8) ^ t[(crc ^ value[i++]) & 0xff];
   }
   return ~crc >>> 0;
 }
@@ -129,14 +129,27 @@ const tables32cBy16 = generateSliceBy16Tables(table32c);
 
 export function crc32(input: Input, seed = 0): number {
   if (isBufferLike(input)) {
-    return crcBuffer(input, seed, table32, tables32By16);
+    return crcBuffer(input, seed, tables32By16);
   }
   return crcGenericString(input, seed, table32);
 }
 
 export function crc32c(input: Input, seed = 0): number {
   if (isBufferLike(input)) {
-    return crcBuffer(input, seed, table32c, tables32cBy16);
+    return crcBuffer(input, seed, tables32cBy16);
   }
   return crcGenericString(input, seed, table32c);
+}
+
+/**
+ * CRC32c of `input[start..end)` without creating a slice view.
+ * @internal
+ */
+export function crc32cRange(
+  input: Buffer | Uint8Array,
+  seed = 0,
+  start = 0,
+  end = input.length,
+): number {
+  return crcBuffer(input, seed, tables32cBy16, start, end);
 }

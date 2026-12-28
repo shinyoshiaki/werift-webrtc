@@ -11,6 +11,7 @@ import {
   buildTransactionOptions,
   resolveRequestAddress,
   Transaction,
+  transactionIntegrityKey,
 } from "./transaction";
 
 const log = debug("werift-ice:packages/ice/src/stun/tcpProtocol.ts");
@@ -190,8 +191,8 @@ abstract class BaseTcpProtocol implements Protocol {
         this.transactions[message.transactionIdHex]
       ) {
         const transaction = this.transactions[message.transactionIdHex];
-        const verified = transaction.integrityKey
-          ? parseMessage(data, transaction.integrityKey)
+        const verified = transaction.verifyKey
+          ? parseMessage(data, transaction.verifyKey)
           : message;
         if (!verified) {
           log("STUN response failed MESSAGE-INTEGRITY check");
@@ -256,7 +257,13 @@ abstract class BaseTcpProtocol implements Protocol {
       ),
     };
     if (integrityKey) {
-      request.addIntegrity(integrityKey, options.integrityAlgorithm);
+      request.addIntegrity(
+        transactionIntegrityKey({
+          integrityKey,
+          preparedIntegrityKey: options.preparedIntegrityKey,
+        })!,
+        options.integrityAlgorithm,
+      );
       request.addFingerprint();
     }
 

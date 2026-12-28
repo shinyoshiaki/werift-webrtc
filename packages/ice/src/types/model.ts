@@ -1,7 +1,7 @@
 import type { Candidate } from "../candidate";
 import type { Address, Event } from "../imports/common";
 import type { MessageIntegrityMode } from "../stun/const";
-import type { Message } from "../stun/message";
+import type { Message, StunIntegrityKey } from "../stun/message";
 
 /**
  * Options for a STUN transaction / Protocol.request.
@@ -43,6 +43,13 @@ export interface TransactionRequestOptions {
    * complete the transaction.
    */
   integrityKey?: Buffer;
+  /**
+   * The HMAC key of `integrityKey` prepared once (the ICE agent's per-password
+   * cache), so signing and verifying do not prepare it for every request.
+   * Used only when its bytes equal `integrityKey`; otherwise ignored.
+   * @internal
+   */
+  preparedIntegrityKey?: StunIntegrityKey;
   /**
    * Integrity attributes a request signed with `integrityKey` carries.
    * Defaults to `"sha1"` (MESSAGE-INTEGRITY only). Responses are accepted
