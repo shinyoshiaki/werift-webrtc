@@ -6,13 +6,11 @@ ide:
   dock: right
   baseCommit: "b37da4f700cdf621914b9f702703e626c9fcbc66"
   lineBase:
-    ".": "586af3cc4d46c2450c5deded7ea6257e77e30d7d"
-    "changelog.md": "working@586af3cc4d46c2450c5deded7ea6257e77e30d7d"
-    "packages/ice/src/candidateGatherer.ts": "working@586af3cc4d46c2450c5deded7ea6257e77e30d7d"
-    "packages/ice/src/iceBase.ts": "working@586af3cc4d46c2450c5deded7ea6257e77e30d7d"
-    "packages/ice/tests/ice/fixed-port-range.test.ts": "working@586af3cc4d46c2450c5deded7ea6257e77e30d7d"
-    "packages/webrtc/README.md": "working@586af3cc4d46c2450c5deded7ea6257e77e30d7d"
-    "packages/webrtc/src/api/peerConfig.ts": "working@586af3cc4d46c2450c5deded7ea6257e77e30d7d"
+    ".": "95fc00de0dfd66d4618c17ce44546130ba75f92a"
+    "changelog.md": "working@95fc00de0dfd66d4618c17ce44546130ba75f92a"
+    "packages/ice/src/iceBase.ts": "working@95fc00de0dfd66d4618c17ce44546130ba75f92a"
+    "packages/webrtc/README.md": "working@95fc00de0dfd66d4618c17ce44546130ba75f92a"
+    "packages/webrtc/src/api/peerConfig.ts": "working@95fc00de0dfd66d4618c17ce44546130ba75f92a"
 ---
 # 固定 UDP ポート範囲で追加 STUN ソケットがポートを使い切る問題の修正（#940）
 
@@ -28,10 +26,10 @@ ide:
 
 - 固定範囲では、通常の構成で transport ごとに 1 ポート節約できます。
 - 経路の分割でも、相手の候補を見て必要なら wildcard を開きます。
-- 経路の分割で、こちらが offer 側、相手が port-restricted NAT の配下という組み合わせだけは、既定では接続できません。`iceWildcardStunSocket: "always"` で従来の動作に戻せます。
+- 経路の分割で、こちらが offer 側、相手が port-restricted NAT の配下という組み合わせだけは、既定では最初の接続に失敗します。失敗後の ICE restart か `iceWildcardStunSocket: "always"` で接続できます。ただし、2 つの経路の公開アドレスが同じ場合に限ります。違う場合は TURN が必要です。
 - 範囲を指定しない構成と IPv6 wildcard は変わりません。
 
-差分の比較元は develop の `b37da4f70` です。相手の候補を見る変更（主要変更 4）は、作成時点で未コミットです。
+差分の比較元は develop の `b37da4f70` です。相手の候補を見る変更（主要変更 4）は `95fc00de0` に入っています。その後の文書の訂正と NAT 試験の追加は、作成時点で未コミットです。
 
 ## 全体マップ
 
@@ -48,9 +46,9 @@ ide:
 </style>
 <svg class="flow" viewBox="0 0 660 230" role="img" aria-label="変更したコンポーネントのつながり">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:191" tabindex="0"><rect x="10" y="20" width="190" height="44" rx="6"/><text x="20" y="38">PeerConfig [2章]</text><text x="20" y="55">iceWildcardStunSocket</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:195" tabindex="0"><rect x="10" y="20" width="190" height="44" rx="6"/><text x="20" y="38">PeerConfig [2章]</text><text x="20" y="55">iceWildcardStunSocket</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:244" tabindex="0"><rect x="235" y="20" width="190" height="44" rx="6"/><text x="245" y="38">SecureTransport [2章]</text><text x="245" y="55">Manager が受け渡し</text></g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/iceBase.ts:824" tabindex="0"><rect x="460" y="20" width="190" height="44" rx="6"/><text x="470" y="38">IceOptions [2章]</text><text x="470" y="55">wildcardStunSocket</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/iceBase.ts:828" tabindex="0"><rect x="460" y="20" width="190" height="44" rx="6"/><text x="470" y="38">IceOptions [2章]</text><text x="470" y="55">wildcardStunSocket</text></g>
 <g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:689" tabindex="0"><rect x="460" y="120" width="190" height="44" rx="6"/><text x="470" y="138">抑制の判定 [1章]</text><text x="470" y="155">hostsCoverRoute</text></g>
 <g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:859" tabindex="0"><rect x="235" y="120" width="190" height="44" rx="6"/><text x="245" y="138">収集の待機 [3章]</text><text x="245" y="155">representative / 701</text></g>
 <g class="box"><rect x="10" y="120" width="190" height="44" rx="6"/><text x="20" y="138">setLocalDescription</text><text x="20" y="155">候補収集の利用側</text></g>
@@ -148,7 +146,7 @@ ICE の `wildcardStunSocket` と WebRTC の `iceWildcardStunSocket`（`"auto"` |
 </style>
 <svg class="flow" viewBox="0 0 660 190" role="img" aria-label="wildcardStunSocket 設定の受け渡し">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:1065" tabindex="0"><rect x="10" y="20" width="190" height="44" rx="6"/><text x="20" y="38">① PeerConfig</text><text x="20" y="55">既定値 auto</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:1069" tabindex="0"><rect x="10" y="20" width="190" height="44" rx="6"/><text x="20" y="38">① PeerConfig</text><text x="20" y="55">既定値 auto</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:244" tabindex="0"><rect x="235" y="20" width="190" height="44" rx="6"/><text x="245" y="38">② ICE へ受け渡し</text><text x="245" y="55">wildcardStunSocket</text></g>
 <g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:689" tabindex="0"><rect x="460" y="20" width="190" height="44" rx="6"/><text x="470" y="38">③ preferIpv4Hosts</text><text x="470" y="55">portRange かつ非 always</text></g>
 <g class="box"><rect x="460" y="100" width="190" height="44" rx="6"/><text x="470" y="118">④ 従来どおり開く</text><text x="470" y="135">IPv4 wildcard</text></g>
@@ -160,17 +158,17 @@ ICE の `wildcardStunSocket` と WebRTC の `iceWildcardStunSocket`（`"auto"` |
 </svg>
 
 ① `PeerConfig` に型と説明を追加し、既定値を `auto` にしました。
-[packages/webrtc/src/api/peerConfig.ts:191](review-diff:packages/webrtc/src/api/peerConfig.ts:191) / [packages/webrtc/src/api/peerConfig.ts:1065](review-diff:packages/webrtc/src/api/peerConfig.ts:1065)
+[packages/webrtc/src/api/peerConfig.ts:195](review-diff:packages/webrtc/src/api/peerConfig.ts:195) / [packages/webrtc/src/api/peerConfig.ts:1069](review-diff:packages/webrtc/src/api/peerConfig.ts:1069)
 
 ② `SecureTransportManager` が ICE の options に渡します。`setConfiguration()` で変えた値は、その後に作る transport にだけ効きます。
 [packages/webrtc/src/secureTransportManager.ts:244](review-diff:packages/webrtc/src/secureTransportManager.ts:244)
 
 ③ `CandidateGatherer` は `portRange` があり `always` でないときだけ抑制を検討します。型と契約は `IceOptions` にあります。
-[packages/ice/src/iceBase.ts:824](review-diff:packages/ice/src/iceBase.ts:824) / [packages/ice/src/candidateGatherer.ts:689](review-diff:packages/ice/src/candidateGatherer.ts:689)
+[packages/ice/src/iceBase.ts:828](review-diff:packages/ice/src/iceBase.ts:828) / [packages/ice/src/candidateGatherer.ts:689](review-diff:packages/ice/src/candidateGatherer.ts:689)
 
 ④ `always` か範囲なしでは、host の bind を待たずに wildcard を開きます。
 
-確認方法は [packages/ice/tests/ice/fixed-port-range.test.ts:152](review-diff:packages/ice/tests/ice/fixed-port-range.test.ts:152) と [packages/webrtc/tests/transport/icePortRange.test.ts:132](review-diff:packages/webrtc/tests/transport/icePortRange.test.ts:132) です。利用者向けの説明は [packages/webrtc/README.md:365](review-diff:packages/webrtc/README.md:365) にあり、必要ポート数の数え方も書かれています。差分は [packages/webrtc/src/api/peerConfig.ts:191](review-diff:packages/webrtc/src/api/peerConfig.ts:191)、[packages/webrtc/src/secureTransportManager.ts:244](review-diff:packages/webrtc/src/secureTransportManager.ts:244)、[packages/ice/src/iceBase.ts:824](review-diff:packages/ice/src/iceBase.ts:824) の順です。
+確認方法は [packages/ice/tests/ice/fixed-port-range.test.ts:152](review-diff:packages/ice/tests/ice/fixed-port-range.test.ts:152) と [packages/webrtc/tests/transport/icePortRange.test.ts:132](review-diff:packages/webrtc/tests/transport/icePortRange.test.ts:132) です。利用者向けの説明は [packages/webrtc/README.md:365](review-diff:packages/webrtc/README.md:365) にあり、必要ポート数の数え方も書かれています。差分は [packages/webrtc/src/api/peerConfig.ts:195](review-diff:packages/webrtc/src/api/peerConfig.ts:195)、[packages/webrtc/src/secureTransportManager.ts:244](review-diff:packages/webrtc/src/secureTransportManager.ts:244)、[packages/ice/src/iceBase.ts:828](review-diff:packages/ice/src/iceBase.ts:828) の順です。
 
 ## 主要変更 3: 収集の待機と 701 通知
 
@@ -324,7 +322,19 @@ Docker 内に、両側とも NAT の配下にあるネットワークを作り�
 | 外への経路が `veth*` だけ | 10/10 |
 | `veth*` へ移って ICE restart | 10/10 |
 
-残っている制約は、offer 側で相手が port-restricted NAT の配下にいる場合です。後から開いたソケットの住所を相手に伝えないので、相手の NAT が確認パケットを捨てます。`iceWildcardStunSocket: "always"` では 2/2 で接続できました。
+### 相手が port-restricted NAT の配下にいるとき
+
+後から開いたソケットの住所は相手に伝えないので、offer 側では相手の NAT が確認パケットを捨てます。回避できるかどうかは、2 つの経路の公開アドレスが同じかで決まります。
+
+| 出口の NAT | こちらの役割 | `auto` | `auto` + 失敗後の ICE restart | `always` | TURN（`auto`） |
+| --- | --- | --- | --- | --- | --- |
+| 両経路で共通 | offer | 0/10 | **10/10** | 2/2 | 未測定 |
+| 経路ごとに別 | offer | 0/6 | 0/4 | 0/4 | **10/10** |
+| 経路ごとに別 | answer | 0/6 | 0/4 | 0/4 | **10/10** |
+
+- **ICE restart**: 開いたソケットは restart 後も残り、次の offer に候補が載ります。
+- **出口が別の場合**: STUN で得られるのは `eth0` 側の公開アドレスです。相手に届くパケットは別のアドレスから来るので、どのポリシーでも捨てられます。この変更による後退ではありません（`always` は従来と同じソケット構成です）。
+- **ICE restart と出口が別の組み合わせ**は、リポジトリに入れていない一時的な試験の値です。
 
 Pion は非 BUNDLE の 3 transport に接続できず、ポートに余裕のある develop でも同じだったため、表から除きました。
 
@@ -340,7 +350,7 @@ Pion は非 BUNDLE の 3 transport に接続できず、ポートに余裕のあ
 
 ## レビュアーが確認すべき点・リスク
 
-- **経路の分割には接続できない組み合わせが残ります**: offer 側で相手が port-restricted NAT の配下にいる場合と、相手の場所が候補に現れない場合です。別のローカルアドレスへの DNAT も対象外です。README と changelog（[changelog.md:51](review-diff:changelog.md:51)）に書いてあります。
+- **経路の分割には接続できない組み合わせが残ります**: 相手が port-restricted NAT の配下で、こちらが offer 側の場合（最初の接続だけ）か、2 つの経路の公開アドレスが違う場合（TURN が必要）と、相手の場所が候補に現れない場合です。別のローカルアドレスへの DNAT も対象外です。README と changelog（[changelog.md:51](review-diff:changelog.md:51)）に書いてあります。
 - **`veth*` 経由の環境では 1 ポート多く必要です**: wildcard を開くため、transport ごとに 1 ポート増えます。狭い範囲では枯渇する可能性が残ります。
 - **相手の候補によってポートを 1 つ多く使います**: 担当外の候補が 1 つでもあれば、使わない経路でも開きます。相手の私的アドレスがローカルの `vmnet*` などの網と重なる場合も含みます。余裕のない範囲では、ほかの接続と取り合いになります。
 - **pranswer の間は開きません**: 仮のチェックリストは対象外で、最終の answer を受けてから開きます。
@@ -361,10 +371,10 @@ Pion は非 BUNDLE の 3 transport に接続できず、ポートに余裕のあ
 | `npm run ci` | 15 ステップ中 14 が成功。失敗は `doc:check` だけ |
 | `packages/ice` の `npm run pbt:deep` | 失敗 0 |
 
-`doc:check` は、生成 doc の差分が未コミットだと必ず失敗します。再生成しても内容が変わらないことはハッシュで確認しました。コミット後にもう一度実行してください。
+`doc:check` は、生成 doc の差分が未コミットだと必ず失敗します。`95fc00de0` をコミットした後の再実行では成功しました。
 
 変異確認では、最初に検出できないものが 2 件ありました。どちらも実際の動作では効いていない余分な条件だったので、コードから消しました。
 
 自動レビューで指摘された「stale 判定を削除しても成功するテスト」（[packages/ice/tests/ice/fixed-port-range.test.ts:322](review-diff:packages/ice/tests/ice/fixed-port-range.test.ts:322)）は、続きの処理を待ってから確かめるように直しました。
 
-未確認の項目は、Firefox、固定範囲での TURN 併用、実際の VPN やクラウド環境、パケットロスのある回線、報告者の実機、複数プロセスでの範囲共有、WPT です。
+未確認の項目は、Firefox、実際の VPN やクラウド環境、パケットロスのある回線、報告者の実機、複数プロセスでの範囲共有、WPT です。

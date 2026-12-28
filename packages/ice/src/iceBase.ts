@@ -817,9 +817,13 @@ export interface IceOptions {
    *   candidate routed from an address without a host socket. Known while
    *   gathering (an answerer), the socket is gathered as usual. Added later,
    *   it only sends checks and no candidate is signaled for it, so a peer
-   *   behind a NAT that drops packets from unknown addresses is not reached.
-   *   That peer and a DNAT to another local address need `"always"`.
+   *   behind a NAT that drops packets from unknown addresses is not reached
+   *   before an ICE restart, which keeps the socket and signals its candidate.
+   *   A DNAT to another local address needs `"always"`.
    * - `"always"`: opened as without `portRange`, taking a port of the range.
+   *
+   * No value reaches such a peer when the path to it leaves through another
+   * public address than the path to the STUN server: use a TURN server.
    */
   wildcardStunSocket?: "auto" | "always";
   /**

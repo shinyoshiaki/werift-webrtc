@@ -425,7 +425,9 @@ What `"auto"` gives up, connectivity checks included:
 
 - split routing when werift offers and the peer is behind a NAT that drops
   packets from addresses it has not sent to (port-restricted): the peer never
-  learns the address of the late socket,
+  learns the address of the late socket. An ICE restart
+  (`createOffer({ iceRestart: true })`) after the failure keeps that socket and
+  signals its candidate,
 - split routing that no remote candidate shows (the peer's address is not among
   its candidates),
 - a DNAT to a local address other than the host sockets',
@@ -434,7 +436,16 @@ What `"auto"` gives up, connectivity checks included:
   701 and does not open the wildcard socket afterwards, since that would exhaust
   the range again.
 
-Use `"always"` with a wider range if you need those paths. The IPv6 wildcard
+Use `"always"` with a wider range if you need those paths.
+
+With split routing and a peer behind such a NAT, both the ICE restart and
+`"always"` work only when the two paths leave through the same public address.
+The server-reflexive address is learned on the path to the STUN server; if the
+path to the peer goes through another NAT (a VPN with its own exit, for example),
+the peer sees a different address and its NAT drops the checks. Configure a TURN
+server for such hosts (over UDP it takes one port of the range).
+
+The IPv6 wildcard
 socket is opened in both modes, because IPv6 host sockets do not query STUN.
 
 Like `icePortRange`, a value changed by `setConfiguration()` applies to the ICE

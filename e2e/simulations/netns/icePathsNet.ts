@@ -7,6 +7,9 @@
  *   a --<second NIC> (10.0.2.2) -/    +-- internet 203.0.113.0/24 -- STUN .1
  *   b --------------------- NAT nb --/
  *
+ * With `secondNat`, the second NIC goes out through its own NAT nc
+ * (203.0.113.11) as a VPN does, in place of na.
+ *
  * The NATs are port-restricted (only replies come in) and drop packets whose
  * source is not of the LAN they arrive from, as an ISP or VPN gateway does.
  */
@@ -15,7 +18,14 @@ import dgram from "node:dgram";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
+import { NodeTurnServer } from "../../../packages/ice-server/src";
+
 export const STUN_URL = "stun:203.0.113.1:3478";
+export const TURN_SERVER = {
+  urls: "turn:203.0.113.1:3479",
+  username: "user",
+  credential: "password",
+};
 
 const sh = (command: string) =>
   execSync(command, { stdio: ["ignore", "pipe", "inherit"] }).toString();
@@ -38,11 +48,13 @@ export type Network = {
 export function createNetwork({
   second,
   peer = "nat",
+  secondNat = false,
 }: {
   second?: string;
   peer?: PeerPlace;
+  secondNat?: boolean;
 }): Network {
-  const namespaces = ["a", "b", "na", "nb"];
+  const namespaces = ["a", "b", "na", "nb", "nc"];
   sh("ip link add br0 type bridge");
   sh("ip addr add 203.0.113.1/24 dev br0");
   sh("ip link set br0 up");
@@ -97,7 +109,8 @@ export function createNetwork({
     // also reach the eth0 address of `a`.
     inNs("b", "ip route add default via 10.0.2.99");
   } else {
-    if (second) lan("na", "a", second, 2);
+    if (secondNat) nat("nc", "203.0.113.11");
+    if (second) lan(secondNat ? "nc" : "na", "a", second, 2);
     if (peer === "internet") {
       connectInternet("b", "203.0.113.20");
     } else {
@@ -149,6 +162,19 @@ export async function startStunServer() {
     socket.bind(3478, "0.0.0.0", () => resolve()),
   );
   return { close: () => socket.close() };
+}
+
+/** A TURN server (`TURN_SERVER`) relaying from the same address. */
+export async function startTurnServer() {
+  const { username, credential } = TURN_SERVER;
+  const server = new NodeTurnServer({
+    port: 3479,
+    relayAddress: "203.0.113.1",
+    tcp: false,
+    credentials: { [username]: credential },
+  });
+  await server.listen();
+  return server;
 }
 
 export type PeerCandidate = {

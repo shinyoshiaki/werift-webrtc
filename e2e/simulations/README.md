@@ -121,6 +121,9 @@ werift と相手（既定は werift と Chromium）を別々の network namespac
 | 外への経路が除外 NIC だけ                     | wildcard ソケットを開いて接続する                                                                                     |
 | 除外 NIC へ経路が移って ICE restart           | 同上                                                                                                                  |
 | 経路の分割（相手への経路だけ除外 NIC）        | 相手の候補を見て wildcard ソケットを開く。offer 側で相手が NAT 配下のときだけは、`"always"` でなければ接続**しない** |
+| 経路の分割で失敗した後に ICE restart          | 開いたままのソケットの候補を通知し、相手が NAT 配下でも接続する                                                       |
+| 除外 NIC の出口が別の NAT（VPN など）         | STUN で得た住所と相手から見える住所が違うので、ポリシーによらず接続**しない**                                         |
+| 同上で TURN を使う                            | `eth0` 側の TURN サーバーを経由して接続する                                                                           |
 | 経路の分割で 6 ポートに 3 transport           | 後から開くソケットを含めて範囲に収まる                                                                                |
 
 結果は `[ice-paths] シナリオ | 相手 | 成功数/試行数` の行に出ます。環境変数（別の版の werift、ポリシー、相手、絞り込み、繰り返し回数）は `icePaths.sim.ts` の先頭にあります。`ICE_PATHS_POLICY=always` では、3 ポートに 3 transport のシナリオは失敗します。
@@ -128,6 +131,6 @@ werift と相手（既定は werift と Chromium）を別々の network namespac
 | パス                        | 内容                                                                  |
 | --------------------------- | --------------------------------------------------------------------- |
 | `netns/in-container-ice.sh` | コンテナ内でシナリオを `node --test` で実行する                       |
-| `netns/icePathsNet.ts`      | 共通の準備（namespace、NAT、経路、STUN サーバー、peer プロセスの起動） |
+| `netns/icePathsNet.ts`      | 共通の準備（namespace、NAT、経路、STUN / TURN サーバー、peer プロセスの起動） |
 | `netns/icePathsPeer.ts`     | werift / Chromium の peer プロセス                                    |
 | `netns/icePaths.sim.ts`     | シナリオ                                                              |

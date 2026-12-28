@@ -25,6 +25,8 @@ import {
   peerScript,
   startPeer,
   startStunServer,
+  startTurnServer,
+  TURN_SERVER,
 } from "./icePathsNet";
 
 const repoWerift = fileURLToPath(
@@ -35,6 +37,8 @@ const underTest = env.ICE_PATHS_WERIFT ?? repoWerift;
 const repeat = Number(env.ICE_PATHS_REPEAT ?? 1);
 const peers = (env.ICE_PATHS_PEERS ?? "werift,chromium").split(",");
 
+const always = env.ICE_PATHS_POLICY === "always";
+
 type Scenario = {
   name: string;
   /** Name of the second NIC of `a`. `veth*` is not gathered by werift. */
@@ -44,6 +48,12 @@ type Scenario = {
   arrange?: (network: Network) => void;
   /** Changes the routes of the connected peers, which then restart ICE. */
   move?: (network: Network) => void;
+  /** The second NIC goes out through another NAT than eth0. */
+  secondNat?: boolean;
+  /** `a` also uses the TURN server, reached through eth0. */
+  turn?: boolean;
+  /** The first attempt is expected to fail; the result is that of an ICE restart. */
+  restartAfterFailure?: boolean;
   /** The peer offers, so `a` knows its candidates before gathering. */
   peerOffers?: boolean;
   transports?: number;
@@ -99,6 +109,18 @@ const scenarios: Scenario[] = [
       connects: true,
     }),
   ),
+  // The late socket is kept and advertised by the restart.
+  ...(always
+    ? []
+    : [
+        {
+          name: "split route, ICE restart after the failure: peer behind a port-restricted NAT",
+          second: "vethx",
+          arrange: splitRoute,
+          restartAfterFailure: true,
+          connects: true,
+        },
+      ]),
   ...[false, true].flatMap((peerOffers): Scenario[] => {
     const role = peerOffers ? "answering" : "offering";
     return [
@@ -119,12 +141,31 @@ const scenarios: Scenario[] = [
       },
       {
         // Offering, the socket opened for the peer is not advertised, so
-        // the peer's NAT drops its checks: needs "always".
+        // the peer's NAT drops its checks: needs "always" or an ICE restart.
         name: `split route, ${role}: peer behind a port-restricted NAT`,
         second: "vethx",
         arrange: splitRoute,
         peerOffers,
-        connects: peerOffers || env.ICE_PATHS_POLICY === "always",
+        connects: peerOffers || always,
+      },
+      {
+        // The server-reflexive address is that of the NAT towards the STUN
+        // server, not the one the peer sees: no policy helps.
+        name: `separate NATs, ${role}: peer behind a port-restricted NAT`,
+        second: "vethx",
+        secondNat: true,
+        arrange: splitRoute,
+        peerOffers,
+        connects: false,
+      },
+      {
+        name: `separate NATs with TURN, ${role}: peer behind a port-restricted NAT`,
+        second: "vethx",
+        secondNat: true,
+        turn: true,
+        arrange: splitRoute,
+        peerOffers,
+        connects: true,
       },
     ];
   }),
@@ -134,6 +175,9 @@ const scenarios: Scenario[] = [
 async function attempt(scenario: Scenario, peerKind: string) {
   const { transports = 1, range = [50000, 50011] } = scenario;
   const network = createNetwork(scenario);
+  // One per attempt: the ports of `a` repeat, and a server refuses a new
+  // allocation while it keeps that of an earlier process on the same port.
+  const turn = scenario.turn ? await startTurnServer() : undefined;
   let a: Peer | undefined;
   let b: Peer | undefined;
   try {
@@ -141,6 +185,7 @@ async function attempt(scenario: Scenario, peerKind: string) {
     const config = {
       transports,
       icePortRange: range,
+      ...(scenario.turn ? { turn: TURN_SERVER } : {}),
       ...(env.ICE_PATHS_POLICY
         ? { iceWildcardStunSocket: env.ICE_PATHS_POLICY }
         : {}),
@@ -185,6 +230,11 @@ async function attempt(scenario: Scenario, peerKind: string) {
     if (scenario.peerOffers) await connect(b, a);
     else await connect(a, b);
     let result = await a.request({ cmd: "ping", timeoutMs: 8_000 });
+    if (scenario.restartAfterFailure) {
+      assert.ok(!result.ok, "connected without an ICE restart");
+      await connect(a, b, true);
+      result = await a.request({ cmd: "ping", timeoutMs: 10_000 });
+    }
     if (scenario.move) {
       assert.ok(result.ok, "the connection before the move failed");
       scenario.move(network);
@@ -195,6 +245,7 @@ async function attempt(scenario: Scenario, peerKind: string) {
     return !!result.ok;
   } finally {
     await Promise.all([a?.stop(), b?.stop()]);
+    await turn?.close();
     network.remove();
     await setTimeout(50);
   }

@@ -31,9 +31,9 @@ const print = (value: object) =>
 
 async function weriftPeer(): Promise<Handler> {
   const { RTCPeerConnection } = await import(args[0]!);
-  const { transports = 1, ...config } = JSON.parse(args[1]!);
+  const { transports = 1, turn, ...config } = JSON.parse(args[1]!);
   const pc: WeriftPeerConnection = new RTCPeerConnection({
-    iceServers: [{ urls: stunUrl }],
+    iceServers: [{ urls: stunUrl }, ...(turn ? [turn] : [])],
     iceUseIpv6: false,
     ...(transports > 1 ? { bundlePolicy: "disable" } : {}),
     ...config,
