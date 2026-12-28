@@ -968,32 +968,7 @@ export class RTCRtpReceiver {
           signal: this.rtcpCancel.signal,
         });
 
-        const reports = Object.entries(this.remoteStreams).map(
-          ([ssrc, stream]) => {
-            let lastSRtimestamp = 0,
-              delaySinceLastSR = 0;
-            if (this.lastSRtimestamp[ssrc]) {
-              lastSRtimestamp = this.lastSRtimestamp[ssrc];
-              const delaySeconds =
-                timestampSeconds() - this.receiveLastSRTimestamp[ssrc];
-              if (delaySeconds > 0 && delaySeconds < 65536) {
-                delaySinceLastSR = int(delaySeconds * 65536);
-              }
-            }
-
-            return new RtcpReceiverInfo({
-              ssrc: Number(ssrc),
-              fractionLost: stream.fraction_lost,
-              packetsLost: stream.packets_lost,
-              highestSequence: stream.max_seq,
-              jitter: stream.jitter,
-              lsr: lastSRtimestamp,
-              dlsr: delaySinceLastSR,
-            });
-          },
-        );
-
-        const packet = new RtcpRrPacket({ ssrc: this.rtcpSsrc, reports });
+        const packet = this.buildReceiverReport();
 
         try {
           if (this.config.debug.receiverReportDelay) {
@@ -1006,6 +981,30 @@ export class RTCRtpReceiver {
         }
       }
     } catch (error) {}
+  }
+
+  /** Receiver Report of every remote stream; starts their next loss interval. */
+  private buildReceiverReport() {
+    const reports = Object.entries(this.remoteStreams).map(([ssrc, stream]) => {
+      let lastSRtimestamp = 0,
+        delaySinceLastSR = 0;
+      if (this.lastSRtimestamp[ssrc]) {
+        lastSRtimestamp = this.lastSRtimestamp[ssrc];
+        const delaySeconds =
+          timestampSeconds() - this.receiveLastSRTimestamp[ssrc];
+        if (delaySeconds > 0 && delaySeconds < 65536) {
+          delaySinceLastSR = int(delaySeconds * 65536);
+        }
+      }
+
+      return new RtcpReceiverInfo({
+        ssrc: Number(ssrc),
+        ...stream.takeReceptionReport(),
+        lsr: lastSRtimestamp,
+        dlsr: delaySinceLastSR,
+      });
+    });
+    return new RtcpRrPacket({ ssrc: this.rtcpSsrc, reports });
   }
 
   private getInboundRtpStatsId(track: MediaStreamTrack) {

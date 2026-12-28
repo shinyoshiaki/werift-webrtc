@@ -1,3 +1,4 @@
+import { describe, expect, test, vi } from "vitest";
 import { uint16Add } from "../../../common/src";
 import { RtcpReceiverInfo, RtpHeader, RtpPacket } from "../../src";
 import { StreamStatistics } from "../../src/media/receiver/statistics";
@@ -166,6 +167,42 @@ describe("packages/webrtc/src/media/statics.ts", () => {
       dlsr: 0,
     });
     expect(report.serialize().readUInt32BE(12)).toBe(2 ** 27);
+  });
+
+  test("the reception report carries the sequence number cycles", () => {
+    // Arrange: 65535 をまたぐ 10 個
+    const counter = new StreamStatistics(8000);
+
+    // Act
+    createRtpPackets(10, 65530).forEach((p) => counter.add(p));
+
+    // Assert: 上位 16 bit に一周した回数が入る
+    expect(counter.takeReceptionReport().highestSequence).toBe(0x10003);
+
+    // Act: 一周の回数が 16 bit を超える
+    counter.cycles = 2 ** 32;
+
+    // Assert: uint32 に収まる
+    expect(counter.takeReceptionReport().highestSequence).toBe(3);
+  });
+
+  test("a system clock correction does not count as jitter", () => {
+    // Arrange: 同じ瞬間に届いた 2 個の間に、システム時刻が 1 時間進む
+    const counter = new StreamStatistics(8000);
+    const packets = createRtpPackets(2);
+    const date = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const monotonic = vi.spyOn(performance, "now").mockReturnValue(5_000);
+
+    // Act
+    counter.add(packets[0]);
+    date.mockReturnValue(1_000_000 + 3_600_000);
+    monotonic.mockReturnValue(5_020);
+    counter.add(packets[1]);
+    date.mockRestore();
+    monotonic.mockRestore();
+
+    // Assert: timestamp と同じ 20 ms の間隔なので jitter は 0 (丸めの 1 tick まで)
+    expect(counter.jitter_q4).toBeLessThanOrEqual(1);
   });
 
   test("test_with_jitter", () => {

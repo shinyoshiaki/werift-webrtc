@@ -12,6 +12,8 @@ import {
   RTCRtpCodingParameters,
   RTCStatsReport,
   RTP_EXTENSION_URI,
+  RtcpPacketConverter,
+  type RtcpRrPacket,
   RtcpSenderInfo,
   RtcpSrPacket,
   RtpHeader,
@@ -64,6 +66,39 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
       await setTimeout(10);
       receiver.stop();
     }));
+
+  test("累積損失が 24 bit を超えても Receiver Report を送り続ける", async () => {
+    // Arrange: 番号が毎回 32767 進み、累積損失が 2^23 - 1 を超える。送信ループの待ちは最短にする
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const { receiver, dtls } = createVideoReceiver();
+    const sent: Buffer[] = [];
+    vi.spyOn(dtls, "sendRtcp").mockImplementation(async (packets) => {
+      sent.push(...packets.map((packet) => packet.serialize()));
+      return 0;
+    });
+    for (let i = 0; i < 600; i++) {
+      receiver.handleRtpBySsrc(
+        createMediaRtpPacket({ sequenceNumber: (i * 32767) & 0xffff }),
+        {},
+      );
+    }
+
+    // Act: 受信開始で動き出した送信ループの最初の報告を待つ
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0), 3000);
+    receiver.stop();
+    random.mockRestore();
+
+    // Assert: 損失は上限で止まり、最大番号には一周した回数が入る
+    const [report] = RtcpPacketConverter.deSerialize(sent[0]!) as [
+      RtcpRrPacket,
+    ];
+    expect(report.reports).toHaveLength(1);
+    expect(report.reports[0]).toMatchObject({
+      packetsLost: 0x7fffff,
+      highestSequence: 599 * 32767,
+      fractionLost: 255,
+    });
+  });
 
   test("TWCC extension が無い RTP は handleTWCC に undefined を渡さない", () => {
     // Arrange

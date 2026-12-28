@@ -78,7 +78,6 @@ const seqDelta = (a: number, b: number) =>
   ((((b - a) & 0xffff) + 0x8000) & 0xffff) - 0x8000;
 
 const TICK_US = 250;
-const MIN_DELTA_US = -0x8000 * TICK_US;
 const MAX_DELTA_US = 0x7fff * TICK_US;
 
 /** Read a serialized TWCC feedback back from the wire. */
@@ -101,10 +100,18 @@ function receiveTimedTwcc(arrivals: TimedTwccArrival[]) {
     packet: { serialize(): Buffer };
     highest: number;
     receivedAt: Map<number, number>;
+    /** Which feedback trigger sent it. */
+    sentAt: number;
   }[] = [];
+  let trigger = 0;
   const sendRtcp = async (packets: { serialize(): Buffer }[]) => {
     for (const packet of packets) {
-      sent.push({ packet, highest, receivedAt: new Map(receivedAt) });
+      sent.push({
+        packet,
+        highest,
+        receivedAt: new Map(receivedAt),
+        sentAt: trigger,
+      });
     }
   };
   // microTime() が seed の決めた時刻を返すように、単調時計だけを差し替える
@@ -118,7 +125,9 @@ function receiveTimedTwcc(arrivals: TimedTwccArrival[]) {
       receivedAt.set(ext, atUs);
       highest = Math.max(highest, ext);
       rx.handleTWCC(ext & 0xffff);
+      trigger++;
       if (flush) (rx as any).sendTWCC();
+      trigger++;
     }
     (rx as any).sendTWCC();
   } finally {
@@ -131,6 +140,7 @@ function receiveTimedTwcc(arrivals: TimedTwccArrival[]) {
 }
 
 describe("rtp receiver property", propertyOptions(), () => {
+  let repeatedNumbers = 0;
   test.each(cases)(
     title(
       "compact (順着): media の seq は padding を飛ばした分だけ詰まり、実ロスの欠番は残る",
@@ -197,6 +207,12 @@ describe("rtp receiver property", propertyOptions(), () => {
     ({ seed }) => {
       // Arrange: 順着の TSN（短い / 長い / 報告窓ほどの欠番、wrap をまたぐ）と、ランダムな feedback 送信点
       const arrivals = randomTwccArrivals(seededRandom(seed), steps);
+      const pendingNumbers = new Set<number>();
+      for (const { ext, flush } of arrivals) {
+        if (pendingNumbers.has(ext & 0xffff)) repeatedNumbers++;
+        pendingNumbers.add(ext & 0xffff);
+        if (flush || pendingNumbers.size > 10) pendingNumbers.clear();
+      }
       const sendRtcp = vi.fn(async (_packets: unknown[]) => {});
       const rx = new ReceiverTWCC({ sendRtcp } as never, 1, 2);
       rx.twccRunning = false;
@@ -254,10 +270,18 @@ describe("rtp receiver property", propertyOptions(), () => {
     },
   );
 
-  const timing = { subTick: 0, negative: 0, clamped: 0, recovered: 0, wrap: 0 };
+  test.skipIf(seedSelected)(
+    "twcc feedback: 送信前に同じ 16 bit の番号が 2 回届く場面が seed に含まれる",
+    () => {
+      // Assert: 番号の重なりが実際に出た
+      expect(repeatedNumbers).toBeGreaterThan(0);
+    },
+  );
+
+  const timing = { subTick: 0, negative: 0, split: 0, wrap: 0 };
   test.each(cases)(
     title(
-      "twcc feedback: 復元した受信時刻の誤差は 125µs 以下で、int16 の範囲を超える差は上下限で打ち切られ、残りは次の delta で取り戻す",
+      "twcc feedback: 復元した受信時刻の誤差は常に 125µs 以下で、int16 の delta で表せない間隔では feedback を分ける",
     ),
     ({ seed }) => {
       // Arrange: 250µs 未満から 8.19 秒超までの間隔で、欠番・並べ替え・重複のある TSN
@@ -268,7 +292,8 @@ describe("rtp receiver property", propertyOptions(), () => {
 
       // Assert: 送信側と同じく基準時刻に delta を足し、packet ごとに受信時刻と比べる
       expect(feedbacks.length).toBeGreaterThan(0);
-      for (const { twcc, highest, receivedAt } of feedbacks) {
+      let previous: { sentAt: number; lastAt: number } | undefined;
+      for (const { twcc, highest, receivedAt, sentAt } of feedbacks) {
         const received = twcc.packetResults.filter((r) => r.received);
         expect(twcc.recvDeltas).toHaveLength(received.length);
         const actual = received.map((r) => {
@@ -283,30 +308,27 @@ describe("rtp receiver property", propertyOptions(), () => {
           (base % TWCC_REFERENCE_WRAP_US) / 64_000,
         );
 
+        // Assert: どの packet も、復元した時刻は実際の受信時刻から半 tick 以内
         let reconstructed = base;
-        let previousClamped = false;
         twcc.recvDeltas.forEach(({ delta }, i) => {
-          // Assert: delta は、復元済みの時刻から見た差 (int16 の範囲に収めた値) に最も近い tick
-          const wanted = actual[i]! - reconstructed;
-          const limited = Math.min(
-            MAX_DELTA_US,
-            Math.max(MIN_DELTA_US, wanted),
-          );
-          expect(
-            Math.abs(delta - limited),
-            `packet ${i}: wanted ${wanted}, delta ${delta}`,
-          ).toBeLessThanOrEqual(TICK_US / 2);
           reconstructed += delta;
-
-          const clamped = Math.abs(actual[i]! - reconstructed) > TICK_US / 2;
+          expect(
+            Math.abs(actual[i]! - reconstructed),
+            `packet ${i}: received ${actual[i]}, reconstructed ${reconstructed}`,
+          ).toBeLessThanOrEqual(TICK_US / 2);
           if (i > 0 && Math.abs(actual[i]! - actual[i - 1]!) < TICK_US) {
             timing.subTick++;
           }
           if (delta < 0) timing.negative++;
-          if (clamped) timing.clamped++;
-          if (previousClamped && !clamped) timing.recovered++;
-          previousClamped = clamped;
         });
+
+        // Assert: 同時に送った feedback を分けるのは、次の受信時刻に delta が届かないときだけ
+        if (previous && previous.sentAt === sentAt) {
+          const gap = Math.abs(actual[0]! - previous.lastAt);
+          expect(gap).toBeGreaterThan(MAX_DELTA_US - TICK_US);
+          timing.split++;
+        }
+        previous = { sentAt, lastAt: actual.at(-1)! };
       }
       const wraps = (us: number) => Math.floor(us / TWCC_REFERENCE_WRAP_US);
       if (wraps(arrivals[0]!.atUs) !== wraps(arrivals.at(-1)!.atUs)) {
@@ -316,7 +338,7 @@ describe("rtp receiver property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "twcc feedback の受信時刻: 250µs 未満の間隔、負の delta、打ち切りとその後の回復、基準時刻の折り返しが seed に含まれる",
+    "twcc feedback の受信時刻: 250µs 未満の間隔、負の delta、feedback の分割、基準時刻の折り返しが seed に含まれる",
     () => {
       // Assert: 境界の場面がすべて出た
       for (const [key, hits] of Object.entries(timing)) {

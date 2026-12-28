@@ -275,6 +275,58 @@ describe("ReceiverTWCC", () => {
     }
   });
 
+  test("8.19 秒を超えて空いた packet は、新しい基準時刻の feedback に分けて報告する", () => {
+    // Arrange: 1 回の送信の中で 20 秒止まり、その後 5 ms 間隔で届く
+    const { rx, dtls } = makeReceiver();
+    const arrivalsMs = [0, 20_000, 20_005, 20_010];
+    for (const [tsn, ms] of arrivalsMs.entries()) {
+      rx.extensionInfo[tsn] = { tsn, timestamp: BigInt((960 + ms) * 1000) };
+    }
+
+    // Act
+    (rx as any).sendTWCC();
+
+    // Assert: 2 つの feedback になり、どの packet の時刻も実際の受信時刻と一致する
+    const feedbacks = dtls.sendRtcp.mock.calls.map(([packets]) => {
+      const [packet] = packets as RtcpTransportLayerFeedback[];
+      const [decoded] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
+        RtcpTransportLayerFeedback,
+      ];
+      return decoded.feedback as TransportWideCC;
+    });
+    expect(
+      feedbacks.map((f) =>
+        f.packetResults.map((r) => [r.sequenceNumber, r.receivedAtMs - 960]),
+      ),
+    ).toEqual([
+      [[0, 0]],
+      [
+        [1, 20_000],
+        [2, 20_005],
+        [3, 20_010],
+      ],
+    ]);
+    expect(feedbacks.map((f) => f.fbPktCount)).toEqual([0, 1]);
+  });
+
+  test("送信前に番号が一周しても、同じ 16 bit の番号の packet を両方報告する", () => {
+    // Arrange
+    const { rx, dtls } = makeReceiver();
+
+    // Act: 半周ずつ 2 回進み、番号 100 が 2 回届く
+    for (const tsn of [100, 100 + 0x8000, 100]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Assert: 3 個とも受信として報告する
+    const received = dtls.sendRtcp.mock.calls.flatMap(([packets]) => {
+      const [packet] = packets as RtcpTransportLayerFeedback[];
+      return (packet.feedback as TransportWideCC).packetResults
+        .filter((r) => r.received)
+        .map((r) => r.sequenceNumber);
+    });
+    expect(received).toEqual([100, 100 + 0x8000, 100]);
+  });
+
   test("同一 DTLS の interleaved TSN は PacketNotReceived にしない", async () => {
     // Arrange: BUNDLE audio/video が TSN を交互に使う
     const dtls = {

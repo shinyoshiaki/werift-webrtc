@@ -4,6 +4,9 @@ import { getStatsTimestamp } from "../stats";
 
 // from aiortc
 
+/** Largest cumulative loss of a reception report block (signed 24 bits). */
+const MAX_CUMULATIVE_LOST = 0x7fffff;
+
 export class StreamStatistics {
   base_seq?: number;
   max_seq?: number;
@@ -27,7 +30,11 @@ export class StreamStatistics {
     this.clockRate = clockRate;
   }
 
-  add(packet: RtpPacket, now: number = Date.now() / 1000) {
+  /**
+   * @param now arrival time in seconds. The default comes from the monotonic
+   * clock, so a system clock correction does not count as jitter.
+   */
+  add(packet: RtpPacket, now?: number) {
     const inOrder =
       this.max_seq == undefined ||
       uint16Gt(packet.header.sequenceNumber, this.max_seq);
@@ -41,7 +48,9 @@ export class StreamStatistics {
     }
 
     if (inOrder) {
-      const arrival = int(now * this.clockRate);
+      const arrival = int(
+        (now ?? this.lastPacketReceivedTimestamp / 1000) * this.clockRate,
+      );
 
       if (
         this.max_seq != undefined &&
@@ -80,7 +89,8 @@ export class StreamStatistics {
     if (expected_interval == 0 || lost_interval <= 0) {
       return 0;
     } else {
-      return Math.floor((lost_interval << 8) / expected_interval);
+      // Not `<< 8`: it overflows int32 from 2^23 lost packets.
+      return Math.floor((lost_interval * 256) / expected_interval);
     }
   }
 
@@ -95,5 +105,20 @@ export class StreamStatistics {
   get packets_lost() {
     const lost = this.packets_expected - this.packets_received;
     return lost < 0 ? 0 : lost;
+  }
+
+  /**
+   * Loss and sequence fields of a reception report block (RFC 3550 §6.4.1),
+   * within the range of their wire fields. Reading them starts the next
+   * `fractionLost` interval.
+   */
+  takeReceptionReport() {
+    return {
+      fractionLost: this.fraction_lost,
+      packetsLost: Math.min(this.packets_lost, MAX_CUMULATIVE_LOST),
+      // Sequence number cycles in the upper 16 bits.
+      highestSequence: (this.cycles + (this.max_seq ?? 0)) >>> 0,
+      jitter: this.jitter,
+    };
   }
 }

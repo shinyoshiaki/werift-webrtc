@@ -65,7 +65,9 @@ export interface TwccArrival {
  * long gaps), received in order across the 16-bit wrap, with feedback forced
  * at random points. Rarely the step is 32,000–32,768 (a loss of up to 32,767
  * consecutive TSNs, around one full feedback window); half of those are
- * exactly 32,768, the largest forward jump 16-bit numbers can express.
+ * exactly 32,768, the largest forward jump 16-bit numbers can express. Such a
+ * jump is often followed closely by another one, so the same 16-bit number can
+ * come twice before a feedback is sent.
  */
 export function randomTwccArrivals(
   rng: SeededRandom,
@@ -73,8 +75,11 @@ export function randomTwccArrivals(
 ): TwccArrival[] {
   const arrivals: TwccArrival[] = [];
   let ext = startExt(rng);
+  let farJumpUntil = -1;
   for (let i = 0; i < length; i++) {
-    ext += rng.chance(0.005)
+    const far = i <= farJumpUntil ? rng.chance(0.4) : rng.chance(0.005);
+    if (far) farJumpUntil = i + rng.int(1, 6);
+    ext += far
       ? rng.chance(0.5)
         ? 32_768
         : rng.int(32_000, 32_768)

@@ -562,7 +562,7 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 
 ## TWCC receive timing
 
-The receiver rounds each arrival relative to the time reconstructed from the preceding feedback deltas. For representable deltas this keeps the error within half a 250 µs tick throughout the report, including reordered arrivals.
+The receiver rounds each arrival relative to the time reconstructed from the preceding feedback deltas. This keeps the error within half a 250 µs tick throughout the report, including reordered arrivals. When a receive time is further from the previous one than a delta can express (about 8.19 s), the report ends there and the next one starts with its own reference time.
 
 ## TWCC send-side bandwidth estimation
 
