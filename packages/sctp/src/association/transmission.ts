@@ -11,12 +11,10 @@ import {
   SCTP_COMMON_HEADER_SIZE,
 } from "../chunk";
 import { SCTP_STATE } from "../const";
-import { bundleItem, chunkWireSize } from "./bundleItem";
 import type { CongestionControl } from "./congestion";
-import type { SctpContext } from "./context";
-import { FLUSH_EVENT } from "./event";
+import { type SctpContext, SctpPacketKind } from "./context";
 import type { OutboundData } from "./outboundData";
-import { SctpPacketKind } from "./packetKind";
+import { FLUSH_EVENT } from "./output";
 import type { DataReceiver } from "./receiver";
 import {
   type DataSender,
@@ -27,9 +25,9 @@ import {
   TAKE_FULL,
 } from "./sender";
 import type { ReconfigRequestPlan, StreamReset } from "./streamReset";
+import { bundleItem, chunkWireSize } from "./wire";
 // Classes that are only types here; scriptc compiles them only when loaded.
 import "./congestion";
-import "./context";
 import "./outboundData";
 import "./receiver";
 import "./streamReset";

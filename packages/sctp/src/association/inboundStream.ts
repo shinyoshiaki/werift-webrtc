@@ -11,8 +11,8 @@ import {
   SCTP_DATA_FIRST_FRAG,
   SCTP_DATA_LAST_FRAG,
   SCTP_DATA_UNORDERED,
-} from "./dataFlags";
-import { tsnPlusOne } from "./tsn";
+  tsnPlusOne,
+} from "./wire";
 // Classes that are only types here; scriptc compiles them only when loaded.
 import "../chunk";
 

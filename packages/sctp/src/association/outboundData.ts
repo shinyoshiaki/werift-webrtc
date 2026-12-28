@@ -5,16 +5,18 @@ import { FifoQueue, random32, uint16Add } from "../imports/commonSansIo";
 import type { OutgoingSSNResetRequestParam } from "../param";
 import type { CongestionControl } from "./congestion";
 import type { SctpContext } from "./context";
+import { SctpSendResult } from "./output";
+import { SendWaiters } from "./sendWaiters";
 import {
+  dataChunkBookSize,
   SCTP_DATA_FIRST_FRAG,
   SCTP_DATA_LAST_FRAG,
   SCTP_DATA_UNORDERED,
-} from "./dataFlags";
-import { SctpSendResult } from "./event";
-import { toWireUint, UINT16_MAX, UINT32_MAX } from "./fields";
-import { dataChunkBookSize } from "./mtu";
-import { SendWaiters } from "./sendWaiters";
-import { tsnPlusOne } from "./tsn";
+  toWireUint,
+  tsnPlusOne,
+  UINT16_MAX,
+  UINT32_MAX,
+} from "./wire";
 // Classes that are only types here; scriptc compiles them only when loaded.
 import "../param";
 import "./congestion";

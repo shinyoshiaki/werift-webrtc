@@ -57,7 +57,7 @@
 | DataChannel の CPU 削減 | 1bf45505 | 220 件（+2） | sctp `bundle.ts`（バンドリングの純粋な計算）と ice `internal/stunKeyCache.ts` を、マーカー付きで新設。SRTP の provider に鍵の取り込みと HMAC-SHA1 を追加（3.2） |
 | 第 6 段階 | 93a5c1ff | 223 件（+3） | ネイティブライブラリの基盤と、最初の 2 つの縦切り（8 章、`native/README.md`）。<br>・N1: 製品 facade、生成器、C と Rust、TURN / STUN server<br>・W1: dtls `alert.ts`、`record/builder.ts`、`record/receive.ts`<br>・7-N2: UDP の I/O、Kotlin と Swift、Android の AAR と iOS の script<br>・7-N3: SRTP / SRTCP（rtp の「計画」「確定」と Rust の暗号） |
 | ワーカープール | c0308a14 | 225 件（+2） | common の `crc.ts` から `crc32c.ts` と `crcCore.ts` を分け、`isIPv4` / `isIPv6` を文字の走査にした（ネイティブの instance に残るメモリの削減、8.2）。`crc32c.ts` は、使わない archive に表を作らせないために、Sans-I/O barrel に入れていない |
-| 第 7 段階 | f2bd4c2e | 248 件（+23） | SCTP の縦切り（7-N6、8 章）。<br>・sctp `chunk.ts` と `sctp.ts`。`sctp.ts` は `SctpAssociation`（状態機械。timer と送信を持たない）になり、JS の公開クラス `SCTP` は `socket.ts`（I/O だけ）に移した。ネイティブと JS は同じ状態機械を使う<br>・`SctpAssociation` の部品を `packages/sctp/src/association/` の 19 ファイルに分けた（構成は `packages/sctp/README.md`）<br>・ネイティブの `werift_sctp_*` と Rust の `SctpSession`<br>・`sans-io:scriptc` に実行の検査を追加（1 章）。`FifoQueue` はクラスの要素でも動くようにした（4.6）<br>・ice `connectivityCheck.ts` と webrtc `media/rtpHeaderExtensionMode.ts`（facade から呼ぶだけで通った） |
+| 第 7 段階 | f2bd4c2e | 241 件（+16） | SCTP の縦切り（7-N6、8 章）。<br>・sctp `chunk.ts` と `sctp.ts`。`sctp.ts` は `SctpAssociation`（状態機械。timer と送信を持たない）になり、JS の公開クラス `SCTP` は `socket.ts`（I/O だけ）に移した。ネイティブと JS は同じ状態機械を使う<br>・`SctpAssociation` の部品を `packages/sctp/src/association/` の 12 ファイルに分けた（構成は `packages/sctp/README.md`）<br>・ネイティブの `werift_sctp_*` と Rust の `SctpSession`<br>・`sans-io:scriptc` に実行の検査を追加（1 章）。`FifoQueue` はクラスの要素でも動くようにした（4.6）<br>・ice `connectivityCheck.ts` と webrtc `media/rtpHeaderExtensionMode.ts`（facade から呼ぶだけで通った） |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -73,7 +73,7 @@
 
 ### 2.2 現状の件数（2026-12-28、第 7 段階の後、`npm run sans-io:inventory`）
 
-`packages/*/src` には 501 件のファイルがある。マーカー付きは 248 件で、パッケージ別には common 12、dtls 64、ice 23、ice-server 10、rtp 76、sctp 25、webrtc 38 になる。未マーカーは 253 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 247 件である。
+`packages/*/src` には 494 件のファイルがある。マーカー付きは 241 件で、パッケージ別には common 12、dtls 64、ice 23、ice-server 10、rtp 76、sctp 18、webrtc 38 になる。未マーカーは 253 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 247 件である。
 
 製品コード 247 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。さらに webrtc の `negotiation/unsupportedMedia.ts` で C が 1 件増えた。第 7 段階で A が 3 件（`chunk.ts`、`connectivityCheck.ts`、`rtpHeaderExtensionMode.ts`）減った。D は、`sctp.ts` が抜けて `socket.ts` が入ったので変わらない。
 

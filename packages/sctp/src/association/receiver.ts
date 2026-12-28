@@ -8,26 +8,22 @@ import {
   uint32Gte,
 } from "../imports/commonSansIo";
 import type { OutgoingSSNResetRequestParam } from "../param";
-import type { SctpContext } from "./context";
+import { type SctpContext, SctpPacketKind } from "./context";
+import { InboundStream, ownedPayload } from "./inboundStream";
 import {
   SCTP_DATA_FIRST_FRAG,
   SCTP_DATA_IMMEDIATE_SACK,
   SCTP_DATA_LAST_FRAG,
   SCTP_DATA_UNORDERED,
-} from "./dataFlags";
-import { UINT16_MAX } from "./fields";
-import { InboundStream, ownedPayload } from "./inboundStream";
-import { SctpPacketKind } from "./packetKind";
-import {
   sortTsns,
   tsnDistance,
   tsnMinusOne,
   tsnPlusOne,
   tsnsAfter,
-} from "./tsn";
+  UINT16_MAX,
+} from "./wire";
 // Classes that are only types here; scriptc compiles them only when loaded.
 import "../param";
-import "./context";
 
 /** Our receive window before any DATA came. */
 export const INITIAL_RWND = 1024 * 1024;

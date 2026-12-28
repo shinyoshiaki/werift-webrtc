@@ -13,20 +13,17 @@
  */
 
 import { randomBytes } from "crypto";
-import { CongestionControl } from "./association/congestion";
+import {
+  CongestionControl,
+  RttEstimator,
+  SCTP_MAX_ASSOCIATION_RETRANS,
+} from "./association/congestion";
 import {
   type SctpAssociationOptions,
   SctpContext,
+  SctpPacketKind,
+  sendFailureText,
 } from "./association/context";
-import {
-  SCTPSendPermissionRevokedError,
-  SCTPStartCancelledError,
-} from "./association/errors";
-import {
-  SACK_RECEIVED_EVENT,
-  type SCTPConnectionState,
-  type SctpEvent,
-} from "./association/event";
 import {
   createStateCookie,
   isStateCookieStale,
@@ -36,13 +33,18 @@ import {
   SCTP_STATE_COOKIE,
 } from "./association/handshake";
 import { OutboundData } from "./association/outboundData";
-import { SctpPacketKind, sendFailureText } from "./association/packetKind";
+import {
+  SACK_RECEIVED_EVENT,
+  type SCTPConnectionState,
+  SCTPSendPermissionRevokedError,
+  SCTPStartCancelledError,
+  type SctpEvent,
+} from "./association/output";
 import { DataReceiver } from "./association/receiver";
-import { RttEstimator, SCTP_MAX_ASSOCIATION_RETRANS } from "./association/rtt";
 import { DataSender } from "./association/sender";
 import { StreamReset } from "./association/streamReset";
 import { Transmission } from "./association/transmission";
-import { tsnMinusOne } from "./association/tsn";
+import { tsnMinusOne } from "./association/wire";
 import {
   AbortChunk,
   type Chunk,
@@ -70,10 +72,9 @@ export type {
   SCTPOptions,
   SctpAssociationOptions,
 } from "./association/context";
-export {
-  SCTPSendPermissionRevokedError,
-  SCTPStartCancelledError,
-} from "./association/errors";
+/** @internal Like the declaration, which the published types leave out. */
+export { SctpPacketKind } from "./association/context";
+export { InboundStream } from "./association/inboundStream";
 export type {
   SCTPConnectionState,
   SctpEvent,
@@ -82,17 +83,18 @@ export type {
   SctpSignalEvent,
   SctpStateEvent,
   SctpStreamsResetEvent,
-} from "./association/event";
-export { SctpSendResult } from "./association/event";
-export { InboundStream } from "./association/inboundStream";
+} from "./association/output";
+export {
+  SCTPSendPermissionRevokedError,
+  SCTPStartCancelledError,
+  SctpSendResult,
+} from "./association/output";
 export {
   DEFAULT_SCTP_MTU,
   dataChunkBookSize,
   maxPayloadSizeForMtu,
   validateSctpMtu,
-} from "./association/mtu";
-/** @internal Like the declaration, which the published types leave out. */
-export { SctpPacketKind } from "./association/packetKind";
+} from "./association/wire";
 
 /** What a processed chunk means for the rest of its packet. */
 const CHUNK_DONE = 0;

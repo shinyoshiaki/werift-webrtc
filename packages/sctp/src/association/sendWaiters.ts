@@ -3,8 +3,8 @@
 import type { DataChunk } from "../chunk";
 import { FifoQueue } from "../imports/commonSansIo";
 import type { SctpContext } from "./context";
-import { SCTP_DATA_LAST_FRAG } from "./dataFlags";
-import { SctpSendResult } from "./event";
+import { SctpSendResult } from "./output";
+import { SCTP_DATA_LAST_FRAG } from "./wire";
 // Classes that are only types here; scriptc compiles them only when loaded.
 import "../chunk";
 import "./context";

@@ -8,21 +8,22 @@ import {
   type SackChunk,
 } from "../chunk";
 import { uint32Gt, uint32Gte } from "../imports/commonSansIo";
-import { chunkWireSize } from "./bundleItem";
-import type { CongestionControl } from "./congestion";
+import type { CongestionControl, RttEstimator } from "./congestion";
 import type { SctpContext } from "./context";
-import { SCTP_DATA_UNORDERED } from "./dataFlags";
-import { SctpSendResult } from "./event";
-import { sortedKeys } from "./fields";
 import type { OutboundData } from "./outboundData";
+import { SctpSendResult } from "./output";
 import { INITIAL_RWND } from "./receiver";
-import type { RttEstimator } from "./rtt";
-import { SCTP_TSN_MODULO, tsnMinusOne } from "./tsn";
+import {
+  chunkWireSize,
+  SCTP_DATA_UNORDERED,
+  SCTP_TSN_MODULO,
+  sortedKeys,
+  tsnMinusOne,
+} from "./wire";
 // Classes that are only types here; scriptc compiles them only when loaded.
 import "./congestion";
 import "./context";
 import "./outboundData";
-import "./rtt";
 
 /** takeNewData result bits. */
 export const TAKE_ABANDONED = 1;

@@ -604,20 +604,21 @@ dc-small には約 2〜3% の悪化が残る。dc-bulk は値の幅が広く（�
 
 ### `sctp.ts` のファイル分割（2026-12-28）
 
-4,379 行の `packages/sctp/src/sctp.ts` を、`sctp.ts`（1,458 行）と `src/association/` の 19 ファイル（最大は `streamReset.ts` の 656 行）に分けた。動作と公開 API は変えていない。`sctp.ts` は入口のままで、前に export していたものをすべて re-export する。
+4,379 行の `packages/sctp/src/sctp.ts` を、`sctp.ts`（1,460 行）と `src/association/` の 12 ファイル（最大は `streamReset.ts` の 659 行）に分けた。動作と公開 API は変えていない。`sctp.ts` は入口のままで、前に export していたものをすべて re-export する。
 
 | 処理 | ファイル |
 | --- | --- |
 | 入出力、受信の順番、handshake、T1 / T2 / heartbeat の timer、開始と停止 | `sctp.ts` |
-| 共有する状態、時計、ホストを待つイベントとパケット | `context.ts` |
-| RTT と RTO / 輻輳ウィンドウ | `rtt.ts` / `congestion.ts` |
+| 共有する状態、時計、ホストを待つイベントとパケット、パケットの種類 | `context.ts` |
+| 輻輳ウィンドウ、RTT と RTO | `congestion.ts` |
 | 受信した TSN、SACK、配送 / 1 stream の再構成 | `receiver.ts` / `inboundStream.ts` |
 | 送信キュー、未確認の DATA、期限 / `send()` の結果 | `outboundData.ts` / `sendWaiters.ts` |
 | SACK の処理、再送、FORWARD-TSN、次に送る DATA | `sender.ts` |
 | RE-CONFIG | `streamReset.ts` |
 | 次のパケットに入れるもの | `transmission.ts` |
 | state cookie と拡張の交換 | `handshake.ts` |
-| 型、定数、小さな関数 | `event.ts`、`errors.ts`、`packetKind.ts`、`mtu.ts`、`tsn.ts`、`fields.ts`、`dataFlags.ts`、`bundleItem.ts` |
+| ホストに渡すイベントとエラー | `output.ts` |
+| TSN、ヘッダーの値、DATA の flag、大きさの計算 | `wire.ts` |
 
 - 部品の参照は一方向だけにした。ネイティブの実行時は参照を数えて解放するので、部品が `SctpAssociation` を参照し返すと、捨てた association が残る。`tests/layering.test.ts` がこの向きを検査する。
 - `sctp.ts` をこれ以上分けていないのは、handshake、timer、状態の遷移が互いを呼び合い、分けると参照が循環するためである。
@@ -636,3 +637,7 @@ dc-small には約 2〜3% の悪化が残る。dc-bulk は値の幅が広く（�
 `test:interop-develop`、`e2e`、`doc:check`、`compare.ts` は型定義の修正の前に実行した。その後の変更は `sctp.ts` の `@internal` のコメント 1 行と文書だけである。
 
 実行していないこと: Swift の smoke、`native:package -- android`、`native:bench`、`rtp` の `test:browser`、`examples`。
+
+最初は 19 ファイルに分け、上の表の検証はその版で行った。その後、ユーザーの指摘（30 行程度のファイルは細かすぎる）で、小さい 8 ファイルを `wire.ts`・`output.ts`・`context.ts`・`congestion.ts` にまとめて 12 ファイルにした。変えたのは宣言の置き場所、import、見出しのコメントだけである。
+
+まとめた後の検証: `type`、`sans-io:check`、`test:sans-io`、`sans-io:scriptc`（241 件）、`native:check`、`native:smoke`（C・Rust・Kotlin）、`packages/sctp` の全テスト（`--retry=0`、3,236 件）、sctp の `pbt:deep`、`associationOracle` 6,000 シード、webrtc の全テスト、`import-test`、`test:interop-develop`（161 件）、`npm run e2e`（137 件）、`doc:check` がすべて成功した。CPU の比較と、`sctp`・`webrtc` のほかのパッケージのテストは、まとめた後には実行していない。

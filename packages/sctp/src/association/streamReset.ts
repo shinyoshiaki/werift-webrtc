@@ -11,22 +11,25 @@ import {
   StreamAddOutgoingParam,
   type StreamParam,
 } from "../param";
-import type { SctpContext } from "./context";
-import { SCTP_DATA_UNORDERED } from "./dataFlags";
-import { sortedKeys, toWireUint, UINT16_MAX } from "./fields";
-import type { OutboundData } from "./outboundData";
-import { SctpPacketKind } from "./packetKind";
-import type { DataReceiver, DeferredReset } from "./receiver";
 import {
   type RttEstimator,
   SCTP_MAX_ASSOCIATION_RETRANS,
   SCTP_RTO_INITIAL,
   SCTP_RTO_MAX,
-} from "./rtt";
+} from "./congestion";
+import { type SctpContext, SctpPacketKind } from "./context";
+import type { OutboundData } from "./outboundData";
+import type { DataReceiver, DeferredReset } from "./receiver";
 import type { DataSender } from "./sender";
-import { tsnMinusOne, tsnPlusOne } from "./tsn";
+import {
+  SCTP_DATA_UNORDERED,
+  sortedKeys,
+  toWireUint,
+  tsnMinusOne,
+  tsnPlusOne,
+  UINT16_MAX,
+} from "./wire";
 // Classes that are only types here; scriptc compiles them only when loaded.
-import "./context";
 import "./outboundData";
 import "./receiver";
 import "./sender";
