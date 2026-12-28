@@ -6,7 +6,7 @@ ide:
   dock: right
   baseCommit: "b37da4f700cdf621914b9f702703e626c9fcbc66"
   lineBase:
-    ".": "3458a7b2bc11c93ce20e7b0078ea6accab226b4c"
+    ".": "b6a28ccd0cbfe88b17e266aa7d35c3a784cc81c9"
 ---
 # RTP 受信の改善と jitter 折り返し修正（#992〜#995、#997）
 
@@ -305,7 +305,7 @@ develop に対するソースの変更は `statistics.ts` と `receiverTwcc.ts` 
 | develop | 8191.8, 0, 0 |
 | HEAD | 8191.8, 8191.8, 3624.5 |
 
-最終レビューは、この feedback を werift の GCC と lightweight 推定に渡して比べています（800 / 2000 kbps、停止 0〜34 秒）。再開後 20 秒間の推定ビットレートの差は最大 2 kbps で、実害は確認されませんでした。Chrome 送信でも、12 秒の停止を 1 回試して推定帯域の低下はありませんでした（1161 → 1179 kbps）。ほかの実装では確認していません。
+最終レビューは、この feedback を werift の GCC と lightweight 推定に渡して比べています（800 / 2000 kbps、停止 0〜34 秒）。再開後 20 秒間の推定ビットレートの差は最大 2 kbps で、実害は確認されませんでした。Chrome 送信でも、12 秒の停止を 1 回試して推定帯域の低下はありませんでした（1161 → 1179 kbps）。今回の承認レビューは、合成リンクで develop と HEAD を比べています（1〜60 Mbps、9 秒と 12 秒の停止を含む各 6 条件）。平均推定値の差は GCC で最大約 0.3%、lightweight で最大約 0.4% でした。werift と Chrome 以外の送信側では確認していません。
 
 **テストの弱い点**
 
@@ -323,41 +323,48 @@ develop に対するソースの変更は `statistics.ts` と `receiverTwcc.ts` 
 
 ## 検証結果
 
-この文書の更新ではテストを実行していません。以下は記録の転記です。1章・3章・通し追跡の値は、以前の版の作成時に develop（`b37da4f70`）と `b427734a7` で測ったもので、その後ソースは変わっていません。
+この文書の更新ではテストを実行していません。以下はレビューの記録の転記です。
 
-**最終レビュー（承認）**（HEAD `3458a7b2b`）
-
-| 対象 | 結果 |
-| --- | --- |
-| `type`、`sans-io:check`、`doc:check` | 成功 |
-| `packages/webrtc` の全テスト | 7964 件成功、218 件スキップ、1 件失敗（下記の `wptJsTest.test.ts`） |
-| `packages/rtp` の全テスト | 2006 件成功 |
-| PBT の追加シード（receiver 600、receiverJitter 3000 × 200 パケット） | 失敗 0 |
-| `pbt:deep`（twcc、bwe、sender）、`test:sim` | 失敗 0 |
-| Chrome 159 の E2E | 94 件と DTLS 43 件が成功 |
-
-`2e2b52bef` からの変更は、受信時刻の PBT で直列化の例外を見逃さないようにした点だけです。負の delta の直列化で例外が出るように壊すと、24 シードすべてが失敗します。
-
-**1 つ前の承認レビュー**（`2e2b52bef`、テストは `--retry=0`）
+**今回の承認レビュー**（HEAD `b6a28ccd0`、比較対象は develop `b37da4f70`、テストは `--retry=0`）
 
 | 対象 | 結果 |
 | --- | --- |
-| `type`、`doc:check`、`sans-io:check` | 成功 |
-| webrtc の `tests/media` 全体、`moduleState`、`monkeyPatch` | 1238 件成功 |
-| statistics / receiverTwcc / rtpReceiver / dtls と、PBT の receiver / receiverJitter / twcc / bwe | 498 件成功 |
-| PBT の sender / simulcastRtx / retransmissionHistory | 111 件成功 |
-| PBT の追加シード（receiver 2000〜2299、receiverJitter 5000〜5999） | 2200 件成功、2 件は仕様どおりスキップ |
-| rtp の `packetSansIo` | 9 件成功 |
-| 新しいテストを develop のソース 2 ファイルで実行 | 222 件中 127 件失敗（不具合を検出できる） |
-
-**それ以前の全体実行**（`b427734a7`、Node 24.24）
-
-| 対象 | 結果 |
-| --- | --- |
-| `packages/webrtc` の全テスト | 7945 件成功、218 件スキップ、1 件失敗 |
-| `packages/rtp` の全テスト | 2006 件成功 |
-| develop との相互接続（`test:interop-develop`） | 161 件成功 |
+| `type`、`sans-io:check`、`doc:check`、変更した TypeScript の biome | 成功 |
+| `packages/webrtc` の全テスト | 7964 件成功、218 件スキップ、1 件失敗 |
+| `pbt:deep`（twcc、bwe、sender、receiver、receiverJitter、simulcastRtx、retransmissionHistory） | 6600 件、失敗 0 |
+| PBT の追加シード（receiver 9000〜9149、receiverJitter 20000〜21499） | 失敗 0 |
+| `test:sim`（2 件）、rtp の `packetSansIo`（9 件） | 成功 |
+| 追加・変更したテストを develop のソースで実行 | 222 件中 127 件失敗（不具合を検出できる） |
 
 失敗した 1 件は `wptJsTest.test.ts` です。`third_party/wpt` サブモジュールが未初期化で、読み込むファイルがないためです。
 
-**未確認**: WPT、Firefox の E2E、`sans-io:scriptc`、`native:smoke` の結果は確認していません。Chrome との帯域推定の比較は各 1 回だけで、推定精度は比べていません。
+同じレビューは、develop と HEAD に同じ乱数入力を与えて出力も比べています。
+
+| 比較 | 結果 |
+| --- | --- |
+| jitter、通常の入力 30 万パケット | 値が完全に一致 |
+| jitter、timestamp が跳ぶ入力 | develop は 92,447 回負になり、HEAD は常に 0〜2^31 |
+| TWCC feedback 60,377 件（重複、逆順、大きな跳び、途中送信） | 送信回数、範囲、受信有無が一致。develop の時刻の遅れは最大 2.25 ms |
+
+件数リセットの削除、重複の加算、四捨五入の削除、32 bit 化の削除、読み出しを `>> 4` に戻す変更は、それぞれテストの失敗になることも確かめています。
+
+**今回は実行せず、以前の記録があるもの**
+
+この後のコミットにソースの変更はありません。
+
+| 対象 | 実行した HEAD | 結果 |
+| --- | --- | --- |
+| Chrome 159 の E2E | `3458a7b2b` | 94 件と DTLS 43 件が成功 |
+| `packages/rtp` の全テスト | `3458a7b2b` | 2006 件成功 |
+| develop との相互接続（`test:interop-develop`） | `b427734a7` | 161 件成功 |
+
+**未確認**: WPT、Firefox の E2E、`sans-io:scriptc`、`native:smoke` の結果は確認していません。
+
+## 別チケットに回せる改善
+
+承認レビューが挙げたもので、このマージには必須ではありません。
+
+1. **RR 全体の PBT を足す**: 今の receiverJitter の PBT は jitter 以外を 0 に固定しているため、累積損失の桁あふれと `highestSequence` の一周回数の漏れを検出できません。
+2. **TWCC の送信待ちを拡張番号で管理する**: 16 bit の番号が重なって報告が欠ける問題を防げます。
+3. **`wireTwccFeedback` を実装と同じ丸めにする**: delta の計算を共有すれば、送信側のテストが実際の受信側の値を使います。
+4. **int16 に収まらない間隔では feedback を分ける**: 長い停止の後も、後続の間隔を正しく伝えられます。
