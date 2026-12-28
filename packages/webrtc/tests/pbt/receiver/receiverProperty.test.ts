@@ -96,18 +96,15 @@ function decodeTwcc(packet: { serialize(): Buffer }) {
 function receiveTimedTwcc(arrivals: TimedTwccArrival[]) {
   const receivedAt = new Map<number, number>();
   let highest = arrivals[0]!.ext;
-  const feedbacks: {
-    twcc: TransportWideCC;
+  // ReceiverTWCC は sendRtcp の失敗を握りつぶすので、ここでは保存だけして後で直列化する
+  const sent: {
+    packet: { serialize(): Buffer };
     highest: number;
     receivedAt: Map<number, number>;
   }[] = [];
   const sendRtcp = async (packets: { serialize(): Buffer }[]) => {
     for (const packet of packets) {
-      feedbacks.push({
-        twcc: decodeTwcc(packet),
-        highest,
-        receivedAt: new Map(receivedAt),
-      });
+      sent.push({ packet, highest, receivedAt: new Map(receivedAt) });
     }
   };
   // microTime() が seed の決めた時刻を返すように、単調時計だけを差し替える
@@ -127,7 +124,10 @@ function receiveTimedTwcc(arrivals: TimedTwccArrival[]) {
   } finally {
     clock.mockRestore();
   }
-  return feedbacks;
+  return sent.map(({ packet, ...known }) => ({
+    twcc: decodeTwcc(packet),
+    ...known,
+  }));
 }
 
 describe("rtp receiver property", propertyOptions(), () => {
