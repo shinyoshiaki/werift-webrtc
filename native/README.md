@@ -36,6 +36,7 @@
 | `npm run native:package -- android` | `build/kotlin/android/outputs/aar/` に arm64 の AAR を作る | Android SDK 36、NDK 27、`cargo-ndk`、zig 0.15.2 |
 | `npm run native:package -- ios` | `build/swift` に、XCFramework を含む Swift package を作る | macOS、Xcode、`rustup target add aarch64-apple-ios aarch64-apple-ios-sim` |
 | `npm run native:bench` | 1 パケットあたりの時間を測る | 同上 |
+| `cargo run --release --example bench_sessions -- <udp\|driver> <セッション数> <件数>`（`rust/` で） | 複数のセッションのスループット・遅延・CPU 時間・メモリ・thread 数を測る。`bench_workers -- <上限> …` はプールの上限を変える。`leak` は残るメモリを測る | archive、Rust |
 | `npm run native:vectors` | SRTP の test vector を、Node.js の `packages/rtp` から記録し直す | Node.js |
 | `npm run native:fixtures` | C の smoke の期待値を、Node.js で動かした製品 facade から記録し直す | Node.js |
 
@@ -56,7 +57,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 - archive は `abi.instance_per_thread` でビルドする。**1 つの thread に 1 つの独立した instance** があり、セッションは作った thread からしか使えない。
 - 各 thread で、最初に `werift_sink` を登録し、`werift_init` を呼ぶ。`werift_init` をもう一度呼ぶと、その thread のセッションと戻り値はすべて消える。
 - 次に `werift_schema_hash` を `WERIFT_SCHEMA_HASH` と比べる。違えば、ヘッダと archive の版が食い違っているので使わない。
-- thread を終えても、その instance の定数など約 160 KB は戻らない（scriptc 0.6.0 に破棄の関数がない）。thread を短い間隔で作り直す使い方は避ける。
+- thread を終えても、その instance の定数など約 51 KiB は戻らない（scriptc 0.6.0 に破棄の関数がない）。thread を短い間隔で作り直さず、専用の thread を使い回す。セッションは `*_free` で終えれば、いくつ作り直しても増えない。Rust の `UdpTurnServer` と `TurnServerDriver` は、下の「ワーカープール」が使い回す。
 - UI の thread や、共有の thread pool（coroutine、Swift concurrency）から呼ばない。致命的なエラーのとき、その thread が止まるためである（下の「例外と sink」）。
 
 ### セッション ID
@@ -117,7 +118,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 
 - facade はすべての例外を捕まえて結果のコードに変える。入力が原因で sink が呼ばれることはない想定である（壊したメッセージの fuzz で確かめている。`rust/tests/turn_server.rs`）。
 - 内部のエラーや、ABI の契約違反（ありえない長さなど）は致命的な trap になり、sink が 1 回呼ばれる。**sink が戻ると、プロセスが abort する**。
-- Rust の crate の sink は、呼び出し側にエラー（`Error::Trapped`）を返してから、その thread を止めたままにする。その thread のセッションはすべて失われる。新しい thread で作り直せば、使い続けられる。
+- Rust の crate の sink は、呼び出し側にエラー（`Error::Trapped`）を返してから、その thread を止めたままにする。その thread のセッションはすべて失われる。新しい thread で作り直せば、使い続けられる（プールは、上限の範囲で自動的に作り直す）。
 - 止めた thread が持っていた資源は戻らない。
 
 ## 性能の規約
@@ -147,16 +148,30 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 
 - `Library::load()` で、その thread の instance を得る。`Send` でないので、別の thread には移せない。同じ thread で 2 つ目を作ると `Error::AlreadyLoaded` になる。
 - `TurnServer`: 呼び出し側の thread でそのまま動く核。時刻と入力を渡し、出力を受け取る。
-- `TurnServerDriver`: 核を専用の thread で動かし、どの thread からも使えるようにしたもの。`handle_batch` が途中の入力で失敗しても、それまでの出力は `out` に残る（server の状態は進んでいるので、実行する）。
+- `TurnServerDriver`: 核をワーカーの thread で動かし、どの thread からも使えるようにしたもの。`handle_batch` が途中の入力で失敗しても、それまでの出力は `out` に残る（server の状態は進んでいるので、実行する）。
 - `SrtpSession`: SRTP / SRTCP の protect / unprotect。`Library` と同じ thread で使う。
-- `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本の thread が、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、thread は終わり、socket はすべて閉じている。
+- `UdpTurnServer`: UDP の socket と timer まで含めた server。1 本のワーカーが、受信・処理・送信・timer をすべて行う。`stop`（または破棄）が戻った時点で、socket はすべて閉じ、`Stopped` が届いている（同時に trap したときだけ、`Stopped` は少し遅れうる）。ワーカーの thread は次のセッションのために残る。
   - Linux と Android では `recvmmsg` / `sendmmsg` でまとめて送受信する。ほかの環境では 1 件ずつになる。
   - client に知らせる relay のアドレスは、`external_relay_ip`、なければ `relay_ip` である。それが `0.0.0.0` / `::` なら、起動は `Error::Config` になる。
   - 同じ server の relay 同士の通信では、送信元を、client に知らせたアドレスに読み替える（`NodeTurnServer` にもある処理）。読み替えるのは、port が開いている relay のもので、IP がこのホストのものであるときだけである。`relay_ip` が `0.0.0.0` / `::` なら、有効な interface の一覧（`getifaddrs`、1 秒ごとに取り直す）と比べる。一覧を取れないときは読み替えない。
   - `listen` や `relay_ip` が `::` のとき、IPv4 の相手とも通信できるかは OS の設定に従う（Linux では `net.ipv6.bindv6only=0` のときだけ。`NodeTurnServer` の UDP も同じ）。
   - IPv6 link-local の相手には、最後に受信した interface から返す。相手は socket ごとに 1024 件まで覚え、超えると古いものから忘れる。まだ何も送ってきていない link-local の peer へは、interface が分からないので、届くとは限らない。同じアドレスと port が 2 つの link にあると、区別できない。
-  - イベントは relay の開閉や停止などで、パケットごとには出さない。server の thread で呼ぶので、すぐに戻ること。handler の中の `stop` は停止を頼むだけで戻る。handler から、この server を止める別の thread を待たない（デッドロックする）。
-  - `Stopped` は 1 回だけで、最後に届く。handler の panic は捕まえて、server は動き続ける。server の thread の panic は `Error::Panicked`、trap は `Error::Trapped` になる。
+  - イベントは relay の開閉や停止などで、パケットごとには出さない。ワーカーの thread で呼び、その間は同居するセッションもすべて待つので、すぐに戻ること。
+  - handler の中の `stop` と破棄は、別の server や driver のものでも、停止を頼むだけで戻る。handler の中の開始（`start`、`spawn`）と `handle_batch` は `Error::OnWorkerThread` になる。再起動は別の thread から行う。
+  - handler から、同じワーカーのセッションを止めたり使ったりする別の thread を待たない（デッドロックする）。
+  - `Stopped` は 1 回だけで、最後に届く。handler の panic は捕まえて、server は動き続ける。server の処理の panic は `Error::Panicked`、trap は `Error::Trapped` になる。
+
+### ワーカープール
+
+`UdpTurnServer` と `TurnServerDriver` は、`WorkerPool` のワーカー（1 つの instance を持つ、長寿命の thread）で動く。thread を作り直すたびにメモリが残るのを防ぐためである。`start` / `spawn` はプロセスに 1 つの既定のプールを使い、`start_on` / `spawn_on` は渡したプールを使う。
+
+- **割り当て**: ワーカーは最初に必要になったときに作る。新しいセッションは、空いているワーカー、新しいワーカー（上限まで）、セッション数が最少のワーカーの順に入る。通信量は見ない。入った後は移動しない。
+- **上限**: `max_workers`（既定は `available_parallelism()`）と、`max_replacements`（既定は同じ値）。作る thread の総数は、この合計を超えないので、`max_replacements` は失われたワーカーを作り直せる数になる（まだ作っていない枠は、0 でも使われる）。既定のプールの上限は、最初に使う前に `WorkerPool::configure_process` で 1 回だけ変えられる。プールの状態は `stats()` で見る。
+- **多重化すると、障害も共有する**: `max_workers` を超えて同じワーカーに入ったセッションは、1 つの trap ですべて失われる。設定の誤りや panic は、そのセッションだけを終える。
+- **trap**: そのワーカーは止めたままにし、以後は使わない。作り直しの上限に達すると、残りのワーカーに多重化する。1 本も残っていなければ、開始は `Error::NoWorker` になる。
+- **待ち時間**: 1 回の番で処理する量には上限がある（UDP は 32 件の batch を 4 socket 分、driver は 32 件）。開始と停止などの命令も、1 周に 32 件までである。1 つのセッションに大量の packet や巨大な batch が来ても、開始と停止が集中しても、同居するセッションと timer は進む。`stop` は、同居するセッションの番と handler が終わるのを待つことがある。
+- **プールの破棄**: 作ったプールをすべて捨てると、最後のセッションの後にワーカーの thread が終わる。1 本あたり約 51 KiB は戻らないので、プールを短い間隔で作り直さない。既定のプールは、プロセスの終了まで残る。
+- 呼び出し側の thread で動く `Library`・`TurnServer`・`SrtpSession` と、Kotlin / Swift の `TurnSession`・`SrtpSession` は、プールを使わない。
 
 ## Kotlin と Swift
 
@@ -168,6 +183,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 | 自分の socket で動かす（データ） | `TurnSession` | `TurnSession` | Kotlin は JNI と direct `ByteBuffer`、Swift は `weriftrs.h` |
 | SRTP / SRTCP（データ） | `SrtpSession` | `SrtpSession` | 同上 |
 
+- server の thread は、プロセスの全 server で共有する（上の「ワーカープール」）。上限は `configureWorkerPool` で、最初の server を開始する前と `workerPoolStats` を呼ぶ前に、1 回だけ変えられる。既定は CPU の数で、モバイルに適した値は確かめていない。
 - `withTurnServer` は、block が終わるか、失敗するか、キャンセルされると server を止める。`start` の途中でキャンセルしても何も残らない。
 - `events` は Kotlin では `Flow`、Swift では `AsyncStream` で、読むのは 1 か所だけにする。`Stopped` の後に終わる。読まないと、古いものから捨てる（1024 件）。読む側は native の thread の上では動かない。
 - Kotlin の `TurnServer` は、`close` の後も呼べる。`close` / `stop` / `networkChanged` は何もせず、`stats` は閉じた時点の値を返す。
@@ -194,7 +210,7 @@ docker run --rm --network none --sysctl net.ipv4.ip_nonlocal_bind=1 -v "$PWD/$te
 
 | 対象 | 状況 |
 | --- | --- |
-| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、IPv6 の peer、開始・停止・キャンセルの反復、JNI、SRTP） |
-| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、C ABI、SRTP） |
+| Kotlin/JVM（Linux x64） | smoke が通る（loopback の Binding・Allocate・中継、IPv6 の peer、開始・停止・キャンセルの反復、thread の共有、JNI、SRTP） |
+| Swift（Linux） | `swift:6.2-noble` でコンパイルし、テストが通る（loopback の Binding・Allocate・中継、開始・停止・キャンセルの反復、thread の共有、C ABI、SRTP） |
 | Android（arm64） | AAR のビルドまで。**実機・エミュレーターでは未確認** |
 | iOS | **未確認**。`native:package -- ios` は実行したことがない。Linux で確かめたのは次の 2 つだけである。Rust の 2 つの crate の Apple 向けの型検査と clippy（`aarch64-apple-ios`、`aarch64-apple-ios-sim`、`aarch64-apple-darwin`。C のコンパイラーは代役なので、`aws-lc` のビルドとリンクは含まない）と、`Network` を同じ宣言の代役にした `NetworkChanges.swift` のコンパイル |

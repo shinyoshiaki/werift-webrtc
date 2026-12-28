@@ -1,7 +1,9 @@
 import Dispatch
 
 /// A TURN / STUN server on UDP. The sockets and the protocol run on a native
-/// thread, which ends with `stop` or when the server is released.
+/// thread, which servers share when there are more of them than
+/// `configureWorkerPool` allows threads. The server ends with `stop` or when it
+/// is released.
 public final class TurnServer: Sendable {
     private let server: UdpTurnServer
 
@@ -41,7 +43,7 @@ public final class TurnServer: Sendable {
     /// Tells the native side that the device changed networks.
     public func networkChanged() { server.networkChanged() }
 
-    /// Ends the native thread and closes its sockets, even when cancelled.
+    /// Ends the server and closes its sockets, even when cancelled.
     public func stop() async {
         _ = try? await blocking { [server] in server.stop() }
     }
