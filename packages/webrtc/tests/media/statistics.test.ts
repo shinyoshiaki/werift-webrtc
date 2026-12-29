@@ -218,6 +218,124 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     expect(counter.packets_lost).toBe(10);
   });
 
+  /** Arrange: 1000 から 1009 を受信し、最初の報告を済ませた統計 */
+  const reportedAt1009 = () => {
+    const counter = new StreamStatistics(8000);
+    createRtpPackets(10, 1000).forEach((p) => counter.add(p));
+    counter.takeReceptionReport();
+    return counter;
+  };
+  /** Act: 番号ごとに受信し、報告を読む */
+  const lossOfEachReport = (counter: StreamStatistics, seqs: number[]) =>
+    seqs.map((seq) => {
+      createRtpPackets(1, seq).forEach((p) => counter.add(p));
+      const { fractionLost, packetsLost } = counter.takeReceptionReport();
+      return [fractionLost, packetsLost];
+    });
+
+  test.each([
+    {
+      name: "without loss there is none in any report",
+      seqs: [40000, 40001, 40002],
+      losses: [
+        [0, 0],
+        [0, 0],
+        [0, 0],
+      ],
+    },
+    {
+      name: "reordered packets are no loss",
+      seqs: [40001, 40000, 40002, 40003],
+      losses: [
+        [0, 0],
+        [0, 0],
+        [0, 0],
+        [0, 0],
+      ],
+    },
+    {
+      // 40002 を失い、40004 で確定する: 期待 5 個のうち 1 個
+      name: "a loss among reordered packets counts once confirmed",
+      seqs: [40001, 40000, 40003, 40004],
+      losses: [
+        [0, 0],
+        [0, 0],
+        [0, 0],
+        [51, 1],
+      ],
+    },
+    {
+      // 40001 を失い、40003 で確定する: 期待 4 個のうち 1 個
+      name: "a loss right after the first packet counts once confirmed",
+      seqs: [40000, 40002, 40003, 40004],
+      losses: [
+        [0, 0],
+        [0, 0],
+        [64, 1],
+        [0, 1],
+      ],
+    },
+  ])("a report before a restart is confirmed: $name", ({ seqs, losses }) => {
+    // Arrange: 再開の前に報告を済ませる
+    const counter = reportedAt1009();
+
+    // Act: 再開後の 1 個ごとに報告を読む
+    const reported = lossOfEachReport(counter, seqs);
+
+    // Assert: 期待数と受信数が同じ区間に入る
+    expect(reported).toEqual(losses);
+  });
+
+  test("an unconfirmed restart does not hide a loss before it", () => {
+    // Arrange: 最初の報告を済ませる
+    const counter = reportedAt1009();
+
+    // Act: 1010 を失い、1011 と再開の 1 個目を受信する
+    createRtpPackets(1, 1011).forEach((p) => counter.add(p));
+    const reported = lossOfEachReport(counter, [40000, 40001]);
+
+    // Assert: 失った 1 個を、起きた区間で 1 回だけ数える
+    expect(reported).toEqual([
+      [128, 1],
+      [0, 1],
+    ]);
+    // Assert: 受信数の統計には、確定前の packet もすぐに入る
+    expect(counter.packets_received).toBe(13);
+  });
+
+  test("a far late packet that starts no restart counts as received", () => {
+    // Arrange: 1010 から 9999 を失った後に、最初の報告を済ませる
+    const counter = reportedAt1009();
+    createRtpPackets(1, 10000).forEach((p) => counter.add(p));
+    counter.takeReceptionReport();
+
+    // Act: 3000 より古い 1 個が遅れて届き、元の番号が続く
+    const reported = lossOfEachReport(counter, [2000, 10001]);
+
+    // Assert: 続きが届いた時点で、損失が 1 個減る
+    expect(reported).toEqual([
+      [0, 8990],
+      [0, 8989],
+    ]);
+  });
+
+  test("new keys before a restart is confirmed keep both positions", () => {
+    // Arrange: 最初の報告を済ませる
+    const counter = reportedAt1009();
+
+    // Act: 再開の 1 個目の後に鍵が入れ替わり、別の番号から続く
+    const before = lossOfEachReport(counter, [40000]);
+    counter.restart();
+    const after = lossOfEachReport(counter, [5, 7]);
+
+    // Assert: 鍵の前後の packet は損失にならず、6 の損失は隠れない
+    expect(before).toEqual([[0, 0]]);
+    expect(after).toEqual([
+      [0, 0],
+      [128, 1],
+    ]);
+  });
+
   test.each([5000, 20050, 30000])(
     "after restart() any sequence number (%i) is a new position",
     (seq) => {

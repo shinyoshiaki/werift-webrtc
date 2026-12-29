@@ -6,7 +6,7 @@ import { getStatsTimestamp } from "../stats";
 
 /**
  * How far behind the highest sequence number a packet still counts as late
- * (reordered or retransmitted). Two consecutive packets further back are a new
+ * (reordered or retransmitted). Two consecutive numbers further back are a new
  * position of the sequence ({@link StreamStatistics.moveTo}). RFC 3550 A.1
  * (100) and libwebrtc (50) confirm a jump the same way with a lower limit; this
  * one leaves room for late retransmissions on the same SSRC.
@@ -21,8 +21,13 @@ export class StreamStatistics {
   base_seq?: number;
   max_seq?: number;
   cycles = 0;
-  /** Sequence number that confirms a far jump when it arrives next. */
-  private jump_seq?: number;
+  /**
+   * Packets too far behind `max_seq` to be late, since the last one in order:
+   * the lowest and highest number and how many. Until the next number confirms
+   * them as a new position they are neither expected nor received in the loss,
+   * so both counts of a packet always fall in the same report interval.
+   */
+  private jump?: { first: number; last: number; received: number };
   /** The next packet starts at a new position ({@link restart}). */
   private restarted = false;
   packets_received = 0;
@@ -52,16 +57,11 @@ export class StreamStatistics {
     const seq = packet.header.sequenceNumber;
     let moved = false;
     if (this.max_seq != undefined) {
-      if (this.restarted) {
-        this.moveTo(seq, 1);
-        moved = true;
-      } else if (
-        !uint16Gt(seq, this.max_seq) &&
-        this.confirmsFarJump(seq, this.max_seq)
-      ) {
-        this.moveTo(seq, 2);
-        moved = true;
-      }
+      moved =
+        this.restarted ||
+        (!uint16Gt(seq, this.max_seq) &&
+          this.confirmsFarJump(seq, this.max_seq));
+      if (moved) this.moveTo(seq);
     }
     this.restarted = false;
     const inOrder =
@@ -84,7 +84,7 @@ export class StreamStatistics {
         this.cycles += 1 << 16;
       }
       this.max_seq = seq;
-      this.jump_seq = undefined;
+      this.jump = undefined;
 
       // The RTP timestamp may have jumped with the sequence number.
       if (
@@ -118,29 +118,48 @@ export class StreamStatistics {
 
   /**
    * Take `seq` as the new position. The skipped numbers are not lost packets
-   * (a restarted sender never sent them): only `received` packets become
-   * expected. The extended highest sequence number does not go back.
+   * (a restarted sender never sent them): only `seq` and the numbers of the
+   * unconfirmed {@link jump} become expected. The extended highest sequence
+   * number does not go back.
    */
-  private moveTo(seq: number, received: number) {
-    const expected = this.packets_expected;
+  private moveTo(seq: number) {
+    const { jump } = this;
+    const jumped = jump ? uint16Add(jump.last, -jump.first) + 1 : 0;
+    const expected = this.packets_expected + jumped + 1;
     if (seq < this.max_seq!) this.cycles += 1 << 16;
     this.max_seq = seq;
-    this.base_seq = this.cycles + seq + 1 - (expected + received);
+    this.base_seq = this.cycles + seq + 1 - expected;
   }
 
-  /** Whether `seq`, not ahead of `max`, is the second packet after a far jump. */
+  /**
+   * Whether `seq`, not ahead of `max`, continues a far jump; otherwise a far
+   * `seq` is kept as the possible start of one.
+   */
   private confirmsFarJump(seq: number, max: number) {
     if (uint16Add(max, -seq) <= MAX_MISORDER) return false;
-    if (seq === this.jump_seq) return true;
-    this.jump_seq = uint16Add(seq, 1);
+    const { jump } = this;
+    if (jump && seq === uint16Add(jump.last, 1)) return true;
+    const ahead = jump ? uint16Add(seq, -jump.last) : 0;
+    if (jump && Math.min(ahead, 0x10000 - ahead) <= MAX_MISORDER) {
+      if (uint16Gt(jump.first, seq)) jump.first = seq;
+      if (uint16Gt(seq, jump.last)) jump.last = seq;
+      jump.received++;
+    } else {
+      this.jump = { first: seq, last: seq, received: 1 };
+    }
     return false;
+  }
+
+  /** Received packets the loss counts ({@link jump}). */
+  private get received() {
+    return this.packets_received - (this.jump?.received ?? 0);
   }
 
   get fraction_lost() {
     const expected_interval = this.packets_expected - this.expected_prior;
     this.expected_prior = this.packets_expected;
-    const received_interval = this.packets_received - this.received_prior;
-    this.received_prior = this.packets_received;
+    const received_interval = this.received - this.received_prior;
+    this.received_prior = this.received;
     const lost_interval = expected_interval - received_interval;
     if (expected_interval == 0 || lost_interval <= 0) {
       return 0;
@@ -159,7 +178,7 @@ export class StreamStatistics {
   }
 
   get packets_lost() {
-    const lost = this.packets_expected - this.packets_received;
+    const lost = this.packets_expected - this.received;
     return lost < 0 ? 0 : lost;
   }
 

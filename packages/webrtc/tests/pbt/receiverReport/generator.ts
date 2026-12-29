@@ -123,6 +123,59 @@ export function randomStreamSteps(
   return steps;
 }
 
+/** One step of a sender whose real losses are known (`randomRestartSteps`). */
+export type RestartStep =
+  /** New SRTP keys (DTLS restart). */
+  | { kind: "rekey" }
+  | {
+      kind: "send";
+      /** 16-bit sequence number. */
+      seq: number;
+      /** First packet of a run: the numbers before it were never sent. */
+      start: boolean;
+      /** Never arrives. The first and the last packet of a run always do. */
+      lost: boolean;
+      /** Build the Receiver Report right after this packet. */
+      report: boolean;
+    };
+
+/**
+ * Runs of consecutive packets on one stream. Each key starts with a run at a
+ * low number; the sender may then continue once far behind with the same keys
+ * (the only such restart SRTP delivers), also with a run too short to be
+ * confirmed. Half of the seeds lose nothing. Reports come at any position, so
+ * also between the packets that confirm a restart.
+ */
+export function randomRestartSteps(
+  rng: SeededRandom,
+  length: number,
+): RestartStep[] {
+  const lossRate = rng.pick([0, 0, 0.1, 0.5]);
+  const reports = rng.pick([0.05, 0.5, 1]);
+  const steps: RestartStep[] = [];
+  /** `start` から `count` 個送り、次の番号を返す */
+  const run = (start: number, count: number) => {
+    for (let i = 0; i < count; i++) {
+      steps.push({
+        kind: "send",
+        seq: start + i,
+        start: i === 0,
+        lost: i > 0 && i < count - 1 && rng.chance(lossRate),
+        report: rng.chance(reports),
+      });
+    }
+    return start + count;
+  };
+  while (steps.length < length) {
+    if (steps.length > 0) steps.push({ kind: "rekey" });
+    const next = run(rng.int(0, 0x4000), rng.int(1, 30));
+    if (rng.chance(0.8)) {
+      run(next + rng.int(0x8001, 0xb000), rng.pick([1, 2, 3, rng.int(4, 30)]));
+    }
+  }
+  return steps;
+}
+
 /** One step of the DLSR property. */
 export type SenderReportStep =
   | { kind: "sr"; ssrc: number }

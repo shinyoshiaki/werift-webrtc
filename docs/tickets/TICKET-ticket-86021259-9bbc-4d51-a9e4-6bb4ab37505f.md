@@ -30,6 +30,7 @@ The reviews of this ticket found problems that `develop` already had (and one th
 | With 32 or more received SSRCs the 5-bit block count of the Receiver Report overflowed and the report could not be parsed | Reports of at most 31 blocks, each in its own datagram |
 | After a peer restarted DTLS and continued from other sequence numbers, the receive statistics, NACK and TWCC kept the old position: no NACK and no TWCC feedback until the numbers caught up, or the skipped numbers reported as lost | The first packet after new SRTP keys is the new position of each. Skipped numbers are not loss, the timestamp jump is not jitter, and `highestSequence` does not go back |
 | With unchanged keys, a stream that continued far behind left `highestSequence` where it was | Two consecutive packets more than 3,000 numbers behind are a new position, on the same terms |
+| A Receiver Report sent between those two packets counted the first one as received but not yet as expected: the next report showed a loss that did not happen (50%), or a real loss before the restart was hidden | Packets of an unconfirmed position are left out of the loss until it is confirmed, then expected and received in the same interval |
 | DLSR changed with a system clock correction | The receive time of the Sender Report comes from the monotonic clock |
 | The pacer, the probes and the bandwidth estimators followed system clock corrections (`milliTime`) | `milliTime` (exported) comes from the monotonic clock |
 | A negative cumulative loss was read as unsigned (−1 gave 16,777,215) | Signed 24-bit field in `RtcpReceiverInfo` |
@@ -47,13 +48,23 @@ Limits that remain, as on `develop`: SRTP itself (RFC 3711 index estimation) rej
 - Unit tests for the jitter wrap, long idle periods, 2^31 differences, TWCC counting and TWCC receive times
 - Property test `receiverJitter`: the jitter matches a BigInt reference model and fits a Receiver Report
 - Property test `receiverReport`: packets go through real SRTP sessions, on 1 to 100 streams, with wraps, losses up to almost the whole number space, late packets, duplicates, new keys and restarted numbers. Every Receiver Report serializes and matches a model of the packets SRTP delivered; the loss never exceeds the packets really lost, `highestSequence` never goes back, and the jitter stays within the arrival noise. DLSR stays correct under system clock corrections
+- Second property in `receiverReport`: with restarts under new and unchanged keys and a report after any packet, `fractionLost` and `packetsLost` of every report equal the loss counted from the numbers really sent. It fails without the fix
 - Property test `receptionReport` (`packages/rtp`): the report blocks of RR and SR read back as written, with a signed 24-bit loss
 - Property test in `receiver`: every receive time read back from the serialized feedback is within 125 µs, over sub-tick gaps, reordering, losses, duplicates, both wraps and gaps beyond the int16 delta; feedback is split only for such a gap. The report-once property now also covers 16-bit numbers that repeat before a feedback is sent
 - Unit tests for the cycles, the loss limit through the real RTCP loop, the monotonic clock, the split after 20 s, the repeated number, 70 SSRCs through the real RTCP loop, a real DTLS restart with other sequence numbers, NACK and TWCC after new keys, 4 GiB sent, the GCC loss fraction and `milliTime`
 
 Undoing each source fix alone makes these tests fail.
 
-### Verification (Node 24.24, Linux, final code)
+### Verification (Node 24.24, Linux)
+
+After the last source change (unconfirmed restarts in `statistics.ts`):
+
+- Passed: `npm run type`, `npm run sans-io:check`, `npm run doc:check`, `npm run test:sim`, `npm run test:interop-develop` (161)
+- `packages/webrtc` tests (`--retry=0`): 8171 passed, 218 skipped, 1 failed: `tests/tools/wptJsTest.test.ts`, because the `third_party/wpt` submodule is not checked out here. One unit test row was added afterwards; its file passes
+- `pbt:deep`, 1000 seeds each, no failure: `receiver`, `receiverReport`, `receiverJitter`, `twcc`
+- Breaking that change in 8 ways, one at a time, makes the tests fail each time
+
+Before it (only `statistics.ts`, its tests and documents changed since):
 
 - Passed: `npm run type`, `npm run sans-io:check`, `npm run test:sans-io`, `npm run sans-io:scriptc`, `npm run native:check`, `npm run build`, `npm run test:types --workspace import-test`, `npm run test:sim`, `npm run test:interop-develop` (161), upstream WPT at the pinned revision (`npm run wpt`), Chrome E2E (94 and 43 DTLS tests)
 - `packages/webrtc` tests: 8106 passed, 218 skipped. `tests/tools/wptJsTest.test.ts` needs the `third_party/wpt` submodule and was run with it checked out
