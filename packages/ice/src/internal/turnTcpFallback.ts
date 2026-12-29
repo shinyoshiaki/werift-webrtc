@@ -1,18 +1,35 @@
 /** `setTimeout` runs a longer delay after 1 ms instead. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+/** `IceOptions.turnTcpFallbackDelayMs` when it is unset. */
+export const DEFAULT_TURN_TCP_FALLBACK_DELAY_MS = 500;
+
 /**
- * `IceOptions.turnTcpFallbackDelayMs` when it is usable; undefined (the TCP
- * fallback waits for the UDP failure) when unset, negative, not finite or
- * longer than a timer can wait.
+ * The delay of the TCP fallback, or undefined when it waits for the UDP
+ * failure: `turnTcpFallbackDelayMs` is `false`, or it is unset with
+ * `nomination: "regular"`, which could not leave a TCP relay selected before
+ * a slower UDP one. A negative or non-finite value, or one longer than a
+ * timer can wait, counts as unset.
  */
-export function normalizeTurnTcpFallbackDelay(delayMs: number | undefined) {
-  return delayMs !== undefined &&
+export function resolveTurnTcpFallbackDelay({
+  turnTcpFallbackDelayMs: delayMs,
+  nomination,
+}: {
+  turnTcpFallbackDelayMs?: number | false;
+  nomination?: string;
+}) {
+  if (delayMs === false) return undefined;
+  if (
+    delayMs !== undefined &&
     Number.isFinite(delayMs) &&
     delayMs >= 0 &&
     delayMs <= MAX_TIMER_DELAY_MS
-    ? delayMs
-    : undefined;
+  ) {
+    return delayMs;
+  }
+  return nomination === "regular"
+    ? undefined
+    : DEFAULT_TURN_TCP_FALLBACK_DELAY_MS;
 }
 
 export type TurnRaceResult<T> =

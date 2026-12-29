@@ -281,10 +281,11 @@ export interface PeerConfig {
   /**
    * werift extension. Milliseconds after the start of a `turn:` (UDP) URL's
    * allocation at which its TCP fallback starts while UDP has not completed
-   * (`IceOptions.turnTcpFallbackDelayMs`). `undefined` (default): only once
-   * UDP failed, about 6.4 s where UDP is blocked; `0`: together with UDP.
-   * `500` is recommended for networks that may block UDP. A negative or
-   * non-finite value, or one above 2147483647, counts as `undefined`.
+   * (`IceOptions.turnTcpFallbackDelayMs`). Defaults to 500 when undefined;
+   * `0`: together with UDP; `false`: only once UDP failed, about 6.4 s where
+   * UDP is blocked. With `iceNomination: "regular"` undefined means `false`.
+   * A negative or non-finite value, or one above 2147483647, counts as
+   * `undefined`.
    *
    * UDP succeeding first gives the server's only relay candidate. When TCP
    * succeeds first, its candidate is used at once and UDP goes on: a UDP
@@ -305,7 +306,7 @@ export interface PeerConfig {
    * `?transport=tcp`. `setConfiguration()` changes it for the ICE transports
    * created afterwards.
    */
-  iceTurnTcpFallbackDelayMs: number | undefined;
+  iceTurnTcpFallbackDelayMs: number | false | undefined;
   /**
    * Whether `setLocalDescription()` waits for ICE candidate gathering. A
    * compatibility option: `compatibility: "standard"` (and so

@@ -30,8 +30,8 @@ import {
   normalizeIp,
 } from "./internal/resolveHostAddresses";
 import {
-  normalizeTurnTcpFallbackDelay,
   raceTurnTcpFallback,
+  resolveTurnTcpFallbackDelay,
 } from "./internal/turnTcpFallback";
 import { StunProtocol } from "./stun/protocol";
 import { TcpActiveProtocol, TcpPassiveProtocol } from "./stun/tcpProtocol";
@@ -1170,8 +1170,8 @@ export class CandidateGatherer {
 
   /**
    * Allocate on one TURN server and add its relay candidate. A UDP
-   * allocation that fails falls back to TCP on the same server; with
-   * `IceOptions.turnTcpFallbackDelayMs` TCP may start earlier (see
+   * allocation that fails falls back to TCP on the same server; unless
+   * `IceOptions.turnTcpFallbackDelayMs` turns it off, TCP starts earlier (see
    * allocateWithEarlyFallback), and a UDP allocation still running when TCP
    * succeeded is handed to `continueInBackground` and adds a second relay
    * candidate. An allocation that completes for a replaced generation (or a
@@ -1240,9 +1240,7 @@ export class CandidateGatherer {
     }
     const fallbackDelayMs =
       transport === "udp"
-        ? normalizeTurnTcpFallbackDelay(
-            this.host.options().turnTcpFallbackDelayMs,
-          )
+        ? resolveTurnTcpFallbackDelay(this.host.options())
         : undefined;
     const allocation: Promise<EarlyFallbackAllocation> =
       fallbackDelayMs !== undefined

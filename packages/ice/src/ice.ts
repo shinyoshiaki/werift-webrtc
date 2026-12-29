@@ -302,7 +302,7 @@ export class Connection implements IceConnection {
    *   it ends by its retransmission timeout, and `stale()` drops the
    *   candidate (or the failure) of an ended gather.
    * - TURN client requests: the `closing` signal and `TurnProtocol.close()`;
-   *   with `turnTcpFallbackDelayMs` a UDP server's allocations end by
+   *   unless `turnTcpFallbackDelayMs` is off a UDP server's allocations end by
    *   `generationEnd`, which `restart()` aborts too.
    * Regression tests: `tests/ice/check-cancel.test.ts`.
    */

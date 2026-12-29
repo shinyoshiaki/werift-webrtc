@@ -606,7 +606,7 @@ describe("iceTransport", () => {
         pc.createDataChannel("fallback-delay");
         const { ice, connection } = firstIceTransport(pc);
 
-        // Assert: 既定は無効で、指定した値は getConfiguration() と ICE agent に届く
+        // Assert: 未指定は undefined のまま ICE agent の既定に任せ、指定した値は getConfiguration() と ICE agent に届く
         expect(
           unset.getConfiguration().iceTurnTcpFallbackDelayMs,
         ).toBeUndefined();
@@ -627,10 +627,10 @@ describe("iceTransport", () => {
         // Act: gathering を終えてから、値だけを変える
         pc.setConfiguration({ iceServers: [] });
         await gatherUntilComplete(ice);
-        pc.setConfiguration({ iceTurnTcpFallbackDelayMs: 250 });
+        pc.setConfiguration({ iceTurnTcpFallbackDelayMs: false });
 
         // Assert: ICE restart は要求せず、今の transport の値は変わらない
-        expect(pc.getConfiguration().iceTurnTcpFallbackDelayMs).toBe(250);
+        expect(pc.getConfiguration().iceTurnTcpFallbackDelayMs).toBe(false);
         expect((pc as any).needRestart).toBe(false);
         expect(connection.options.turnTcpFallbackDelayMs).toBe(500);
 
@@ -640,7 +640,7 @@ describe("iceTransport", () => {
         // Assert: 新しい値で作られる
         expect(
           later.iceTransport.connection.options.turnTcpFallbackDelayMs,
-        ).toBe(250);
+        ).toBe(false);
         await later.stop();
       } finally {
         await Promise.all([unset.close(), pc.close()]);

@@ -6,6 +6,7 @@ import { TurnProtocol } from "../../src/turn/protocol";
 import {
   activeResourceCount,
   createCountingTurnServer,
+  freePortRange,
   getLocalTurnClientTlsOptions,
   localRelayCandidates,
   provisionalPairs,
@@ -368,9 +369,9 @@ describe("TURN over TCP first, then over UDP", () => {
         // Arrange: TCP を採用して UDP が続いている agent と、restart 後に使う正常な server
         const gate = await createTurnGate({ udp: SILENT, tcp: PASS });
         const next = await createTurnGate({ udp: PASS, tcp: PASS });
-        const port = 40_000 + (process.pid % 20_000);
+        const portRange = await freePortRange(1);
         const { connection, relays, errors } = createFallbackAgent([gate], 0, {
-          ...(fixedPort ? { portRange: [port, port] as const } : {}),
+          ...(fixedPort ? { portRange } : {}),
         });
         try {
           await connection.gatherCandidates();
@@ -543,7 +544,7 @@ describe("TURN over TCP first, then over UDP", () => {
     );
   });
 
-  test.each([undefined, 500])(
+  test.each([false, undefined] as const)(
     "explicit udp / tcp / tls entries (fallback delay %s): UDP ranks above TCP above TLS, each with its own foundation",
     async (delayMs) => {
       // Arrange: 同じ server を udp / tcp / tls で設定した agent

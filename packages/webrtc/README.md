@@ -334,18 +334,17 @@ before its `setRemoteDescription(offer)` resolves and adds them then, as
 `onmessage` for the offer, another for the candidates set up later) may be
 the server-reflexive or relay candidate a NAT needs.
 
-### Networks that block UDP: start the TURN TCP fallback earlier
+### Networks that block UDP: the TURN TCP fallback
 
 A `turn:` URL without `?transport=tcp` allocates over UDP and falls back to
-TCP on the same server only once UDP failed. Where UDP is dropped without an
-answer that takes about 6.4 seconds, and gathering (with
-`iceGatheringCompletion: "blocking"` also `setLocalDescription()`) waits for
-it. `iceTurnTcpFallbackDelayMs` starts TCP while UDP is still running:
+TCP on the same server. Where UDP is dropped without an answer it fails only
+after about 6.4 seconds, so TCP starts while UDP is still running, 500 ms
+after it. `iceTurnTcpFallbackDelayMs` changes that delay:
 
 ```ts
 const pc = new RTCPeerConnection({
   iceServers: [{ urls: "turn:turn.example.com", username, credential }],
-  iceTurnTcpFallbackDelayMs: 500, // default: undefined (disabled)
+  iceTurnTcpFallbackDelayMs: 1000, // default: 500; false: only after UDP failed
 });
 ```
 
@@ -355,16 +354,19 @@ const pc = new RTCPeerConnection({
   succeeds first, its candidate is used at once and UDP goes on: a UDP relay
   that succeeds later is trickled with a higher priority, and the connection
   moves to it without an ICE restart.
-- `500` is recommended. An authenticated allocation takes at least two round
-  trips, so a delay below twice the round-trip time to the server makes a TCP
-  allocation although UDP works; 500 ms avoids it up to a round trip of about
-  200 ms.
+- An authenticated allocation takes at least two round trips, so a delay below
+  twice the round-trip time to the server makes a TCP allocation although UDP
+  works; the default avoids it up to a round trip of about 240 ms. Raise the
+  value for slower networks.
+- `false` starts TCP only once UDP failed. Gathering (with
+  `iceGatheringCompletion: "blocking"` also `setLocalDescription()`) then
+  waits for that failure.
 - After such a move the TURN server holds two allocations for the URL until the
   connection closes or restarts ICE. The TCP one stays as a failover backup.
 - The connection stays on TCP when the controlling peer does not replace its
-  selection (regular nomination) or a peer is ICE-lite. With
-  `iceNomination: "regular"` the first allocation that succeeds is the only
-  one.
+  selection (regular nomination) or a peer is ICE-lite.
+- `iceNomination: "regular"` never moves a selection, so there the default is
+  `false`. With a number the first allocation that succeeds is the only one.
 - `iceGatheringState` becomes `complete`, and the end-of-candidates `null`
   comes, only once UDP succeeded or failed (about 6.4 seconds where it is
   blocked). `setLocalDescription()` with `iceGatheringCompletion: "blocking"`
@@ -375,7 +377,7 @@ const pc = new RTCPeerConnection({
   requested).
 - Configuring the same server and credential with both `turn:host` and
   `turn:host?transport=tcp` is no substitute: the TCP relay comes early, but
-  gathering still waits for UDP to fail. With the option, such a UDP URL has
+  gathering still waits for UDP to fail. Unless the value is `false`, such a UDP URL has
   no fallback of its own (the TCP URL already allocates over TCP), and
   `icecandidateerror` reports 701 for it when UDP is blocked. The two are
   matched by the host as written, so a host name and its IP address count as
@@ -383,7 +385,7 @@ const pc = new RTCPeerConnection({
 - `setConfiguration()` changes it for ICE transports created afterwards.
 
 Relay candidates rank by the transport actually used to reach the TURN server,
-UDP above TCP above TLS, also without this option (`?transport=tcp` and
+UDP above TCP above TLS, whatever this option says (`?transport=tcp` and
 `turns:` URLs).
 
 ## Diagnosing STUN / TURN failures

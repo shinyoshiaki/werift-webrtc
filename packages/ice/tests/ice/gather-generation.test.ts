@@ -30,7 +30,11 @@ describe("gathering bound to its ICE generation", () => {
     const server = await createLocalTurnServer(localTurnHost);
     const proxy1 = await createHeldUdpProxy(server.address!);
     const proxy2 = await createHeldUdpProxy(server.address!);
-    const connection = createTestConnection(true, localTurnOptions(server));
+    // 旧世代の allocation を中止せず完了まで進めるため、TCP の早期開始を無効にする
+    const connection = createTestConnection(true, {
+      ...localTurnOptions(server),
+      turnTcpFallbackDelayMs: false,
+    });
     const closed = vi.spyOn(StunOverTurnProtocol.prototype, "close");
     const closedClients = vi.spyOn(TurnProtocol.prototype, "close");
     try {

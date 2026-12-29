@@ -29,15 +29,16 @@ reference TURN server over UDP, TCP, and TLS (`turns:`) control transports.
 A `transport: "udp"` TURN server whose UDP allocation fails is tried over TCP
 on the same address. Without an answer UDP fails after about 6.4 seconds.
 `IceOptions.turnTcpFallbackDelayMs` (`PeerConfig.iceTurnTcpFallbackDelayMs` in
-`werift`) starts TCP earlier, for networks that block UDP:
+`werift`) sets when TCP starts while UDP is still running, so that networks
+that block UDP do not wait for that failure:
 
-- `undefined` (default): TCP starts after the UDP failure. A negative or
-  non-finite value, or one above 2147483647, counts as `undefined`.
-- `0`: UDP and TCP start together. A positive value: TCP starts that many
-  milliseconds after UDP while UDP is still running, or at once when UDP
-  fails earlier. `500` is recommended: an authenticated allocation takes at
-  least two round trips, so a shorter delay makes a TCP allocation on a
-  working but slow UDP path.
+- `undefined` (default): 500 milliseconds after UDP. A negative or non-finite
+  value, or one above 2147483647, counts as `undefined`.
+- A number: that many milliseconds after UDP, or at once when UDP fails
+  earlier; `0` starts both together. An authenticated allocation takes at
+  least two round trips, so a delay below twice the round-trip time makes a
+  TCP allocation on a working but slow UDP path.
+- `false`: TCP starts only after the UDP failure.
 - UDP succeeding first gives the server's only relay candidate, and TCP is
   cancelled.
 - TCP succeeding first gives a relay candidate at once, and UDP goes on. When
@@ -51,8 +52,9 @@ on the same address. Without an answer UDP fails after about 6.4 seconds.
   selection (regular nomination) or an agent is ICE-lite. A peer that was
   never told the UDP candidate (no trickle ICE) learns it as peer-reflexive
   from the checks sent through it; a werift peer then moves as well.
-- `nomination: "regular"` never moves a selection, so there the first
-  allocation that succeeds is the only one and the other attempt is cancelled.
+- `nomination: "regular"` never moves a selection, so there `undefined` means
+  `false`. With a number the first allocation that succeeds is the only one
+  and the other attempt is cancelled.
 - Both failing is reported once (`onIceCandidateError`); UDP failing after TCP
   succeeded is not reported. `close()` and `restart()` cancel every running
   attempt at once.

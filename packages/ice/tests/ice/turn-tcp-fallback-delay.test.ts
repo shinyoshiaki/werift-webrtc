@@ -1,5 +1,6 @@
 import * as dgram from "node:dgram";
 import { setTimeout as delay } from "node:timers/promises";
+import type { IceOptions } from "../../src/iceBase";
 import { TurnProtocol } from "../../src/turn/protocol";
 import {
   activeResourceCount,
@@ -34,18 +35,32 @@ const REFUSE = { mode: "refuse" } as const;
 describe("TURN TCP fallback delay", () => {
   // UDP の失敗 (約 6.4 秒) を待つ試験。互いに独立なので並行に実行する。
   describe.concurrent("waiting for the UDP failure", () => {
-    test.each([
-      undefined,
-      -1,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      2_147_483_648,
+    test.each<{
+      name: string;
+      delayMs: number | false | undefined;
+      options: Partial<IceOptions>;
+    }>([
+      { name: "false", delayMs: false, options: {} },
+      {
+        name: 'unset with nomination: "regular"',
+        delayMs: undefined,
+        options: { nomination: "regular" },
+      },
+      {
+        name: 'invalid with nomination: "regular"',
+        delayMs: -1,
+        options: { nomination: "regular" },
+      },
     ])(
-      "unset or invalid (%s): TCP starts only after UDP failed",
-      async (delayMs) => {
+      "$name: TCP starts only after UDP failed",
+      async ({ delayMs, options }) => {
         // Arrange: UDP は無応答、TCP は使える TURN server
         const gate = await createTurnGate({ udp: SILENT, tcp: PASS });
-        const { connection, errors } = createFallbackAgent([gate], delayMs);
+        const { connection, errors } = createFallbackAgent(
+          [gate],
+          delayMs,
+          options,
+        );
         try {
           // Act: gathering を完了させる
           await connection.gatherCandidates();
@@ -91,10 +106,10 @@ describe("TURN TCP fallback delay", () => {
         { code: 401, text: "Unauthorized" },
       ],
     ])(
-      "both fail (%s): one error, the same as without the option",
+      "both fail (%s): one error, the same whenever TCP starts",
       async (_, udp, tcp, expected) => {
-        // Arrange: UDP も TCP も使えない TURN server と、未指定 / 指定ありの agent
-        const delays = [undefined, 0, 100];
+        // Arrange: UDP も TCP も使えない TURN server と、早期開始なし / ありの agent
+        const delays = [false, undefined, 0, 100] as const;
         const cases = await Promise.all(
           delays.map(async (delayMs) => {
             const gate = await createTurnGate({ udp, tcp });
@@ -150,11 +165,11 @@ describe("TURN TCP fallback delay", () => {
       }
     }, 20_000);
 
-    test("unset: a generation an ICE restart replaced starts no TCP", async () => {
+    test("false: a generation an ICE restart replaced starts no TCP", async () => {
       // Arrange: UDP 無応答の server で gathering 中の agent と、restart 後に使う正常な server
       const gate = await createTurnGate({ udp: SILENT, tcp: PASS });
       const next = await createTurnGate({ udp: PASS, tcp: PASS });
-      const { connection, relays } = createFallbackAgent([gate], undefined);
+      const { connection, relays } = createFallbackAgent([gate], false);
       try {
         const replaced = connection.gatherCandidates();
         await waitUntil(() => gate.datagrams.length > 0);
@@ -183,6 +198,37 @@ describe("TURN TCP fallback delay", () => {
   });
 
   describe("choosing the allocation", () => {
+    test.each([
+      undefined,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      2_147_483_648,
+    ])(
+      "unset or invalid (%s): TCP starts 500 ms after UDP",
+      async (delayMs) => {
+        // Arrange: UDP は無応答、TCP は使える TURN server
+        const gate = await createTurnGate({ udp: SILENT, tcp: PASS });
+        const { connection, errors } = createFallbackAgent([gate], delayMs);
+        try {
+          // Act: gathering が返るまで待つ
+          const startedAt = Date.now();
+          await connection.gatherCandidates();
+
+          // Assert: TCP は 500ms 後に 1 回だけ始まり、UDP の失敗を待たずに relay ができる
+          expect(gate.tcpConnections).toHaveLength(1);
+          const waited = gate.tcpConnections[0] - startedAt;
+          expect(waited).toBeGreaterThanOrEqual(495);
+          expect(waited).toBeLessThan(UDP_FAILURE_MS / 2);
+          expect(localRelayCandidates(connection)).toHaveLength(1);
+          expect(errors).toEqual([]);
+        } finally {
+          await connection.close();
+          await gate.close();
+        }
+      },
+    );
+
     test("UDP completes before the delay: TCP never starts", async () => {
       // Arrange: 正常な TURN server
       const gate = await createTurnGate({ udp: PASS, tcp: PASS });
@@ -424,7 +470,7 @@ describe("TURN TCP fallback delay", () => {
       ];
       const outcomes: unknown[] = [];
       try {
-        for (const delayMs of [undefined, 0, 500]) {
+        for (const delayMs of [false, undefined, 0] as const) {
           const { connection, errors } = createFallbackAgent([], delayMs, {
             turnServers,
             turnTlsOptions: getLocalTurnClientTlsOptions(),

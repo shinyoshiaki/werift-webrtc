@@ -218,7 +218,7 @@ export function gateEntry(
 /** A relay-only agent using the UDP entries of `gates`, recording its errors and relays. */
 export function createFallbackAgent(
   gates: { address: Address }[],
-  turnTcpFallbackDelayMs: number | undefined,
+  turnTcpFallbackDelayMs: number | false | undefined,
   options: Partial<IceOptions> = {},
   iceControlling = true,
 ) {

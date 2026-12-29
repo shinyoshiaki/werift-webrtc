@@ -381,7 +381,7 @@ fails or times out does not stop the others. Gathering ends when the
 slowest allocation completes or fails (`turnConnectTimeout` bounds a
 TCP/TLS connection, the STUN transaction timeout an unanswered request).
 The allocation of a UDP server includes its TCP fallback, which follows
-the UDP failure; with `turnTcpFallbackDelayMs` gathering waits for the
+the UDP failure or `turnTcpFallbackDelayMs`: gathering waits for the
 first of the two that succeeds, and a UDP allocation that goes on beside
 TCP may add a relay candidate later, before end-of-candidates.
 Relay candidates rank by the transport used to reach the server: UDP
@@ -399,19 +399,21 @@ ignored (see [normalizeIceServerOptions](../functions/normalizeIceServerOptions.
 
 ### turnTcpFallbackDelayMs?
 
-> `optional` **turnTcpFallbackDelayMs?**: `number`
+> `optional` **turnTcpFallbackDelayMs?**: `number` \| `false`
 
 Milliseconds after the start of a TURN server's UDP allocation at which
 the TCP fallback starts while UDP has not completed. Applies to the
 `transport: "udp"` entries of `turnServers`.
 
-- `undefined` (default): TCP starts only once UDP failed, about 6.4 s
-  where UDP is not answered.
-- `0`: UDP and TCP start together.
-- a positive value: UDP goes on beside TCP; UDP failing earlier starts
-  TCP at once. `500` is recommended: an authenticated allocation takes at
-  least two round trips, so a delay below twice the round-trip time
+- a positive value (500 when `undefined`): UDP goes on beside TCP; UDP
+  failing earlier starts TCP at once. An authenticated allocation takes
+  at least two round trips, so a delay below twice the round-trip time
   makes a TCP allocation although UDP works.
+- `0`: UDP and TCP start together.
+- `false`: TCP starts only once UDP failed, about 6.4 s where UDP is not
+  answered. Also the default with `nomination: "regular"`, which never
+  moves from a TCP relay to a slower UDP one: a number starts TCP early
+  there too.
 
 A negative or non-finite value, or one above 2147483647, counts as
 `undefined`.
