@@ -1,6 +1,7 @@
 // scriptc --lib facade for the Sans-I/O modules of packages/sctp.
 // Wraps class / Buffer based APIs in number and bytes functions for the C ABI.
 
+import { bundleChunks } from "../../../packages/sctp/src/bundle.ts";
 import { SCTP_STATE, WEBRTC_PPID } from "../../../packages/sctp/src/const.ts";
 import { FifoQueue } from "../../../packages/sctp/src/imports/commonSansIo.ts";
 import {
@@ -33,6 +34,30 @@ export function fifoQueueAfterDrop(data: Uint8Array, drop: number): number {
   for (let i = 0; i < data.length; i++) queue.push(data[i]);
   for (let i = 0; i < drop; i++) queue.shift();
   return queue.peek() ?? -1;
+}
+
+/**
+ * Bundles DATA chunks of the given wire sizes (16-bit big-endian each) behind
+ * a SACK of `sackSize` bytes (0 = none) into packets of `capacity` bytes, and
+ * returns the packet index of every chunk, the SACK first (one byte each).
+ */
+export function bundlePacketIndexes(
+  capacity: number,
+  sackSize: number,
+  sizes: Uint8Array,
+): Uint8Array {
+  const data: { type: number; size: number; index: number }[] = [];
+  for (let i = 0; i + 1 < sizes.length; i += 2) {
+    data.push({ type: 0, size: (sizes[i] << 8) | sizes[i + 1], index: i / 2 });
+  }
+  const sack =
+    sackSize > 0 ? { type: 3, size: sackSize, index: -1 } : undefined;
+  const { packets } = bundleChunks({ capacity, control: { sack }, data });
+  const out: number[] = [];
+  for (let p = 0; p < packets.length; p++) {
+    for (let c = 0; c < packets[p].length; c++) out.push(p);
+  }
+  return Uint8Array.from(out);
 }
 
 /** Serializes an Add Outgoing Streams parameter and returns the registered parameter count. */

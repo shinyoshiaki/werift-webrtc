@@ -57,6 +57,7 @@ import {
   type Address,
   debug,
   Event,
+  isImmediateUdpSend,
   validateUdpBufferSizes,
 } from "./imports/common";
 import {
@@ -68,7 +69,6 @@ import {
   responseIntegrityMode,
 } from "./internal/checkMessages";
 import {
-  connectionDatagramEvent,
   type IceDatagramContext,
   isAuthenticatedHandshakePair,
 } from "./internal/datagram";
@@ -87,6 +87,7 @@ import {
   setConnectionSpedRuntime,
 } from "./internal/sped-bind";
 import { SpedBindingResponseCache } from "./internal/sped-binding-cache";
+import { StunKeyCache } from "./internal/stunKeyCache";
 import {
   DEFAULT_NOMINATION_DELAY_MS,
   ICE_NOMINATION_ABANDONED,
@@ -341,6 +342,27 @@ export class Connection implements IceConnection {
   private carriedChecks: [Message, Address, Protocol][] = [];
   private localCandidatesStart = false;
   private protocols: Protocol[] = [];
+  /** Prepared STUN integrity keys of the local and remote passwords. */
+  private readonly stunKeys = new StunKeyCache();
+
+  /**
+   * The `integrityKey` / options arguments of `Protocol.request` for
+   * `password`: a fresh `Buffer` of its UTF-8 bytes (what `Protocol`
+   * implementations receive, as before) and the cached prepared key in the
+   * options, which werift's protocols sign and verify with.
+   */
+  private integrityRequestArgs(
+    password: string,
+    options: TransactionRequestOptions,
+  ): [Buffer, TransactionRequestOptions] {
+    // From the password, not from the shared key's `bytes`, which a Protocol
+    // implementation could have written to.
+    // Test: tests/stun/preparedIntegrityKey.test.ts "writing to the prepared key's bytes does not change the password bytes of later requests"
+    return [
+      Buffer.from(password, "utf8"),
+      { ...options, preparedIntegrityKey: this.stunKeys.get(password) },
+    ];
+  }
   /** RFC 7675 consent freshness of the selected pair. */
   private readonly consent = new ConsentFreshness({
     selected: () => this.nominated,
@@ -348,6 +370,7 @@ export class Connection implements IceConnection {
     setState: (state) => this.setState(state),
     remoteGeneration: () => this.remoteGeneration,
     remotePassword: () => this.remotePassword,
+    integrityKey: (password) => this.stunKeys.get(password),
     iceLite: () => this.iceLite,
     integrityAlgorithm: () => this.options.messageIntegrity,
     buildRequest: (pair) =>
@@ -461,6 +484,7 @@ export class Connection implements IceConnection {
   private consentExpiredGrace?: ReturnType<typeof setTimeout>;
   /** The state `disconnected` replaced, restored when the selection works again. */
   private stateBeforeDisconnect?: IceState;
+  private readonly resolvedSend = Promise.resolve();
 
   /** Host, server-reflexive and relay gathering (`CandidateGatherer`). */
   private readonly gatherer = new CandidateGatherer({
@@ -485,7 +509,11 @@ export class Connection implements IceConnection {
       this.emitCandidateError(stale, generation, server, failure, local),
     emitServerReached: (stale, generation, server) =>
       this.emitServerReached(stale, generation, server),
+    releaseTurn: (protocol) => this.releaseTurn(protocol),
+    turnReleased: () => this.turnReleased(),
   });
+  /** TURN allocations being released (see {@link Connection.releaseTurn}). */
+  private readonly releasingTurn = new Set<Promise<void>>();
   /**
    * Settles when the background server-reflexive queries of the current
    * generation end (see {@link Connection.waitForLocalCandidatesEnd}).
@@ -500,6 +528,7 @@ export class Connection implements IceConnection {
   /** ICE restart generation checked beside the selected current pair. */
   private readonly provisionalChecklist = new ProvisionalChecklist({
     closed: () => this.closed,
+    integrityKey: (password) => this.stunKeys.get(password),
     iceLite: () => this.iceLite,
     iceControlling: () => this.iceControlling,
     remoteIsLite: () => this.remoteIsLite,
@@ -714,7 +743,7 @@ export class Connection implements IceConnection {
   async restart() {
     this.retainSelectedPairs();
     this.generation++;
-    this.generationEnd.abort();
+    this.generationEnd.abort("restarted");
     this.generationEnd = new AbortController();
     this.abandonInFlightStunTransactions();
     this.remoteGeneration++;
@@ -945,7 +974,7 @@ export class Connection implements IceConnection {
    * replaces (or close ends), and start a signal for the next generation.
    */
   private cancelChecks() {
-    this.remoteChecks.abort();
+    this.remoteChecks.abort("restarted");
     this.remoteChecks = new AbortController();
     for (const pair of this.checkList) pair.handle?.resolve?.();
     this.selection.clearRetries();
@@ -1173,9 +1202,8 @@ export class Connection implements IceConnection {
       (protocol) =>
         !previousTurn.includes(protocol) && !excluded.includes(protocol),
     );
-    void Promise.allSettled(
-      [...previousTurn, ...excluded].map((protocol) => protocol.close()),
-    );
+    void Promise.allSettled(excluded.map((protocol) => protocol.close()));
+    for (const protocol of previousTurn) void this.releaseTurn(protocol);
 
     // ICE restart keeps transport protocols; re-advertise their host candidates
     // with the new generation / ufrag before gathering additional addresses.
@@ -1490,9 +1518,11 @@ export class Connection implements IceConnection {
             isAuthenticatedHandshakePair(pair);
           if (authenticated) {
             this.lastDataPair = pair;
-            this.previousSelectedPairs = [];
+            if (this.previousSelectedPairs.length > 0) {
+              this.previousSelectedPairs.length = 0;
+            }
           }
-          connectionDatagramEvent(this).execute({
+          this.internalDatagramEvent.execute1({
             bytes: data,
             // Never copy pair.remoteAddr into source: a missing addr must not
             // look like an authenticated 5-tuple match.
@@ -1522,7 +1552,7 @@ export class Connection implements IceConnection {
           this.selection.controlledDataReceived(protocol, addr);
         }
 
-        this.onData.execute(data);
+        this.onData.execute1(data);
       } catch (error) {
         log("dataReceived", error);
       }
@@ -1559,7 +1589,7 @@ export class Connection implements IceConnection {
       log("drop Binding Request with an unknown USERNAME");
       return;
     }
-    const verified = parseMessage(data, Buffer.from(localPassword, "utf8"));
+    const verified = parseMessage(data, this.stunKeys.get(localPassword));
     if (!verified) {
       log("drop unauthenticated Binding Request");
       return;
@@ -1609,7 +1639,7 @@ export class Connection implements IceConnection {
       response
         .setAttribute("XOR-MAPPED-ADDRESS", addr)
         .addIntegrity(
-          Buffer.from(localPassword, "utf8"),
+          this.stunKeys.get(localPassword),
           this.spedRuntime?.session.embedding
             ? "sha1"
             : responseIntegrityMode(verified),
@@ -1764,7 +1794,7 @@ export class Connection implements IceConnection {
       );
       response
         .setAttribute("XOR-MAPPED-ADDRESS", addr)
-        .addMessageIntegrity(Buffer.from(localPassword, "utf8"))
+        .addMessageIntegrity(this.stunKeys.get(localPassword))
         .addFingerprint();
       protocol.sendStun(response, addr).catch((e) => {
         log("sendStun error", e);
@@ -1880,7 +1910,7 @@ export class Connection implements IceConnection {
       }
       response
         .addIntegrity(
-          Buffer.from(localPassword, "utf8"),
+          this.stunKeys.get(localPassword),
           this.spedRuntime?.session.embedding
             ? "sha1"
             : responseIntegrityMode(verified),
@@ -2258,7 +2288,7 @@ export class Connection implements IceConnection {
           pending = undefined;
           return res.v;
         } finally {
-          timer.abort();
+          timer.abort("settled");
         }
       },
     };
@@ -2319,7 +2349,7 @@ export class Connection implements IceConnection {
 
   /** Wake every wait of connect() for an incoming check (waitForIncomingCheck). */
   private wakeIncomingCheckWaits() {
-    for (const wait of this.incomingCheckWaits) wait.abort();
+    for (const wait of this.incomingCheckWaits) wait.abort("wake");
   }
 
   private unfreezeInitial() {
@@ -2470,8 +2500,8 @@ export class Connection implements IceConnection {
     this.onIceCandidateError.complete();
     this.onGatheringError.complete();
     this.onIceServerReached.complete();
-    this.closing.abort();
-    this.generationEnd.abort();
+    this.closing.abort("closed");
+    this.generationEnd.abort("closed");
     this.releaseGenerationWaits();
     this.cancelChecks();
     this.provisionalChecklist.reset();
@@ -2508,13 +2538,15 @@ export class Connection implements IceConnection {
     this.gatherer.wildcardProtocols.clear();
     // One protocol that fails to close does not keep the others open, and
     // close() itself does not reject.
-    for (const protocol of [...this.protocols, ...pendingWildcards]) {
-      try {
-        await protocol.close?.();
-      } catch (error) {
-        log("failed to close protocol", protocol.type, error);
-      }
-    }
+    // They close in parallel: a TURN server that does not answer delays its
+    // own protocol only (TurnProtocol.close()).
+    await Promise.all(
+      [...this.protocols, ...pendingWildcards].map((protocol) =>
+        this.closeProtocol(protocol),
+      ),
+    );
+    // Allocations an earlier generation left are still being deleted.
+    while (this.releasingTurn.size > 0) await this.turnReleased();
 
     this.protocols = [];
     this.localCandidates = [];
@@ -2522,6 +2554,33 @@ export class Connection implements IceConnection {
     this.spedBindingCache.clear();
     this.spedRuntime?.abort();
     this.spedRuntime = undefined;
+    this.stunKeys.clear();
+  }
+
+  /** Close `protocol`; a failure is logged and does not reject. */
+  private async closeProtocol(protocol: Protocol) {
+    try {
+      await protocol.close?.();
+    } catch (error) {
+      log("failed to close protocol", protocol.type, error);
+    }
+  }
+
+  /**
+   * Close a TURN allocation that left (or never joined) the generation.
+   * `close()` and a relay gathering that needs its port wait for it.
+   */
+  private releaseTurn(protocol: Protocol): Promise<void> {
+    const release = this.closeProtocol(protocol).finally(() => {
+      this.releasingTurn.delete(release);
+    });
+    this.releasingTurn.add(release);
+    return release;
+  }
+
+  /** Resolves when the TURN allocations being released now are closed. */
+  private async turnReleased() {
+    await Promise.all(this.releasingTurn);
   }
 
   private setState(state: IceState) {
@@ -2647,20 +2706,36 @@ export class Connection implements IceConnection {
     return existing;
   }
 
-  send = async (data: Buffer) => {
+  send = (data: Buffer): Promise<void> => {
     // RFC 7675: after consent expiry, do not send application data on the 5-tuple.
-    if (!this.canSendApplicationData()) {
-      return;
-    }
+    // Same order as canSendApplicationData(), without resolving the pair twice.
     const activePair = this.applicationDataPair();
     if (!activePair) {
-      return;
+      return this.resolvedSend;
     }
-    await activePair.protocol.sendData(data, activePair.remoteAddr);
-
-    // Update statistics
-    activePair.packetsSent++;
-    activePair.bytesSent += data.length;
+    if (this.state === "closed" || this.state === "failed") {
+      return this.resolvedSend;
+    }
+    if (!this.iceLite && !this.consent.fresh) {
+      return this.resolvedSend;
+    }
+    let sending: Promise<void>;
+    try {
+      sending = activePair.protocol.sendData(data, activePair.remoteAddr);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (sending && isImmediateUdpSend(sending)) {
+      // UdpTransport's shared resolved result: no continuation promise needed.
+      activePair.packetsSent++;
+      activePair.bytesSent += data.length;
+      return sending;
+    }
+    return Promise.resolve(sending).then(() => {
+      // Update statistics
+      activePair.packetsSent++;
+      activePair.bytesSent += data.length;
+    });
   };
 
   getDefaultCandidate() {
@@ -2716,11 +2791,7 @@ export class Connection implements IceConnection {
   private findPairByAddr(protocol: Protocol, addr: Address) {
     let first: CandidatePair | undefined;
     for (const pair of this.checkList) {
-      if (
-        pair.protocol !== protocol ||
-        pair.remoteAddr[0] !== addr[0] ||
-        pair.remoteAddr[1] !== addr[1]
-      ) {
+      if (pair.protocol !== protocol || !pair.hasRemoteAddr(addr)) {
         continue;
       }
       if (isAuthenticatedHandshakePair(pair)) return pair;
@@ -2740,8 +2811,7 @@ export class Connection implements IceConnection {
     if (addr) {
       if (
         this.nominated?.protocol === protocol &&
-        this.nominated.remoteAddr[0] === addr[0] &&
-        this.nominated.remoteAddr[1] === addr[1]
+        this.nominated.hasRemoteAddr(addr)
       ) {
         return this.nominated;
       }
@@ -2759,9 +2829,7 @@ export class Connection implements IceConnection {
     }
     return this.previousSelectedPairs.some(
       (previous) =>
-        previous.protocol === protocol &&
-        previous.remoteAddr[0] === addr[0] &&
-        previous.remoteAddr[1] === addr[1],
+        previous.protocol === protocol && previous.hasRemoteAddr(addr),
     );
   }
 
@@ -3243,6 +3311,7 @@ export class Connection implements IceConnection {
       const outcome = await new PairCheck({
         pair,
         integrityKey: Buffer.from(remotePassword, "utf8"),
+        preparedIntegrityKey: this.stunKeys.get(remotePassword),
         signal,
         build: () =>
           this.isStaleConnectivityCheck(pair, generation) ? undefined : build(),
@@ -3382,8 +3451,10 @@ export class Connection implements IceConnection {
           const [nomResponse, nomAddr] = await pair.protocol.request(
             request,
             pair.remoteAddr,
-            Buffer.from(this.remotePassword, "utf8"),
-            { ...this.nominationRequestOptions(pair), signal },
+            ...this.integrityRequestArgs(this.remotePassword, {
+              ...this.nominationRequestOptions(pair),
+              signal,
+            }),
           );
           if (stopIfStale()) {
             return;
@@ -3726,11 +3797,10 @@ export class Connection implements IceConnection {
       const [response, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
-        Buffer.from(this.remotePassword, "utf8"),
-        {
+        ...this.integrityRequestArgs(this.remotePassword, {
           ...this.nominationRequestOptions(pair),
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
-        },
+        }),
       );
       pair.responsesReceived++;
       this.spedRuntime?.tryMarkDirectHandshakeReady(pair, generation);
@@ -4372,16 +4442,21 @@ export class Connection implements IceConnection {
 
   /** Failover: application data arrived on `protocol` from `addr`. */
   private failoverDataReceived(protocol: Protocol, addr: Address) {
-    const sameAddress = (pair: CandidatePair) =>
-      pair.protocol === protocol &&
-      pair.remoteAddr[0] === addr[0] &&
-      pair.remoteAddr[1] === addr[1];
     const selected = this.nominated;
-    const pair =
-      selected && sameAddress(selected)
-        ? selected
-        : this.failover.backupPairs.find(sameAddress);
-    if (pair) this.failover.received(pair);
+    if (
+      selected &&
+      selected.protocol === protocol &&
+      selected.hasRemoteAddr(addr)
+    ) {
+      this.failover.received(selected);
+      return;
+    }
+    for (const pair of this.failover.backupPairs) {
+      if (pair.protocol === protocol && pair.hasRemoteAddr(addr)) {
+        this.failover.received(pair);
+        return;
+      }
+    }
   }
 
   /**
@@ -4405,8 +4480,7 @@ export class Connection implements IceConnection {
       const [, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
-        Buffer.from(this.remotePassword, "utf8"),
-        {
+        ...this.integrityRequestArgs(this.remotePassword, {
           retransmissions: 0,
           responseTimeout:
             pair.rtt === undefined
@@ -4414,7 +4488,7 @@ export class Connection implements IceConnection {
               : consentResponseTimeoutMs(pair.rtt),
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
           integrityAlgorithm: this.options.messageIntegrity,
-        },
+        }),
       );
       if (
         signal.aborted ||
@@ -4521,7 +4595,7 @@ export class Connection implements IceConnection {
     response
       .setAttribute("ERROR-CODE", errorCode)
       .addIntegrity(
-        Buffer.from(localPassword, "utf8"),
+        this.stunKeys.get(localPassword),
         responseIntegrityMode(request),
       )
       .addFingerprint();

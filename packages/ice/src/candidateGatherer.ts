@@ -88,6 +88,10 @@ export type GatherHost = {
     generation: number,
     server: IceServerRef,
   ) => void;
+  /** Close a TURN allocation the generation does not take; never rejects. */
+  releaseTurn: (protocol: Protocol) => Promise<void>;
+  /** Resolves when the TURN allocations being released now are closed. */
+  turnReleased: () => Promise<void>;
 };
 
 /**
@@ -998,6 +1002,12 @@ export class CandidateGatherer {
         },
       );
     };
+    // With a port range the previous generation's allocation occupies one of
+    // its ports until it is deleted on its server (500 ms at most).
+    if (transport === "udp" && this.host.options().portRange) {
+      await this.host.turnReleased();
+      if (stale() || this.host.closing().aborted) return;
+    }
     const fallbackDelayMs =
       transport === "udp"
         ? normalizeTurnTcpFallbackDelay(
@@ -1054,7 +1064,7 @@ export class CandidateGatherer {
     if (stale()) {
       // The allocation never joins a generation: release it (and its
       // refresh timer) instead of keeping a second one alive.
-      await protocol.close();
+      await this.host.releaseTurn(protocol);
       return;
     }
     this.host.emitServerReached(stale, generation, ref);
@@ -1123,11 +1133,7 @@ export class CandidateGatherer {
       );
     const result = await raceTurnTcpFallback({
       attempt,
-      release: (protocol) => {
-        protocol
-          .close()
-          .catch((error) => log("failed to close unused allocation", error));
-      },
+      release: (protocol) => void this.host.releaseTurn(protocol),
       tcpDelayMs: configuredOverTcp ? undefined : delayMs,
       signal: this.host.generationEnd(),
     });

@@ -65,7 +65,7 @@ rejects with `TransactionCancelled`, without waiting for
 
 ### udpFamily?
 
-> `optional` **udpFamily?**: `4` \| `6`
+> `optional` **udpFamily?**: `6` \| `4`
 
 Preferred IP family of the UDP socket, applied only when the server
 address is a hostname. Ignored for an IP literal server address, whose

@@ -368,11 +368,11 @@ event passed to `dispatchEvent`.
 
 #### Get Signature
 
-> **get** **readyState**(): `"live"` \| `"ended"`
+> **get** **readyState**(): `"ended"` \| `"live"`
 
 ##### Returns
 
-`"live"` \| `"ended"`
+`"ended"` \| `"live"`
 
 ## Methods
 

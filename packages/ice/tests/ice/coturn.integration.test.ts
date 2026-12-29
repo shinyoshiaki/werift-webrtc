@@ -1,5 +1,6 @@
 import type { Address } from "../../../common/src";
 import {
+  allocateTwiceOnOnePort,
   createTestConnection,
   createTurnClientPair,
   exchangeOverTurnRequests,
@@ -44,6 +45,28 @@ describeCoturn("coturn interop (opt-in via COTURN_HOST)", () => {
         await sender.close();
         await receiver.close();
       }
+    },
+    60_000,
+  );
+
+  test.each(["udp", "tcp"] as const)(
+    "%s: close() が Allocation を削除し、同じポートで再 Allocate できる",
+    async (transport) => {
+      // Arrange: coturn 4.19.2 は成功を返した約 1 秒後に削除するので猶予を置く (既定の LIFETIME は 600 秒)
+      const deletionGraceMs = 5_000;
+
+      // Act: 同じ UDP ポート (TCP は接続ごとのポート) で Allocate と close を 2 回行う
+      const { deletions, ports, portRange } = await allocateTwiceOnOnePort(
+        server,
+        transport,
+        { deletionGraceMs },
+      );
+
+      // Assert: Refresh(LIFETIME=0) が毎回成功し、2 回目は LIFETIME の満了を待たずに通る
+      expect(deletions).toEqual([["success"], ["success"]]);
+      expect(ports).toEqual(
+        transport === "udp" ? [portRange[0], portRange[0]] : [],
+      );
     },
     60_000,
   );

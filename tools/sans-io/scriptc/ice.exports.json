@@ -261,5 +261,15 @@
       "string"
     ],
     "returns": "string"
+  },
+  {
+    "export": "stunKeyCacheHmac",
+    "symbol": "werift_ice_stun_key_cache_hmac",
+    "params": [
+      "string",
+      "f64",
+      "bytes"
+    ],
+    "returns": "bytes"
   }
 ]

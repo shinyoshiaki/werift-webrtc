@@ -377,10 +377,19 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     this._bufferedAmount += amount;
     if (crossesThreshold && (notifyClosed || this.readyState !== "closed")) {
       // Test: tests/issue/815.notification.test.ts "bufferedamountlow: later listeners run and sending continues"
-      const onError = (e: unknown) =>
-        log("bufferedamountlow listener failed", e);
-      this.bufferedAmountLow.executeIsolated(onError);
-      this.fireEvent("bufferedamountlow", onError);
+      if (this.bufferedAmountLow.hasSubscribers) {
+        const onError = (e: unknown) =>
+          log("bufferedamountlow listener failed", e);
+        this.bufferedAmountLow.executeIsolated(onError);
+        this.fireEvent("bufferedamountlow", onError);
+      } else if (
+        this.onbufferedamountlow !== undefined ||
+        this.listenerCount("bufferedamountlow") > 0
+      ) {
+        this.fireEvent("bufferedamountlow", (e) =>
+          log("bufferedamountlow listener failed", e),
+        );
+      }
     }
   }
 
@@ -392,29 +401,43 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     type: "open" | "close" | "closing" | "bufferedamountlow",
     onError: (error: unknown) => void,
   ) {
-    const event = new globalThis.Event(type);
     const name = `on${type}` as const;
+    const handler = this[name] as EventHandler<globalThis.Event> | undefined;
+    if (handler === undefined && this.listenerCount(type) === 0) {
+      return;
+    }
+    const event = new globalThis.Event(type);
     // Not dispatched through a DOM EventTarget, so `bufferedamountlow` points
     // target / currentTarget at this channel itself.
-    const setEventProperty = (
-      key: "target" | "currentTarget",
-      value: this | null,
-    ) =>
-      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
-      Object.defineProperty(event, key, {
-        configurable: true,
-        enumerable: true,
-        value,
-      });
     const hasTarget = type === "bufferedamountlow";
     if (hasTarget) {
-      setEventProperty("target", this);
-      setEventProperty("currentTarget", this);
+      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
+      Object.defineProperty(event, "target", {
+        configurable: true,
+        enumerable: true,
+        value: this,
+      });
+      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
+      Object.defineProperty(event, "currentTarget", {
+        configurable: true,
+        enumerable: true,
+        value: this,
+      });
     }
-    notifySafely(log, name, () => this[name]?.(event));
+    // Called as a method, like `this[name]?.(event)`: a plain-function
+    // handler sees the channel as `this` (DOM event handler semantics).
+    // Test: tests/datachannel/bufferedAmount.test.ts "plain-function onopen / onclosing / onclose / onbufferedamountlow handlers are called with the channel as this"
+    notifySafely(log, name, () => handler?.call(this, event));
     this.emitIsolated(onError, type, event);
     // DOM: currentTarget is null once dispatch has finished.
-    if (hasTarget) setEventProperty("currentTarget", null);
+    if (hasTarget) {
+      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
+      Object.defineProperty(event, "currentTarget", {
+        configurable: true,
+        enumerable: true,
+        value: null,
+      });
+    }
   }
 
   /**

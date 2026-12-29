@@ -52,7 +52,7 @@ export class TransportContext {
 
   /** Stop sending and retransmitting handshake flights; the socket stays open. */
   stopFlights() {
-    this.closing.abort();
+    this.closing.abort("closed");
   }
 
   /**
@@ -62,7 +62,7 @@ export class TransportContext {
    * turned into a rejection of that promise (never a throw to the caller).
    */
   close(): Promise<void> {
-    this.closing.abort();
+    this.closing.abort("closed");
     if (!this.closePromise) {
       this.isClosed = true;
       this.closePromise = (async () => {

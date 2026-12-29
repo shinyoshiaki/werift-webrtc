@@ -4,7 +4,7 @@ import { createHmac } from "crypto";
 
 import { CipherAesCtr } from "../cipher/ctr";
 import { CipherAesGcm } from "../cipher/gcm";
-import type { SrtpAesProvider } from "../cipher/provider";
+import type { SrtpAesProvider, SrtpKeyHandle } from "../cipher/provider";
 import {
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
@@ -21,11 +21,23 @@ export class Context {
   srtpSessionKey: Buffer;
   srtpSessionSalt: Buffer;
   srtpSessionAuthTag: Buffer;
+  /**
+   * An HMAC-SHA1 object keyed with `srtpSessionAuthTag`, created with the
+   * context. Kept for compatibility; authentication tags no longer use it.
+   * @deprecated Use {@link Context.generateSrtpAuthTag}.
+   */
   srtpSessionAuth: ReturnType<typeof createHmac>;
+  private srtpAuthKeySource?: Buffer;
+  private srtpAuthKeyHandle?: SrtpKeyHandle;
   srtcpSSRCStates: { [ssrc: number]: SrtcpSSRCState } = {};
   srtcpSessionKey: Buffer;
   srtcpSessionSalt: Buffer;
   srtcpSessionAuthTag: Buffer;
+  /**
+   * An HMAC-SHA1 object keyed with `srtcpSessionAuthTag`, created with the
+   * context. Kept for compatibility; authentication tags no longer use it.
+   * @deprecated SRTCP authentication tags are computed by the cipher.
+   */
   srtcpSessionAuth: ReturnType<typeof createHmac>;
 
   cipher: CipherAesCtr | CipherAesGcm;
@@ -250,15 +262,19 @@ export class Context {
   }
 
   generateSrtpAuthTag(buf: Buffer, roc: number) {
-    this.srtpSessionAuth = createHmac("sha1", this.srtpSessionAuthTag);
+    if (
+      this.srtpAuthKeyHandle === undefined ||
+      this.srtpAuthKeySource !== this.srtpSessionAuthTag
+    ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtpSessionAuthTag);
+      this.srtpAuthKeySource = this.srtpSessionAuthTag;
+      this.srtpAuthKeyHandle = handle;
+    }
     const rocRaw = Buffer.alloc(4);
     rocRaw.writeUInt32BE(roc);
-
-    return this.srtpSessionAuth
-      .update(buf)
-      .update(rocRaw)
-      .digest()
-      .slice(0, 10);
+    return this.aes.hmacSha1(this.srtpAuthKeyHandle, buf, rocRaw).slice(0, 10);
   }
 
   index(ssrc: number) {

@@ -350,6 +350,11 @@ export class DtlsServer extends DtlsSocket {
     return true;
   }
 
+  /** @internal Whether a peer-restart successor can consume a record. */
+  protected hasLegacy12PeerRestart(): boolean {
+    return this.acceptsPeerRestart() && this.currentPeerRestart() !== undefined;
+  }
+
   /** The epoch-0 ClientHello of `packet`, `null` when it has none. */
   private findClientHello(packet: DtlsPlaintext): FragmentedHandshake | null {
     try {
