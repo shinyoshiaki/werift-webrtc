@@ -1374,6 +1374,36 @@ export async function canBindAddress(address: string) {
   }
 }
 
+/** Ports of `[min, max]` no UDP socket holds (on any IPv4 address). */
+export async function freeUdpPorts([min, max]: [number, number]) {
+  const ports: number[] = [];
+  for (let port = min; port <= max; port++) {
+    const socket = dgram.createSocket("udp4");
+    const bound = await new Promise<boolean>((resolve) => {
+      socket.once("error", () => resolve(false));
+      socket.bind(port, "0.0.0.0", () => resolve(true));
+    });
+    await new Promise<void>((resolve) => socket.close(() => resolve()));
+    if (bound) ports.push(port);
+  }
+  return ports;
+}
+
+/**
+ * Shared Arrange: a port range of exactly `count` free UDP ports, below the
+ * ephemeral ports so that other sockets do not take one of them.
+ */
+export async function findFreeUdpPortRange(
+  count: number,
+): Promise<[number, number]> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const min = 12000 + Math.floor(Math.random() * 18000);
+    const range: [number, number] = [min, min + count - 1];
+    if ((await freeUdpPorts(range)).length === count) return range;
+  }
+  throw new Error(`no free range of ${count} UDP ports`);
+}
+
 /**
  * Shared Arrange: an `os.networkInterfaces()` result where each entry of
  * `nics` is a non-internal interface holding the given addresses, so local
