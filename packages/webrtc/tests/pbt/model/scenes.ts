@@ -547,6 +547,20 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
     ] as Scene["ops"],
   })),
   ...(["answer", "rollback"] as const).map((finish) => ({
+    name: `without BUNDLE a pranswer may give an m-line the SSRC another m-line uses, until ${finish}`,
+    ref: "RFC 3550 section 8 (an SSRC is unique per RTP session); origin: leak property (seed 1302): the route oracle read one route per SSRC",
+    start: "connected" as const,
+    pairing: "byKind" as const,
+    bundle: "disable" as const,
+    ops: [
+      ["a", "addRecvonly", { kind: "video" }],
+      ["a", "offer"],
+      ["b", "takeTrack", { kind: "video" }],
+      ["b", "wireReply", { type: "pranswer", mutation: "ssrcSwapped" }],
+      finish === "answer" ? ["b", "answer"] : ["a", "rollback"],
+    ] as Scene["ops"],
+  })),
+  ...(["answer", "rollback"] as const).map((finish) => ({
     name: `an SSRC learned for a first offer without a=ssrc survives a re-offer until ${finish} and a clean negotiation heals`,
     ref: "#356; RFC 9143 section 9.2 (packet-driven SSRC route of an m-line without a=ssrc)",
     start: "unnegotiated" as const,

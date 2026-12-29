@@ -215,6 +215,8 @@ perfect negotiation の polite 側が、DataChannel 付き offer を適用して
   - `m=application` の拒否後に `createOffer()` を 2 回呼ぶと m-line が重複しました。拒否された位置と、予約した新しい MID を保つようにしました（RFC 9429 5.2.2）。テストは `applicationRecycling.test.ts` です。
   - model PBT の seed 7093 は、RTP の欠落ではなくテスト側の不変条件の誤りでした。交渉済みの方向ではなく、次の交渉への希望である `direction` を見ていました（W3C webrtc-pc 5.4）。
   - 同じ調査で実装側の不具合も見つけて直しました。offer の保留中に `direction` を受信しない値へ変えると、`currentDirection` が `recvonly` でも RTP が届きませんでした。テストは `directionPreference.test.ts` です。
+  - leak PBT の seed 1302 もテスト側の不変条件の誤りで、実装は変えていません。`bundlePolicy: "disable"` では m-line ごとに RTP session が分かれるため、同じ SSRC の経路が transport ごとに 1 本ずつあるのが正しい状態です（RFC 3550 8 章）。検査は SSRC ごとに 1 本しか返さない `ssrcTable` を見ていたので、receiver の transport で届く先を調べるようにしました。テストは `ssrcPerRtpSession.test.ts` と model PBT の固定シーン 2 件です。
+- **未修正の既存の不具合**: model / leak PBT の seed 1473 が失敗します。simulcast の session で transceiver の `direction` を `recvonly` に変えた後、`nack pli` のない remote offer を適用すると、確定前なのに PLI を送らない判定に変わります。同じ 2 操作は develop `2c4681452` でも失敗します。原因は未特定です。
 - **軽微な残件**: `secureTransportManager.ts` の gathering 状態の仕様リンクが、`holdIceGatheringState()` の上に残っています。`iceConnectionStateNegotiation.test.ts` の共有 Arrange はテストファイル内にあります。
 
 ## 検証結果
