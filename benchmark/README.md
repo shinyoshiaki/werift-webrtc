@@ -52,6 +52,8 @@ BASE=/tmp/werift-base SCENARIOS=idle SECS=25 npm run compare
 ```
 
 - `ROUNDS`（既定 5）、`SECS` / `WARMUP_SECS`（既定 8 / 8）。暖機が短いと、最適化前のコードを測ってしまう
+- 全プロセスで V8 の新世代の大きさをそろえる（semi-space 16 MB。`SEMI_SPACE_MB` で変更、`0` で V8 の既定の動作）。既定の動作では、ヒープのわずかな差で新世代が 13 MB で止まるか 25 MB に広がるかが分かれ、それだけで `dc-small` の CPU が約 25% 変わる
+- `CONTROL=1` で変更前をもう 1 回測る（`base again`）。`base` との差が測定の揺れなので、それより小さい `new` の差には意味がない
 - `PARALLEL=3` で 3 シナリオを同時に測る。早く終わるが絶対値は高く出るので、同じ実行の中でだけ比べる
 - `idle` は STUN の確認（4〜6 秒おき）より十分に長く測る
 

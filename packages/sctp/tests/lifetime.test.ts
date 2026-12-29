@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { dataChunkBookSize, SCTP_STATE } from "../src";
+import { dataChunkBookSize, type SCTP, SCTP_STATE } from "../src";
 import {
   AbortChunk,
   DataChunk,
@@ -14,6 +14,7 @@ import {
   createZeroWindowMockSctp,
   disposeMockSctp,
   flushImmediates,
+  internalsOf,
   outboundQueueOf,
   receiveSack,
   recordedData,
@@ -54,9 +55,9 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     const forwardTsn = recordedForwardTsns(pair.recorder)[0];
     expect(forwardTsn?.cumulativeTsn).toBe(abandoned.tsn);
     expect(forwardTsn?.streams).toEqual([[0, abandoned.streamSeqNum]]);
-    expect((pair.client as any).sentQueue.length).toBe(0);
+    expect(internalsOf(pair.client).sentQueue.length).toBe(0);
     // Assert: 受信側の累積 TSN が破棄チャンクまで進む
-    expect((pair.server as any).lastReceivedTsn).toBe(abandoned.tsn);
+    expect(internalsOf(pair.server).lastReceivedTsn).toBe(abandoned.tsn);
 
     // Act: 同じストリームで次のメッセージを (破棄なしで) 送る
     pair.recorder.dropData = false;
@@ -86,7 +87,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     expect(dataTsns.length).toBe(2);
     expect(dataTsns[1]).toBe(dataTsns[0]);
     expect(recordedForwardTsns(pair.recorder).length > 0).toBe(false);
-    const sentQueue: DataChunk[] = [...(pair.client as any).sentQueue];
+    const sentQueue: DataChunk[] = [...internalsOf(pair.client).sentQueue];
     expect(sentQueue.map((c) => c.abandoned)).toEqual([false]);
   });
 
@@ -109,7 +110,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     await advancePastT3();
 
     // Assert: 先頭の未失効チャンクは再送対象のまま、失効メッセージの全断片だけが破棄される
-    const sentQueue: DataChunk[] = [...(pair.client as any).sentQueue];
+    const sentQueue: DataChunk[] = [...internalsOf(pair.client).sentQueue];
     expect(sentQueue.length).toBe(4);
     expect(sentQueue.map((c) => c.abandoned)).toEqual([
       false,
@@ -135,7 +136,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
       ordered: true,
     });
     await flushImmediates();
-    const client = pair.client as any;
+    const client = internalsOf(pair.client);
     const queuedBefore = outboundQueueOf(client).length;
     const lastTsn = (client.localTsn + 0xffffffff) % 0x100000000;
 
@@ -179,14 +180,14 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     const abandoned = recordedData(pair.recorder)[0]!;
     await advancePastT3();
     // Assert: 1 回目の FORWARD-TSN は失われ、受信側の累積 TSN はまだ進んでいない
-    expect((pair.server as any).lastReceivedTsn).not.toBe(abandoned.tsn);
+    expect(internalsOf(pair.server).lastReceivedTsn).not.toBe(abandoned.tsn);
     await advancePastT3();
 
     // Assert: FORWARD-TSN が再送され、受信側が進み、送信側の保持も解除される
     const forwardCount = recordedForwardTsns(pair.recorder).length;
     expect(forwardCount).toBe(2);
-    expect((pair.server as any).lastReceivedTsn).toBe(abandoned.tsn);
-    expect((pair.client as any).forwardTsnChunk).toBeUndefined();
+    expect(internalsOf(pair.server).lastReceivedTsn).toBe(abandoned.tsn);
+    expect(internalsOf(pair.client).forwardTsnChunk).toBeUndefined();
 
     // Act: 同じストリームで次のメッセージを送る
     pair.recorder.dropData = false;
@@ -201,7 +202,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     // Arrange: 断片 A1(first) A3(last) と完全な B を受信済みにする (A2 は欠落)
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const server = pair.server as any;
+    const server = internalsOf(pair.server);
     const received: Buffer[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data);
@@ -236,7 +237,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     // Arrange: ストリーム 0 は SSN 0,1 を配送済み (期待 SSN = 2)。ストリーム 1 は未着
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const server = pair.server as any;
+    const server = internalsOf(pair.server);
     const received: Buffer[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data);
@@ -303,7 +304,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     // Act: B を送信し (ギャップ SACK で確認済みになる)、A の失効と T3-rtx まで時間を進める
     await pair.client.send(0, 53, Buffer.from("B"), { ordered: true });
     await flushImmediates();
-    const sentQueue: DataChunk[] = [...(pair.client as any).sentQueue];
+    const sentQueue: DataChunk[] = [...internalsOf(pair.client).sentQueue];
     const b = sentQueue.find((c) => c.userData.toString() === "B")!;
     // Assert: B は確認済みで、順序待ちのため未配送
     expect(b.acked).toBe(true);
@@ -319,7 +320,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     // Arrange: A1 A3(A2 欠落) と完全な B を受信済みにする
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const server = pair.server as any;
+    const server = internalsOf(pair.server);
     const received: Buffer[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data);
@@ -370,7 +371,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     });
     await flushImmediates();
     pair.serverRecorder.dropSack = false;
-    const sentQueue: DataChunk[] = [...(pair.client as any).sentQueue];
+    const sentQueue: DataChunk[] = [...internalsOf(pair.client).sentQueue];
     const b = sentQueue.find((c) => c.userData.toString() === "B")!;
     // Assert: 送信側は B の受信を知らず、受信側は A 待ちで B を保持している
     expect(b.acked).toBe(false);
@@ -384,14 +385,14 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     expect(forwardTsn?.cumulativeTsn).toBe(b.tsn);
     expect(received.map((d) => d.toString())).toEqual(["B"]);
     // Assert: 受信ウィンドウが初期値 (1MiB) に戻り、受信バッファの勘定がずれない
-    expect((pair.server as any).advertisedRwnd).toBe(1024 * 1024);
+    expect(internalsOf(pair.server).advertisedRwnd).toBe(1024 * 1024);
   });
 
   test("does not retransmit a gap-acked chunk on T3-rtx and keeps flightSize consistent", async () => {
     // Arrange: 寿命なしの A を失い、最大ペイロードの B は届いてギャップ SACK で確認済みにする
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const client = pair.client as any;
+    const client = internalsOf(pair.client);
     const received: Buffer[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data);
@@ -426,7 +427,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
   const queueBehindCongestedMessage = async (lifetimeMs: number) => {
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const client = pair.client as any;
+    const client = internalsOf(pair.client);
     const received: string[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data.length > 100 ? "A" : data.toString());
@@ -446,14 +447,15 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
   };
 
   /** 損失を止め、送信側のキューが空になるまで T3-rtx を繰り返し進める。 */
-  const drainClient = async (pair: { client: unknown }) => {
-    const client = pair.client as any;
+  const drainClient = async (pair: { client: SCTP }) => {
+    const { client } = pair;
+    const internal = internalsOf(client);
     for (
       let i = 0;
       i < 20 &&
       (outboundQueueOf(client).length > 0 ||
-        client.sentQueue.length > 0 ||
-        client.forwardTsnChunk);
+        internal.sentQueue.length > 0 ||
+        internal.forwardTsnChunk);
       i++
     ) {
       await advancePastT3();
@@ -478,7 +480,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     ).length;
     expect(bSends).toBe(0);
     expect(b.abandoned).toBe(true);
-    expect((pair.server as any).lastReceivedTsn).toBe(b.tsn);
+    expect(internalsOf(pair.server).lastReceivedTsn).toBe(b.tsn);
     expect(outboundQueueOf(client).length).toBe(0);
     expect(client.sentQueue.length).toBe(0);
     expect(client.flightSize).toBe(0);
@@ -518,7 +520,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
   const holdRetransmissionBehindCwnd = async (lifetimeMs: number) => {
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const client = pair.client as any;
+    const client = internalsOf(pair.client);
     const received: string[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data.length > 100 ? "A" : data.toString());
@@ -566,7 +568,7 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     expect(b.abandoned).toBe(true);
     const forwardTsn = recordedForwardTsns(pair.recorder)[0];
     expect(forwardTsn?.cumulativeTsn).toBe(b.tsn);
-    expect((pair.server as any).lastReceivedTsn).toBe(b.tsn);
+    expect(internalsOf(pair.server).lastReceivedTsn).toBe(b.tsn);
     expect(client.sentQueue.length).toBe(0);
     expect(client.flightSize).toBe(0);
 
@@ -602,8 +604,8 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     // Arrange: 寿命なしの A を失い、後続の B は届いてギャップ ACK 済みになる
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const client = pair.client as any;
-    const server = pair.server as any;
+    const client = internalsOf(pair.client);
+    const server = internalsOf(pair.server);
     const received: string[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data.toString());
@@ -642,8 +644,8 @@ describe("PR-SCTP lifetime (expiry) abandonment", () => {
     // Arrange: A を失い、後続の B はギャップ ACK 済み。受信側は B を破棄 (撤回) する
     const pair = await createLossyPrSctpPair();
     stop = pair.stop;
-    const client = pair.client as any;
-    const server = pair.server as any;
+    const client = internalsOf(pair.client);
+    const server = internalsOf(pair.server);
     const received: string[] = [];
     pair.server.onReceive.subscribe((_streamId, _ppId, data) => {
       received.push(data.toString());
@@ -702,7 +704,7 @@ describe("PR-SCTP lifetime of DATA queued behind a zero receive window", () => {
   test("expires a queued message without any SACK, window update or other send", async () => {
     // Arrange: 相手の受信ウィンドウが 0 で、未確認 DATA がない association
     const { sctp, transport } = createZeroWindowMockSctp();
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     try {
       let settled = false;
 
@@ -716,7 +718,7 @@ describe("PR-SCTP lifetime of DATA queued behind a zero receive window", () => {
 
       // Assert: ウィンドウ不足で送信されずキューに残り、T3 は動いていない
       expect(outboundQueueOf(sctp).length).toBe(1);
-      expect(internal.timer3Handle).toBeUndefined();
+      expect(internal.timer3At).toBeUndefined();
       expect(settled).toBe(false);
 
       // Act: 他のイベントを起こさずに寿命を過ぎるまで待つ
@@ -837,10 +839,10 @@ describe("PR-SCTP lifetime of DATA queued behind a zero receive window", () => {
     async (_, close) => {
       // Arrange: 相手の受信ウィンドウが 0 の association に寿命付きメッセージを積む
       const { sctp } = createZeroWindowMockSctp();
-      const internal = sctp as any;
+      const internal = internalsOf(sctp);
       void sctp.send(0, 51, Buffer.from("A"), { expiry: Date.now() + 60_000 });
       await flushImmediates();
-      expect(internal.outboundExpiryHandle).toBeDefined();
+      expect(internal.outboundExpiryTimerAt).toBeDefined();
 
       // Act: stop() 以外の経路で association が閉じ、その後 stop() を呼ぶ
       await close(internal);
@@ -848,22 +850,22 @@ describe("PR-SCTP lifetime of DATA queued behind a zero receive window", () => {
 
       // Assert: 閉じた association に期限タイマーは残らない
       expect(sctp.associationState).toBe(SCTP_STATE.CLOSED);
-      expect(internal.outboundExpiryHandle).toBeUndefined();
+      expect(internal.outboundExpiryTimerAt).toBeUndefined();
     },
   );
 
   test("does not keep an expiry timer once the queue is empty or stopped", async () => {
     // Arrange: 相手の受信ウィンドウが 0 の association に寿命付きメッセージを積む
     const { sctp } = createZeroWindowMockSctp();
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     void sctp.send(0, 51, Buffer.from("A"), { expiry: Date.now() + 60_000 });
     await flushImmediates();
-    expect(internal.outboundExpiryHandle).toBeDefined();
+    expect(internal.outboundExpiryTimerAt).toBeDefined();
 
     // Act: association を止める
     await disposeMockSctp(sctp);
 
     // Assert: 期限タイマーは残らない
-    expect(internal.outboundExpiryHandle).toBeUndefined();
+    expect(internal.outboundExpiryTimerAt).toBeUndefined();
   });
 });

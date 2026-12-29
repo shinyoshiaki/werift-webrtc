@@ -7,6 +7,7 @@
 
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { splitCommand } from "../sans-io/scriptc.mjs";
 import {
   buildJvmLibrary,
   buildSwiftLinuxPackage,
@@ -14,34 +15,39 @@ import {
   gradle,
   run,
 } from "./bindings.mjs";
-import { buildArchive } from "./build.mjs";
+import { archivePath, buildArchive } from "./build.mjs";
 import { nativeDir } from "./schema.mjs";
 
 const buildDir = path.join(nativeDir, "build/smoke");
 
 const SMOKES = {
-  /** The C ABI alone, compared byte by byte with the recording from Node.js. */
-  c() {
-    const program = path.join(buildDir, "c-smoke");
-    run(process.env.CC ?? "cc", [
-      "-std=c11",
-      "-D_GNU_SOURCE",
-      "-Wall",
-      "-Wextra",
-      "-O1",
-      path.join(nativeDir, "smoke/c/main.c"),
-      path.join(nativeDir, "build/host/libwerift_native.a"),
-      "-lm",
-      "-lpthread",
-      "-ldl",
-      "-o",
-      program,
-    ]);
-    run(program, []);
+  /**
+   * The C ABI alone, without and with SCTP, compared byte by byte with the
+   * recording from Node.js.
+   */
+  async c() {
+    await buildArchive("host", WITH_SCTP);
+    const [compiler, ...options] = splitCommand(process.env.CC || "cc");
+    for (const [name, features, defines] of [
+      ["c-smoke", {}, []],
+      ["c-smoke-sctp", WITH_SCTP, ["-DWERIFT_WITH_SCTP"]],
+    ]) {
+      const program = path.join(buildDir, name);
+      run(compiler, [
+        ...[...options, "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-O1"],
+        ...defines,
+        path.join(nativeDir, "smoke/c/main.c"),
+        archivePath("host", features),
+        ...["-lm", "-lpthread", "-ldl", "-o", program],
+      ]);
+      run(program, []);
+    }
   },
-  /** The Rust crates: unit, integration and doc tests. */
-  rust() {
+  /** The Rust crates: unit, integration and doc tests, without and with SCTP. */
+  async rust() {
     cargo("test", "--locked", "--workspace");
+    await buildArchive("host", WITH_SCTP);
+    cargo("test", "--locked", "-p", "werift", "--features", "sctp");
   },
   /** The Kotlin layer on this JVM. */
   async kotlin() {
@@ -63,6 +69,9 @@ const SMOKES = {
 const SWIFT_IMAGE = "swift:6.2-noble";
 const DEFAULT_SMOKES = ["c", "rust", "kotlin"];
 
+const WITH_SCTP = { sctp: true };
+
+/** On the archive a host without SCTP links. */
 const RUST_BENCHES = ["bench_turn", "bench_udp", "bench_srtp"];
 
 try {
@@ -82,6 +91,11 @@ try {
     for (const name of RUST_BENCHES) {
       cargo("run", "--release", "--locked", "--example", name);
     }
+    await buildArchive("host", WITH_SCTP);
+    cargo(
+      ...["run", "--release", "--locked", "--features", "sctp"],
+      ...["--example", "bench_sctp"],
+    );
     await buildJvmLibrary();
     gradle(":jvm:bench");
   }

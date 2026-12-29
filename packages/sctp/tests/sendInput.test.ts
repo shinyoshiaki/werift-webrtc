@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { runInNewContext } from "vm";
 
@@ -9,6 +9,8 @@ import {
   createConnectedSctpPair,
   createMockSctp,
   disposeMockSctp,
+  flushImmediates,
+  internalsOf,
 } from "./utils";
 
 /** `Buffer` 型の引数に、型を外した JavaScript と同じ値を渡す。 */
@@ -59,7 +61,7 @@ const STILL_DELIVERED: [string, string, unknown, unknown, number, number][] = [
 /** 送信が変える状態。拒否された送信の前後で比べる。 */
 const sendState = (sctp: any) => ({
   localTsn: sctp.localTsn,
-  streamSeq: { ...sctp.outboundStreamSeq },
+  streamSeq: Object.fromEntries(sctp.outboundStreamSeq),
   queued: sctp.outboundQueue.length,
   sent: sctp.sentQueue.length,
   waiters: sctp.sendWaiters.length,
@@ -102,9 +104,9 @@ describe("SCTP.send() input", () => {
     async (_name, value) => {
       // Arrange: 接続済みのペアと、送信前の TSN・ストリームの番号
       const { client, server, stop } = await createConnectedSctpPair();
-      const internal = client as any;
+      const internal = internalsOf(client);
       try {
-        const before = [internal.localTsn, internal.outboundStreamSeq[1]];
+        const before = [internal.localTsn, internal.outboundStreamSeq.get(1)];
         const { done } = collectMessages(server, 1);
 
         // Act: 送れない値を渡す
@@ -112,7 +114,7 @@ describe("SCTP.send() input", () => {
 
         // Assert: TypeError で reject し、TSN・番号・キューは変わらない
         await expect(sending).rejects.toBeInstanceOf(TypeError);
-        expect([internal.localTsn, internal.outboundStreamSeq[1]]).toEqual(
+        expect([internal.localTsn, internal.outboundStreamSeq.get(1)]).toEqual(
           before,
         );
         expect(internal.outboundQueue.length).toBe(0);
@@ -138,13 +140,13 @@ describe("SCTP.send() input", () => {
 
         // Act: 同じ tick で、正常な送信の間に不正な送信を挟む
         const valid = [send("v0"), send("v1")];
-        const before = sendState(client);
+        const before = sendState(internalsOf(client));
         const invalid = client.send(
           streamId as number,
           ppId as number,
           Buffer.from("bad"),
         );
-        const after = sendState(client);
+        const after = sendState(internalsOf(client));
         valid.push(send("v2"), send("v3"));
 
         // Assert: 不正な送信だけが RangeError で reject し、状態を変えない
@@ -155,6 +157,93 @@ describe("SCTP.send() input", () => {
           valid.map(() => SctpSendResult.sent),
         );
         expect((await done).map(String)).toEqual(["v0", "v1", "v2", "v3"]);
+      } finally {
+        await stop();
+      }
+    },
+  );
+
+  test.each(OUT_OF_RANGE)(
+    "an empty message with an out-of-range %s is rejected like any other (%s)",
+    async (_argument, _name, streamId, ppId) => {
+      // Arrange: 接続済みのペアと、送信前の状態
+      const { client, stop } = await createConnectedSctpPair();
+      try {
+        const before = sendState(internalsOf(client));
+        const onResult = vi.fn();
+        const onError = vi.fn();
+
+        // Act: 公開の send() で空のデータを送る
+        const sending = client.send(
+          streamId as number,
+          ppId as number,
+          Buffer.alloc(0),
+        );
+
+        // Assert: sent にならず RangeError で reject する
+        await expect(sending).rejects.toBeInstanceOf(RangeError);
+
+        // Act / Assert: コールバック版は、空でないときと同じく例外を投げる
+        expect(() =>
+          client.sendWithCallback(
+            streamId as number,
+            ppId as number,
+            Buffer.alloc(0),
+            undefined,
+            undefined,
+            true,
+            onResult,
+            onError,
+          ),
+        ).toThrow(RangeError);
+        await flushImmediates();
+        expect(onResult).not.toHaveBeenCalled();
+        expect(onError).not.toHaveBeenCalled();
+
+        // Assert: 状態も、結果を待つ送信も残らない
+        expect(sendState(internalsOf(client))).toEqual(before);
+        expect((client as any).sendCallbacks.size).toBe(0);
+      } finally {
+        await stop();
+      }
+    },
+  );
+
+  test.each([
+    ["Buffer", Buffer.alloc(0)],
+    ["Uint8Array", new Uint8Array(0)],
+    ["string", ""],
+    ["array", []],
+  ])(
+    "an empty message with valid arguments is sent, once and after the call returned (%s)",
+    async (_name, value) => {
+      // Arrange: 接続済みのペアと、送信前の状態
+      const { client, stop } = await createConnectedSctpPair();
+      try {
+        const before = sendState(internalsOf(client));
+        const results: SctpSendResult[] = [];
+
+        // Act: Promise 版とコールバック版で送る
+        const sending = client.send(1, WEBRTC_PPID.BINARY, untyped(value));
+        client.sendWithCallback(
+          1,
+          WEBRTC_PPID.BINARY,
+          untyped(value),
+          undefined,
+          undefined,
+          true,
+          (result) => results.push(result),
+          () => {},
+        );
+
+        // Assert: コールバックは同期では呼ばれない
+        expect(results).toEqual([]);
+        // Assert: どちらも sent になり、TSN・番号・キューを変えない
+        expect(await sending).toBe(SctpSendResult.sent);
+        await flushImmediates();
+        expect(results).toEqual([SctpSendResult.sent]);
+        expect(sendState(internalsOf(client))).toEqual(before);
+        expect((client as any).sendCallbacks.size).toBe(0);
       } finally {
         await stop();
       }
@@ -201,7 +290,7 @@ describe("SCTP.send() input", () => {
       await sctp.send(0, WEBRTC_PPID.BINARY, data);
 
       // Assert: 送信済みチャンクは渡した Buffer をそのまま持つ
-      expect((sctp as any).sentQueue.peek().userData).toBe(data);
+      expect(internalsOf(sctp).sentQueue.peek().userData).toBe(data);
     } finally {
       await disposeMockSctp(sctp);
     }

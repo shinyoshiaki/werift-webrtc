@@ -150,6 +150,18 @@ export function createModel(profile, schema) {
       params: params(entry.symbol, entry.params, PARAM_TYPES),
     };
   });
+  const optionalSlices = new Map(
+    Object.entries(profile.optional_slices ?? {}).map(
+      ([name, { symbols: prefix, doc }]) => {
+        if (!exports.some(({ symbol }) => symbol.startsWith(prefix))) {
+          throw new Error(
+            `profile.json: optional slice ${name}: no symbol starts with ${prefix}`,
+          );
+        }
+        return [name, { prefix, doc }];
+      },
+    ),
+  );
   const callbacks = (profile.callbacks ?? []).map((entry) => ({
     ...entry,
     params: params(entry.name, entry.params, CALLBACK_PARAM_TYPES),
@@ -158,6 +170,7 @@ export function createModel(profile, schema) {
     name: profile.name,
     prefix: profile.prefix,
     exports,
+    optionalSlices,
     callbacks,
     enums,
     structs,

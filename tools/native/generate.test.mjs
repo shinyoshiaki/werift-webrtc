@@ -10,6 +10,7 @@ import {
   parseBuildArgs,
   scriptcProfile,
 } from "./build.mjs";
+import { emitRustSchema } from "./emit-rust.mjs";
 import { generateAll, staleFiles } from "./generate.mjs";
 import {
   createModel,
@@ -161,6 +162,41 @@ test("型の表記を分解する", () => {
   assert.throws(() => parseType("u16?[]", {}, {}), /invalid type/);
 });
 
+test("Rust の union には、emit にある向きのコードだけを出す", () => {
+  // Arrange: enum を含む union。enum の読み書きも、使う向きにしか生成されない
+  const unions = {
+    U: {
+      doc: "U",
+      variants: { a: { tag: 1, doc: "a", fields: [["e", "E"]] } },
+    },
+  };
+  const emitted = (rust) =>
+    emitRustSchema(
+      createModel(...arrangeDefinition({ schema: { unions, emit: { rust } } })),
+    );
+  const directions = (text) => [
+    text.includes("E::read(r)?"),
+    text.includes("e.write(out)"),
+    text.includes("fn write(&self"),
+  ];
+  // Act / Assert: 読むだけ・書くだけ・両方
+  assert.deepEqual(directions(emitted({ encode: [], decode: ["U"] })), [
+    true,
+    false,
+    false,
+  ]);
+  assert.deepEqual(directions(emitted({ encode: ["U"], decode: [] })), [
+    false,
+    true,
+    true,
+  ]);
+  assert.deepEqual(directions(emitted({ encode: ["U"], decode: ["U"] })), [
+    true,
+    true,
+    true,
+  ]);
+});
+
 test("scriptc の profile には型だけを渡す", () => {
   // Arrange
   const model = createModel(...arrangeDefinition());
@@ -176,12 +212,22 @@ test("scriptc の profile には型だけを渡す", () => {
 
 test("native:build の引数を検証する", () => {
   // Act / Assert: 省略時は host 向けで、target の名前を受け取る
-  assert.deepEqual(parseBuildArgs([]), { target: "host" });
+  assert.deepEqual(parseBuildArgs([]), { target: "host", sctp: false });
   assert.deepEqual(parseBuildArgs(["--target", "aarch64-linux-android"]), {
     target: "aarch64-linux-android",
+    sctp: false,
   });
+  // Act / Assert: SCTP を含める指定は、単独でも target と一緒でも受け取る
+  assert.deepEqual(parseBuildArgs(["--with-sctp"]), {
+    target: "host",
+    sctp: true,
+  });
+  assert.deepEqual(
+    parseBuildArgs(["--target", "aarch64-apple-ios", "--with-sctp"]),
+    { target: "aarch64-apple-ios", sctp: true },
+  );
   // Act / Assert: 値のない指定・未知の引数は、使い方を示して断る
-  for (const args of [["--target"], ["x"]]) {
+  for (const args of [["--target"], ["x"], ["--target", "--with-sctp"]]) {
     assert.throws(() => parseBuildArgs(args), /usage/);
   }
   // Act / Assert: 未知の target は、何も書かないうちに断る。scriptc だけの名前も受け取らない
@@ -215,9 +261,67 @@ test("package の target は、cargo・build.rs・scriptc の間で名前が合�
       path.join(nativeDir, "build", target, "libwerift_native.a"),
     );
     // build.rs の案内のコマンドも、そのまま受け取れる
-    assert.deepEqual(parseBuildArgs(["--target", target]), { target });
+    assert.deepEqual(parseBuildArgs(["--target", target]), {
+      target,
+      sctp: false,
+    });
   }
   assert.match(buildRs, /let target = env::var\("TARGET"\)/);
   assert.match(buildRs, /else \{\s*target\.as_str\(\)\s*\}/);
   assert.match(buildRs, /\.join\("\.\.\/build"\)\s*\.join\(name\)/);
+});
+
+test("SCTP は、指定したときだけ archive に入る", () => {
+  // Arrange
+  const model = loadModel();
+  const symbols = (optional) =>
+    scriptcProfile(model, "entry.mts", optional).exports.map((e) => e.symbol);
+
+  // Act
+  const [without, withSctp] = [symbols(), symbols(["sctp"])];
+
+  // Assert: 指定すると、profile.json のすべての export が入る
+  assert.deepEqual(
+    withSctp,
+    model.exports.map((e) => e.symbol),
+  );
+  // Assert: 指定しないと、SCTP だけがない
+  assert.deepEqual(
+    withSctp.filter((symbol) => !without.includes(symbol)),
+    withSctp.filter((symbol) => symbol.startsWith("werift_sctp_")),
+  );
+  assert.ok(without.includes("werift_turn_new"));
+  // Assert: 2 つの archive は別の directory にあり、build.rs が feature で選ぶ
+  assert.equal(
+    archivePath("host", { sctp: true }),
+    path.join(nativeDir, "build/host/sctp/libwerift_native.a"),
+  );
+  const buildRs = readFileSync(path.join(nativeDir, "rust/build.rs"), "utf8");
+  assert.match(buildRs, /"CARGO_FEATURE_SCTP"/);
+  assert.match(buildRs, /\.join\(if sctp \{ "sctp" \} else \{ "" \}\)/);
+});
+
+test("optional_slices の接頭辞に合う export がなければ拒否する", () => {
+  // Arrange
+  const [profile, schema] = arrangeDefinition({
+    profile: { optional_slices: { y: { symbols: "x_y_", doc: "y" } } },
+  });
+  // Act / Assert
+  assert.throws(() => createModel(profile, schema), /optional slice y/);
+});
+
+test("既定の入口は SCTP の module を読み込まない", () => {
+  // Arrange: import だけでも、module の表の初期化が archive に残る
+  const load = (name) => readFileSync(path.join(nativeDir, name), "utf8");
+  const imports = (text) =>
+    [...text.matchAll(/from "(\.\/[^"]+)"/g)].map((match) => match[1]);
+
+  // Act: 既定の入口と、それが読み込む slice の import を集める
+  const entry = imports(load("entry.mts"));
+  const nested = entry.flatMap((file) => imports(load(file)));
+
+  // Assert
+  assert.ok(entry.length > 0);
+  assert.ok(![...entry, ...nested].some((file) => file.includes("sctp")));
+  assert.ok(imports(load("entry.sctp.mts")).includes("./slices/sctp.mts"));
 });
