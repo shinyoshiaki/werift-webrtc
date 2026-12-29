@@ -1,3 +1,4 @@
+export * from "./crc32c";
 export * from "./event";
 export * from "./log";
 export * from "./network";

@@ -36,4 +36,24 @@ describe("ip", () => {
       expect(actualV6, `${address} node isIPv6`).toBe(nodeIsIPv6(address));
     }
   });
+
+  test("a value that is no string is no address", () => {
+    // Arrange: 型の検査を通らない呼び出しで届きうる値
+    const values: unknown[] = [
+      undefined,
+      null,
+      0,
+      {},
+      ["192.0.2.1"],
+      new String("::1"),
+    ];
+
+    for (const value of values) {
+      // Act: 文字列でない値を判定する
+      const actual = [isIPv4(value as string), isIPv6(value as string)];
+
+      // Assert: 例外を出さずに false を返す
+      expect(actual, String(value)).toEqual([false, false]);
+    }
+  });
 });

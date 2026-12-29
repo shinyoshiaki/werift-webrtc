@@ -54,6 +54,7 @@
 | 第 5 段階 | f0066af1 | 218 件（+3） | T1: `sans-io:scriptc` の CI job（`sans-io-scriptc.yml`）<br>T2: 棚卸しスクリプト（`npm run sans-io:inventory`）<br>計画 1: ice `candidate.ts`・`internal/checkMessages.ts`、dtls `engine/v1_3/types.ts`（`log` をマーカーなしの `engine/v1_3/log.ts` に移した）<br>T3/T4（追加要件）: `sans-io:scriptc -- --bisect <pkg>` と facade の export 単位の網羅 |
 | DataChannel の CPU 削減 | 1bf45505 | 220 件（+2） | sctp `bundle.ts`（バンドリングの純粋な計算）と ice `internal/stunKeyCache.ts` を、マーカー付きで新設。SRTP の provider に鍵の取り込みと HMAC-SHA1 を追加（3.2） |
 | 第 6 段階 | 93a5c1ff | 223 件（+3） | ネイティブライブラリの基盤と、最初の 2 つの縦切り（8 章、`native/README.md`）。<br>・N1: 製品 facade、生成器、C と Rust、TURN / STUN server<br>・W1: dtls `alert.ts`、`record/builder.ts`、`record/receive.ts`<br>・7-N2: UDP の I/O、Kotlin と Swift、Android の AAR と iOS の script<br>・7-N3: SRTP / SRTCP（rtp の「計画」「確定」と Rust の暗号） |
+| ワーカープール | c0308a14 | 225 件（+2） | common の `crc.ts` から `crc32c.ts` と `crcCore.ts` を分け、`isIPv4` / `isIPv6` を文字の走査にした（ネイティブの instance に残るメモリの削減、8.2）。`crc32c.ts` は、使わない archive に表を作らせないために、Sans-I/O barrel に入れていない |
 
 公開 API に影響した変更は、すべて `changelog.md` に書いた。挙動とパケット形式は変えていない。変更の中身は次のとおり。
 
@@ -66,9 +67,9 @@
 - SRTP の context に AES の実装を引数で渡すようにした。
 - DTLS の `createAlertRecord` の引数を、使うメンバーだけの interface に広げた。
 
-### 2.2 現状の件数（2026-12-24、第 6 段階と 1bf45505 を合わせ、1bf45505 の最後の develop の取り込みまで含む状態、`npm run sans-io:inventory`）
+### 2.2 現状の件数（2026-12-26、第 6 段階・1bf45505・c0308a14 を合わせた状態、`npm run sans-io:inventory`）
 
-`packages/*/src` には 479 件のファイルがある。マーカー付きは 223 件で、パッケージ別には common 10、dtls 64、ice 22、ice-server 10、rtp 76、sctp 4、webrtc 37 になる。未マーカーは 256 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 250 件である。
+`packages/*/src` には 481 件のファイルがある。マーカー付きは 225 件で、パッケージ別には common 12、dtls 64、ice 22、ice-server 10、rtp 76、sctp 4、webrtc 37 になる。未マーカーは 256 件あり、テスト専用の `pbt` 6 件を除いた製品コードは 250 件である。
 
 製品コード 250 件を、2.3 の方法で次の 4 区分に分けた。第 6 段階の前（`f0f2fbc1f`）は、製品コード 244 件、A 20、B 8、C 65、D 145 だった。W1 で A と B が 3 件減った。develop で入った webrtc のファイルで、A が 3 件（`media/rtpHeaderExtensionMode.ts`、`media/routing/headerExtensionTable.ts`、`media/sender/mediaSourceRegistry.ts`）、C が 2 件（`negotiation/dtlsAssociationPlan.ts`、`negotiation/headerExtensionIds.ts`）増えた。1bf45505 の `transport/dtls-media-admission.ts` で C がさらに 1 件増えた。その後の develop の ICE で、A が 1 件（`connectivityCheck.ts`）、D が 1 件（`pairCheck.ts`）増えた。さらに webrtc の `negotiation/unsupportedMedia.ts` で C が 1 件増えた。
 
@@ -379,7 +380,7 @@ I/O の loop は、Sans-I/O の状態機械に datagram と時刻を渡し、返
 | buffer を返す回避策 | 計算を頼む callback（戻り値は長さ、失敗は -1）と、結果を 6 バイトずつ `f64` で読む callback の 2 つに分けると、同期のまま buffer を受け取れる。werift の `SrtpContext` を、この方式の `SrtpAesProvider` と Rust の AES で `--lib` にして動かし、次を確かめた（payload 1201 バイト、AES-CM と AES-GCM）。<br>・出力が Node.js と同じバイト列になり、往復でき、改ざんを拒否する<br>・protect は 1 パケット約 4.3 µs（同じホストの Node.js では 19〜33 µs）<br>時間の大半は結果の読み戻しである（下の計測）。そのため、この方式は handshake と鍵導出だけに使う（8.5 の D2） |
 | `--ffi`（TS から C の関数を呼ぶ） | `mutable-bytes` で buffer を受け取れるが、実行ファイルのビルド専用で、`--lib` とは併用できない（公式ドキュメントと CLI の検査） |
 | 例外 | export から例外が外に出ると、sink に通知が 1 回届き、sink が戻るとプロセスが abort する（exit 134）。その後、その instance は使えない。sink の中で thread を止めて戻らなければ、プロセスは生き残る（専用の thread で確かめた）。製品 facade は、すべての例外を TS の中で捕まえ、結果のコードとして返す |
-| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らない |
+| thread | 1 つの instance に、複数の thread から入ってはいけない（runtime の契約）。`abi.instance_per_thread: true` でビルドすると、thread ごとに独立した instance になる。2 つの thread が別々の状態で動き、片方が trap で止まっても、新しい thread で作り直して続けられた（`native/rust/tests/turn_server.rs`）。ただし instance を破棄する関数がなく、thread を終えても約 160 KB が戻らなかった。`common` の正規表現と CRC32C の表を外して約 51 KiB に減らし、thread はワーカープールで使い回す（8.3） |
 | 複数の archive | 同じバイナリに 2 つの archive をリンクすると、runtime の symbol が衝突する（`scr_library_trap_overlays` の multiple definition）。`abi.localize_runtime` で避けられるが、ビルドに `clang` が要り、runtime が archive の数だけ重複する |
 | entry の構成 | entry の module が、別の module の関数を re-export するだけでもビルドでき、呼べた |
 | C ヘッダ | `scriptc build --lib` は C ヘッダを出力しない（`.lib.a` と `.lib.ll` だけ）。ヘッダは profile から自分で生成する |
@@ -440,6 +441,80 @@ TURN / STUN server（Rust、payload 1200 バイト）:
 
 まだ測っていないもの: DTLS の record、SCTP、Android と iOS の実機。
 
+#### 残留の削減とワーカープールの計測（2026-12-26）
+
+x64 Linux（16 コア、コンテナの割り当ては 13 CPU なので既定の上限は 13）、load average 20〜40 で測った。基準の版と変更後の版のバイナリを、順序を入れ替えながら交互に 12 組以上動かした。比は、組ごとの比（新 / 旧）の中央値である。
+
+メモリ（`rust/examples/leak.rs`）:
+
+| 測定 | 変更前 | 残留の削減の後 | プールの導入の後 |
+| --- | --- | --- | --- |
+| thread を作って `Library` を開き、終える（1 回あたり） | 163.5 KiB | 51.3 KiB | 51.3 KiB |
+| `TurnServerDriver` を 1000 回、1 つずつ開始・停止 | +191 MiB | +50 MiB | +0.1 MiB（ワーカーは 1 本） |
+
+残留の削減（`common` の `isIPv4` / `isIPv6` と CRC32C の表）の前後の比は、`bench_turn` の同一 thread が 0.97〜1.03、32 件の batch が 0.98〜1.02 だった（16 組）。
+
+プールの導入の前後の比（12 組）:
+
+| 処理 | 同一 thread | driver 1 件 | driver 32 件 | UDP server の CPU（1 件 / 32 件） |
+| --- | --- | --- | --- | --- |
+| STUN Binding | 0.92 | 0.88 | 0.98 | — |
+| client → peer | 0.89 | 0.96 | 1.02 | 1.01 / 0.97 |
+| peer → client | 0.98 | 1.05 | 1.08 | 0.99 / 0.99 |
+
+- 同一 thread の処理は変えていないので、その列の 0.89〜0.98 は揺れの大きさを示す。
+- 32 件の batch だけを 30 組測り直すと、スループットの比は driver が 1.04、UDP が 1.04 だった。
+
+セッション数と上限を変えた測定（`bench_sessions`、`bench_workers`、payload 1200 バイト、client → peer、各 12 回の中央値）。負荷は最大 4 本の thread が、それぞれ受け持ちのセッションに 1 回分を送り、すべて届いてから次を送る。遅延は UDP が 1 packet、driver が 1 回の呼び出しの時間、RSS はセッションを作る前との差、CPU は `werift` の thread の合計である。
+
+| 種類、セッション数、1 回の件数 | thread | 千 packet/s | 比 | p50 / p95 / p99（µs） | CPU（µs/packet） | RSS（MiB） | thread 数 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| UDP、1、1 件 | 専用 thread（導入前） | 126 | 1.00 | 7 / 8 / 12 | 5.29 | 2.2 | 1 |
+| UDP、1、1 件 | プール、上限 1 | 125 | 0.98 | 8 / 8 / 12 | 5.31 | 2.0 | 1 |
+| UDP、1、1 件 | プール、上限 4 | 124 | 0.98 | 7 / 8 / 12 | 5.36 | 2.0 | 1 |
+| UDP、1、1 件 | プール、既定値（13） | 123 | 0.97 | 7 / 8 / 12 | 5.34 | 2.1 | 1 |
+| UDP、1、32 件 | 専用 thread（導入前） | 204 | 1.00 | 151 / 172 / 269 | 3.41 | 2.5 | 1 |
+| UDP、1、32 件 | プール、上限 1 | 197 | 0.97 | 151 / 175 / 443 | 3.41 | 2.3 | 1 |
+| UDP、1、32 件 | プール、上限 4 | 204 | 1.01 | 151 / 171 / 250 | 3.40 | 2.3 | 1 |
+| UDP、1、32 件 | プール、既定値（13） | 204 | 1.01 | 150 / 169 / 263 | 3.33 | 2.4 | 1 |
+| UDP、4、32 件 | 専用 thread（導入前） | 611 | 1.00 | 160 / 235 / 722 | 3.61 | 4.7 | 4 |
+| UDP、4、32 件 | プール、上限 1 | 215 | 0.36 | 586 / 826 / 1298 | 3.40 | 2.6 | 1 |
+| UDP、4、32 件 | プール、上限 4 | 603 | 0.98 | 161 / 293 / 879 | 3.65 | 4.5 | 4 |
+| UDP、4、32 件 | プール、既定値（13） | 598 | 1.00 | 160 / 241 / 814 | 3.58 | 4.7 | 4 |
+| UDP、16、32 件 | 専用 thread（導入前） | 566 | 1.00 | 588 / 1070 / 1957 | 4.09 | 12.6 | 16 |
+| UDP、16、32 件 | プール、上限 1 | 202 | 0.33 | 2160 / 3587 / 4475 | 3.98 | 3.2 | 1 |
+| UDP、16、32 件 | プール、上限 4 | 365 | 0.70 | 880 / 2238 / 3292 | 3.94 | 5.1 | 4 |
+| UDP、16、32 件 | プール、既定値（13） | 452 | 0.76 | 604 / 1557 / 2497 | 4.05 | 10.8 | 13 |
+| UDP、64、32 件 | 専用 thread（導入前） | 473 | 1.00 | 2468 / 4630 / 7166 | 5.68 | 33.1 | 64 |
+| UDP、64、32 件 | プール、上限 1 | 175 | 0.39 | 9431 / 15032 / 19151 | 4.45 | 5.5 | 1 |
+| UDP、64、32 件 | プール、上限 4 | 383 | 0.80 | 3420 / 7227 / 9173 | 4.52 | 7.1 | 4 |
+| UDP、64、32 件 | プール、既定値（13） | 409 | 0.86 | 3324 / 6067 / 7501 | 5.04 | 11.9 | 13 |
+| driver、1、1 件 | 専用 thread（導入前） | 86 | 1.00 | 11 / 12 / 17 | 5.94 | 2.1 | 1 |
+| driver、1、1 件 | プール、上限 1 | 132 | 1.54 | 7 / 8 / 12 | 3.92 | 2.0 | 1 |
+| driver、1、1 件 | プール、上限 4 | 119 | 1.45 | 7 / 9 / 16 | 3.91 | 2.0 | 1 |
+| driver、1、1 件 | プール、既定値（13） | 127 | 1.48 | 7 / 8 / 11 | 3.95 | 2.2 | 1 |
+| driver、1、32 件 | 専用 thread（導入前） | 425 | 1.00 | 68 / 78 / 113 | 2.04 | 2.2 | 1 |
+| driver、1、32 件 | プール、上限 1 | 428 | 0.97 | 69 / 77 / 162 | 2.03 | 2.1 | 1 |
+| driver、1、32 件 | プール、上限 4 | 449 | 0.97 | 68 / 75 / 120 | 2.00 | 2.1 | 1 |
+| driver、1、32 件 | プール、既定値（13） | 386 | 0.90 | 68 / 78 / 484 | 2.03 | 2.3 | 1 |
+| driver、4、32 件 | 専用 thread（導入前） | 1241 | 1.00 | 70 / 100 / 454 | 2.07 | 4.0 | 4 |
+| driver、4、32 件 | プール、上限 1 | 442 | 0.33 | 206 / 547 / 1078 | 1.95 | 2.8 | 1 |
+| driver、4、32 件 | プール、上限 4 | 1324 | 1.05 | 70 / 95 / 454 | 2.05 | 4.0 | 4 |
+| driver、4、32 件 | プール、既定値（13） | 1391 | 1.02 | 70 / 86 / 419 | 2.04 | 4.1 | 4 |
+| driver、16、32 件 | 専用 thread（導入前） | 1261 | 1.00 | 72 / 98 / 408 | 2.19 | 9.4 | 16 |
+| driver、16、32 件 | プール、上限 1 | 418 | 0.33 | 264 / 463 / 1003 | 2.06 | 3.3 | 1 |
+| driver、16、32 件 | プール、上限 4 | 551 | 0.45 | 152 / 576 / 1137 | 2.17 | 4.9 | 4 |
+| driver、16、32 件 | プール、既定値（13） | 816 | 0.60 | 76 / 244 / 757 | 2.21 | 8.6 | 13 |
+| driver、64、32 件 | 専用 thread（導入前） | 682 | 1.00 | 99 / 411 / 1200 | 2.95 | 20.8 | 64 |
+| driver、64、32 件 | プール、上限 1 | 373 | 0.52 | 299 / 589 / 1106 | 2.28 | 5.4 | 1 |
+| driver、64、32 件 | プール、上限 4 | 426 | 0.59 | 189 / 770 / 1557 | 2.42 | 6.6 | 4 |
+| driver、64、32 件 | プール、既定値（13） | 462 | 0.62 | 177 / 769 / 1523 | 2.71 | 9.6 | 13 |
+
+- 上限までは、専用 thread とほぼ同じになる。driver の 1 件ずつは、この測定では約 1.5 倍速く、上の `bench_turn` ではほぼ同じだった（差の理由は調べていない）。待ちを epoll に統一したことによる悪化は、どちらにも出ていない。
+- 上限を超えると、同居するセッションが順番を待つので、スループットは下がり、遅延は伸びる。負荷がすべてのセッションにかかり続ける条件なので、差が最も出やすい。1 packet あたりの CPU 時間は増えず、thread とメモリは減る。
+- UDP の受信から送信までは 1 本のワーカーで行い、packet ごとの thread 間の受け渡しはない。
+- レビュー後に、命令（開始・停止・番の依頼）の処理を 1 周 32 件までにした。前後を同じホストで交互に測ると（`bench_sessions`、各 9〜120 回の中央値、load 約 50）、スループット・CPU 時間・p99 に差はなかった（例: driver、16、32 件は 120 回で 693k → 694k packets/s）。
+
 #### 設計のときの試作の計測（2026-12-22）
 
 8.5 の決定の根拠である。SRTP の AES-GCM、ヘッダ 12 バイトと payload 1200 バイトの 1 パケットあたりの時間を、Rust（`aws-lc-rs` 1.20）と JNI（JDK 17）から測った。ほかの処理で負荷のある x64 Linux で測ったので、比率を目安にする。
@@ -476,10 +551,10 @@ TURN / STUN server（Rust、payload 1200 バイト）:
 - **例外**: 製品 facade のすべての export は、本体を `try` / `catch` で包み、結果のコードと、`poll_output` で取れるエラーのイベントに変える。例外を ABI の外に出さない（8.2）。
 - **状態**: セッション表は製品 facade の module に置く。ABI に handle がないので、これは避けられない。`packages/*/src` の module state の禁止（AGENTS.md Don't）の対象外である `native/` の下に置き、宣言にその理由のコメントを付ける。
 - **thread**: 1 つの instance には、1 つの thread からしか入れない（8.2 の契約）。socket の送受信・timer・ライブラリの呼び出し・暗号を、同じ thread（以下「駆動 thread」）で行い、パケットごとの受け渡しをなくす。
-  - **既定**: Rust の crate が駆動 thread を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
+  - **既定**: Rust の crate が駆動 thread（ワーカー）を作り、I/O の loop を回す。アプリとの間だけ queue でまとめて受け渡す。
   - **外から駆動**: 利用者が用意した専用の thread で、datagram を渡して呼べるようにする。UI の thread や、coroutine・Swift concurrency の共有の thread pool では呼ばない（trap のときに thread が止まるため）。
-  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を短い間隔で作り直すと、1 本ごとに約 160 KB が残る。
-- **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続はすべて失われる。同じプロセスでも、新しい thread で作り直せば使い続けられる（テストで確かめた）。
+  - **拡張**: 1 本で足りなければ、`abi.instance_per_thread` で駆動 thread を増やし、接続ごとに割り当てる。接続は途中で別の thread に移さない。既定でこの設定にしている（8.2）。thread を終えても 1 本ごとに約 51 KiB が残るので、セッションごとに thread を作らない。Rust の crate の `WorkerPool` が、長寿命のワーカーを上限（既定は CPU の数）まで必要に応じて作り、上限を超えたセッションは最少のワーカーに同居させる。scriptc に instance の破棄が入るまでの回避策で、trap したワーカーの作り直しにも上限がある（`native/README.md` の「ワーカープール」）。
+- **致命的な trap**: sink は、駆動 thread のエラーを記録して、その thread を止める（戻らない）。以後の呼び出しは、Rust の側でエラーを返す。ホストのプロセスは落とさない。その instance の接続は、同居していたものも含めてすべて失われる。同じプロセスでも、新しい thread で作り直せば使い続けられる（テストで確かめた）。
 - **UDP の I/O**: Linux と Android では `libc` の `recvmmsg` / `sendmmsg` でまとめて送受信し、ほかでは 1 件ずつにする。待ち受けには `mio` を使う。`quinn-udp`（0.6.3）は使わない。`send` が宛先ごとに 1 回の `sendmsg` で（GSO でまとめられるのは同じ宛先だけ）、1 つの socket から多数の相手に送る TURN / ICE では、まとめて送れないためである。
 - **置き場所**: `native/` にまとめる。
   - `entry.mts`、`slices/<slice>.mts`: 製品 facade

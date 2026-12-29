@@ -1,8 +1,9 @@
 //! Control of servers through UniFFI. No packet passes here.
 
 use std::net::{IpAddr, SocketAddr};
+use std::num::NonZeroUsize;
 
-use werift::{ServerEvent, TurnConfig, UdpTurnServerAddresses};
+use werift::{ServerEvent, TurnConfig, UdpTurnServerAddresses, WorkerPool};
 
 #[derive(uniffi::Record)]
 pub struct TurnCredential {
@@ -147,14 +148,72 @@ impl From<werift::Error> for WeriftError {
     fn from(error: werift::Error) -> Self {
         let reason = error.to_string();
         match error {
-            werift::Error::Config(_) => Self::InvalidConfig { reason },
+            werift::Error::Config(_) | werift::Error::PoolConfigured => Self::InvalidConfig { reason },
             werift::Error::Io(..) => Self::Io { reason },
             _ => Self::Internal { reason },
         }
     }
 }
 
-/// Receives the events on the server's thread, so it must return quickly.
+/// Limits of the native threads that all servers of the process share.
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct WorkerPoolConfig {
+    /// Threads at the same time, at least 1 (default: the CPUs of the device).
+    /// More servers than that share them, and a fatal error inside the library
+    /// then ends every server of its thread.
+    pub max_workers: u32,
+    /// Threads that may be started beyond `max_workers` over the life of the
+    /// process, to replace those lost to such an error (default: the same
+    /// number). At most `max_workers + max_replacements` are ever started.
+    pub max_replacements: u32,
+}
+
+/// The native threads and their servers.
+#[derive(Debug, PartialEq, uniffi::Record)]
+pub struct WorkerPoolStats {
+    /// Threads that take servers.
+    pub live: u32,
+    /// Those of them without a server.
+    pub idle: u32,
+    /// Threads lost to a fatal error inside the library.
+    pub quarantined: u32,
+    /// Every thread started so far.
+    pub created: u32,
+    /// Servers on the live threads.
+    pub sessions: u32,
+}
+
+/// Sets the limits. Possible once, before the first server starts and before
+/// `worker_pool_stats` is called.
+#[uniffi::export]
+pub fn configure_worker_pool(config: WorkerPoolConfig) -> Result<(), WeriftError> {
+    let max_workers =
+        NonZeroUsize::new(config.max_workers as usize).ok_or_else(|| WeriftError::InvalidConfig {
+            reason: "max_workers must be at least 1".into(),
+        })?;
+    WorkerPool::configure_process(werift::WorkerPoolConfig {
+        max_workers,
+        max_replacements: config.max_replacements as usize,
+    })?;
+    Ok(())
+}
+
+#[uniffi::export]
+pub fn worker_pool_stats() -> WorkerPoolStats {
+    let stats = WorkerPool::process().stats();
+    let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+    WorkerPoolStats {
+        live: count(stats.live),
+        idle: count(stats.idle),
+        quarantined: count(stats.quarantined),
+        created: count(stats.created),
+        sessions: count(stats.sessions),
+    }
+}
+
+/// Receives the events on a native thread that other servers may share, so it
+/// must return quickly. It must not start a server; stopping one there only asks
+/// for the end.
 #[uniffi::export(with_foreign)]
 pub trait TurnServerListener: Send + Sync {
     fn on_event(&self, event: TurnServerEvent);
@@ -210,7 +269,7 @@ impl UdpTurnServer {
         self.inner.network_changed();
     }
 
-    /// Ends the thread and closes every socket before it returns. Safe to
+    /// Ends the server and closes every socket before it returns. Safe to
     /// call again.
     pub fn stop(&self) {
         self.inner.stop();
@@ -286,6 +345,39 @@ pub(crate) mod tests {
             // Assert: 省略・空・順序が、RFC 8489 の番号で保たれる
             assert_eq!(actual, expected);
         }
+    }
+
+    /// The only test that touches the pool of this process.
+    #[test]
+    fn the_worker_pool_is_configured_once() {
+        // Arrange
+        let limits = |max_workers| WorkerPoolConfig {
+            max_workers,
+            max_replacements: 0,
+        };
+        // Act / Assert: 0 本は設定のエラーで、その後でも設定できる
+        assert!(matches!(
+            configure_worker_pool(limits(0)),
+            Err(WeriftError::InvalidConfig { .. })
+        ));
+        assert_eq!(configure_worker_pool(limits(1)), Ok(()));
+        // Act / Assert: 2 回目は設定のエラーになる
+        assert!(matches!(
+            configure_worker_pool(limits(2)),
+            Err(WeriftError::InvalidConfig { .. })
+        ));
+        // Act: 上限を超える数の server を開始する
+        let addresses = || TurnServerAddresses {
+            listen: "127.0.0.1:0".into(),
+            relay_ip: "127.0.0.1".into(),
+            external_relay_ip: None,
+        };
+        let servers = [(); 2].map(|()| UdpTurnServer::start(config(), addresses(), None).unwrap());
+        // Assert: 1 本に入り、停止すると空く
+        let stats = worker_pool_stats();
+        assert_eq!((stats.live, stats.created, stats.sessions), (1, 1, 2));
+        drop(servers);
+        assert_eq!(worker_pool_stats().idle, 1);
     }
 
     #[test]

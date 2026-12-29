@@ -35,6 +35,7 @@ import {
   types,
 } from "../../../packages/common/src/binaryData.ts";
 import { BitWriter, getBit } from "../../../packages/common/src/bits.ts";
+import { crc32c, crc32cRange } from "../../../packages/common/src/crc32c.ts";
 import {
   isIPv4,
   isIPv6,
@@ -53,8 +54,6 @@ import {
 } from "../../../packages/common/src/number.ts";
 import {
   crc32,
-  crc32c,
-  crc32cRange,
   FifoQueue,
   paddingBits,
   paddingByte,

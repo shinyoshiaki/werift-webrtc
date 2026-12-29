@@ -13,6 +13,7 @@ import javax.crypto.spec.SecretKeySpec
 import werift.ffi.TurnCredential
 import werift.ffi.TurnServerAddresses
 import werift.ffi.TurnServerConfig
+import werift.ffi.WorkerPoolConfig
 
 const val BINDING = 0x0001
 const val ALLOCATE = 0x0003
@@ -39,7 +40,15 @@ private const val XOR_MAPPED_ADDRESS = 0x0020
 const val PASSWORD_ALGORITHMS = 0x8002
 
 val testConfig = TurnServerConfig("werift", listOf(TurnCredential("user", "password")))
-val loopback = TurnServerAddresses(listen = "127.0.0.1:0", relayIp = "127.0.0.1")
+
+/** Native threads for the servers of all tests. */
+const val MAX_WORKERS = 2u
+
+/** Used by every test that starts a server, so the limit is set before the first one. */
+val loopback: TurnServerAddresses = run {
+    configureWorkerPool(WorkerPoolConfig(maxWorkers = MAX_WORKERS, maxReplacements = 0u))
+    TurnServerAddresses(listen = "127.0.0.1:0", relayIp = "127.0.0.1")
+}
 
 fun parseAddress(text: String): InetSocketAddress =
     InetSocketAddress(InetAddress.getByName(text.substringBeforeLast(':')), text.substringAfterLast(':').toInt())
