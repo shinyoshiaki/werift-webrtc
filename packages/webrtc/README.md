@@ -383,22 +383,28 @@ Ports to reserve per ICE transport:
   given as an IPv6 address,
 - one per TURN server reached over UDP,
 - one for the IPv4 wildcard STUN socket, with `iceWildcardStunSocket: "always"`
-  or when `"auto"` opens it (see below).
+  or when it is opened as a fallback (see below).
 
 This is the safe size: sockets bound to different addresses can share a port
 number, so fewer ports may do. The range is not reserved as a whole; when it
 runs out, the sockets opened last lose their candidates.
 
 `iceWildcardStunSocket` selects what happens to the extra IPv4 socket werift
-otherwise opens to query STUN from the wildcard address (Issue #940). It has no
-effect without `icePortRange`.
+opens to query STUN from the wildcard address (Issue #940).
 
-| `iceWildcardStunSocket` | with `icePortRange` |
-| --- | --- |
-| `"auto"` (default) | The IPv4 host sockets query STUN. The wildcard socket is opened only when no IPv4 host socket is bound, or when the OS sends to the STUN / TURN servers or to a remote candidate from an address without a host socket. |
-| `"always"` | The wildcard socket is always opened as well, as before v0.29.5. |
+| `iceWildcardStunSocket` | with `icePortRange` | without `icePortRange` |
+| --- | --- | --- |
+| `"auto"` (default) | as `"fallback"` | as `"always"` |
+| `"always"` | always opened next to the host sockets, as before v0.29.5 | the same |
+| `"fallback"` | opened only when the IPv4 host sockets do not cover a path | the same |
 
-With `"auto"`, the route to the configured STUN / TURN servers is looked up at
+As a fallback, the IPv4 host sockets query STUN, and the wildcard socket is
+opened only when no IPv4 host socket is bound, or when the OS sends to the
+STUN / TURN servers or to a remote candidate from an address without a host
+socket. `"fallback"` without `icePortRange` saves one UDP socket per ICE
+transport, with the limits below.
+
+For the fallback, the route to the configured STUN / TURN servers is looked up at
 every gathering, ICE restarts included (no packet is sent for it). If it leaves
 through an interface werift does not gather, such as `veth*` / `vmnet*`, the
 wildcard socket is opened and takes one port per ICE transport, so reserve that
@@ -417,7 +423,7 @@ than the STUN / TURN servers (split routing), and takes the same extra port:
   No candidate is signaled after the end of gathering; the peer learns the
   address from the checks.
 
-What `"auto"` gives up, connectivity checks included:
+What the fallback gives up, connectivity checks included:
 
 - split routing when werift offers and the peer is behind a NAT that drops
   packets from addresses it has not sent to (port-restricted): the peer never
@@ -432,7 +438,7 @@ What `"auto"` gives up, connectivity checks included:
   701 and does not open the wildcard socket afterwards, since that would exhaust
   the range again.
 
-Use `"always"` with a wider range if you need those paths.
+Use `"always"` (with a wider range) if you need those paths.
 
 With split routing and a peer behind such a NAT, both the ICE restart and
 `"always"` work only when the two paths leave through the same public address.
@@ -441,8 +447,8 @@ path to the peer goes through another NAT (a VPN with its own exit, for example)
 the peer sees a different address and its NAT drops the checks. Configure a TURN
 server for such hosts (over UDP it takes one port of the range).
 
-The IPv6 wildcard
-socket is opened in both modes, because IPv6 host sockets do not query STUN.
+The IPv6 wildcard socket does not depend on this option, because IPv6 host
+sockets do not query STUN.
 
 Like `icePortRange`, a value changed by `setConfiguration()` applies to the ICE
 transports created afterwards; an existing one keeps its value across ICE

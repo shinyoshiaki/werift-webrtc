@@ -171,20 +171,21 @@ export interface PeerConfig {
    */
   icePortRange: [number, number] | undefined;
   /**
-   * Whether an ICE transport opens the IPv4 wildcard STUN socket (see
-   * `iceInterfaceAddresses`) in addition to its host sockets when
-   * `icePortRange` is set. It has no effect without `icePortRange` nor on
-   * the IPv6 wildcard STUN socket.
+   * When an ICE transport opens the IPv4 wildcard STUN socket (see
+   * `iceInterfaceAddresses`) in addition to its host sockets. It has no
+   * effect on the IPv6 wildcard STUN socket.
    *
-   * - `"auto"` (default): only when no IPv4 host socket could be bound, or
+   * - `"auto"` (default): as `"fallback"` with `icePortRange`, as `"always"`
+   *   without it.
+   * - `"always"`: always opened, taking a port of the `icePortRange`.
+   * - `"fallback"`: only when no IPv4 host socket could be bound, or
    *   when the OS sends to the STUN / TURN servers from an address without a
-   *   host socket (an excluded interface). This saves one port of the range
+   *   host socket (an excluded interface). This saves one socket (port)
    *   per ICE transport otherwise. A remote candidate routed from such an
    *   address opens it as well; when it arrives after gathering, no candidate
    *   is signaled for the socket, so a peer behind a NAT may need an ICE
    *   restart (it signals the candidate) or `"always"`. A DNAT to another
    *   local address needs `"always"`.
-   * - `"always"`: always opened, taking a port of the range.
    *
    * When the path to a peer behind a NAT leaves through another public
    * address than the path to the STUN server (a VPN), use a TURN server.
@@ -192,7 +193,7 @@ export interface PeerConfig {
    * Like `icePortRange`, a change by `setConfiguration()` applies to the ICE
    * transports created afterwards, not to an ICE restart of an existing one.
    */
-  iceWildcardStunSocket: "auto" | "always";
+  iceWildcardStunSocket: "auto" | "always" | "fallback";
   /**
    * werift extension. Requested OS receive buffer size (`SO_RCVBUF`), in
    * bytes, of each UDP socket ICE opens for this connection: the host
@@ -242,9 +243,10 @@ export interface PeerConfig {
    * gathered with a low priority and the default-route address with the
    * highest: the source address of the route to the configured STUN / TURN
    * server (without one, no address is preferred and nothing else is probed).
-   * With a STUN server, one more socket per family (with `icePortRange`, see
-   * `iceWildcardStunSocket`) is bound to the wildcard address: it advertises no host candidate but maps the route the
-   * OS picks (server-reflexive candidate with `raddr 0.0.0.0`).
+   * With a STUN server, one more socket per family (the IPv4 one may be
+   * only a fallback, see `iceWildcardStunSocket`) is bound to the wildcard
+   * address: it advertises no host candidate but maps the route the OS picks
+   * (server-reflexive candidate with `raddr 0.0.0.0`).
    * `setLocalDescription()` waits only for that socket and the
    * default-route one (for every host socket when there is neither); the other interfaces' server-reflexive candidates
    * trickle through `onicecandidate` before the end-of-candidates `null`.

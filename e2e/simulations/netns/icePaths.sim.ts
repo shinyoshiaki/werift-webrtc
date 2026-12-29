@@ -7,6 +7,7 @@
  * Settings, to compare revisions and policies:
  * - ICE_PATHS_WERIFT: entry file of the werift under test (default: this repo)
  * - ICE_PATHS_POLICY: `iceWildcardStunSocket` of the werift under test
+ * - ICE_PATHS_NO_RANGE: set to run without `icePortRange`
  * - ICE_PATHS_PEERS: comma separated peers (default `werift,chromium`)
  * - ICE_PATHS_PEER_COMMAND: JSON array, the command of the peer `custom`
  * - ICE_PATHS_ONLY: run only the scenarios whose name contains it
@@ -37,7 +38,11 @@ const underTest = env.ICE_PATHS_WERIFT ?? repoWerift;
 const repeat = Number(env.ICE_PATHS_REPEAT ?? 1);
 const peers = (env.ICE_PATHS_PEERS ?? "werift,chromium").split(",");
 
-const always = env.ICE_PATHS_POLICY === "always";
+const noRange = !!env.ICE_PATHS_NO_RANGE;
+/** The wildcard STUN socket is gathered from the start ("auto" without a range, too). */
+const always =
+  env.ICE_PATHS_POLICY === "always" ||
+  (noRange && env.ICE_PATHS_POLICY !== "fallback");
 
 type Scenario = {
   name: string;
@@ -184,7 +189,7 @@ async function attempt(scenario: Scenario, peerKind: string) {
     scenario.arrange?.(network);
     const config = {
       transports,
-      icePortRange: range,
+      ...(noRange ? {} : { icePortRange: range }),
       ...(scenario.turn ? { turn: TURN_SERVER } : {}),
       ...(env.ICE_PATHS_POLICY
         ? { iceWildcardStunSocket: env.ICE_PATHS_POLICY }

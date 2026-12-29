@@ -148,7 +148,7 @@ describe("a fixed port range shared by several agents", () => {
   );
 });
 
-describe("the IPv4 wildcard STUN socket with a fixed port range", () => {
+describe("the IPv4 wildcard STUN socket policy", () => {
   test.each([
     { name: "auto (default)", policy: undefined, fixed: true, opened: false },
     { name: "always", policy: "always" as const, fixed: true, opened: true },
@@ -158,6 +158,24 @@ describe("the IPv4 wildcard STUN socket with a fixed port range", () => {
       policy: "auto" as const,
       fixed: false,
       opened: true,
+    },
+    {
+      name: "no range, always",
+      policy: "always" as const,
+      fixed: false,
+      opened: true,
+    },
+    {
+      name: "fallback",
+      policy: "fallback" as const,
+      fixed: true,
+      opened: false,
+    },
+    {
+      name: "no range, fallback",
+      policy: "fallback" as const,
+      fixed: false,
+      opened: false,
     },
   ])(
     "$name: opened next to a bound host socket = $opened",
@@ -605,6 +623,28 @@ describe("a peer routed through an address without a host socket (portRange, aut
 
     // Assert: 範囲のポートがすべて解放される。
     expect(await freeUdpPorts(portRange)).toHaveLength(3);
+  });
+
+  test("fallback opens the wildcard socket for a later candidate without a port range, too", async () => {
+    // Arrange: ポート範囲なしで fallback を指定し、収集を終えた agent。
+    const { agent } = await createSplitAgent(3, {
+      portRange: undefined,
+      wildcardStunSocket: "fallback",
+    });
+    await gather(agent);
+    expect(wildcardFamiliesOf(agent)).toEqual([]);
+    const peer = await createPeer();
+    exchangeIceCredentials(agent, peer);
+    // host socket には届かない相手なので、その候補は渡さない。
+    await peer.addRemoteCandidate(undefined);
+
+    // Act: 相手の候補を渡して接続する。
+    await deliverLocalCandidates(peer, agent, { endOfCandidates: true });
+    await Promise.all([agent.connect(), peer.connect()]);
+
+    // Assert: 後から開いた socket で接続する。
+    expect(wildcardFamiliesOf(agent)).toEqual([4]);
+    expect(agent.nominated?.localCandidate.type).toBe("prflx");
   });
 
   test("gathers and advertises the wildcard socket when the candidate is known before gathering", async () => {

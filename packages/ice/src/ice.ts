@@ -4148,8 +4148,8 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * With a fixed port range the IPv4 wildcard socket may not have been
-   * gathered; open it when `remoteCandidate` needs it
+   * The IPv4 wildcard socket may not have been gathered
+   * (`IceOptions.wildcardStunSocket`); open it when `remoteCandidate` needs it
    * (`CandidateGatherer.openForRemotePath`).
    */
   private openUncoveredPath(remoteCandidate: Candidate) {

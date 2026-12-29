@@ -129,7 +129,7 @@ export type GatherHost = {
  * address (kept across ICE restarts), TCP passive / active candidates
  * (RFC 6544), server-reflexive candidates from every STUN server (through
  * the host sockets and, in default mode, a wildcard socket per family; see
- * `IceOptions.wildcardStunSocket` for a fixed port range), and a relay
+ * `IceOptions.wildcardStunSocket` for the IPv4 one), and a relay
  * candidate from every TURN server. Failed STUN / TURN servers are reported
  * through the host (`emitCandidateError`).
  */
@@ -677,9 +677,10 @@ export class CandidateGatherer {
       // local address, an address added after gathering).
       //
       // With a fixed port range that socket would take a port the host
-      // sockets (of this or another agent) need, so the IPv4 one is opened
-      // only when no IPv4 host socket covers the route to the STUN servers
-      // (wildcardStunSocket: "auto", see ipv4HostsCoverRoute). A covering
+      // sockets (of this or another agent) need, so the IPv4 one is then
+      // opened only when no IPv4 host socket covers the route to the STUN
+      // servers (ipv4HostsCoverRoute), unless wildcardStunSocket is "always".
+      // "fallback" does so without a port range, too. A covering
       // socket is no proof that it reaches the STUN server: when it does
       // not, the server is reported (701) and no wildcard socket is opened
       // afterwards, which would exhaust the range again. IPv6 host sockets
@@ -688,8 +689,9 @@ export class CandidateGatherer {
       // servers: the remote candidates are looked at as well, the known ones
       // here and the later ones in openForRemotePath.
       const { portRange, wildcardStunSocket } = this.host.options();
-      const preferIpv4Hosts =
-        portRange !== undefined && wildcardStunSocket !== "always";
+      const ipv4OnlyAsFallback =
+        wildcardStunSocket === "fallback" ||
+        (wildcardStunSocket !== "always" && portRange !== undefined);
       const hostsCoverRoute = async () => {
         const bound = [
           ...reusedStunProtocols.map((protocol) => protocol.getExtraInfo()[0]),
@@ -719,7 +721,7 @@ export class CandidateGatherer {
         // A suppressed path stays counted and settles its servers as skipped:
         // the host sockets' outcomes decide the 701.
         const query = settlingStunServers<WildcardState>(async (settled) => {
-          if (family === 4 && preferIpv4Hosts) {
+          if (family === 4 && ipv4OnlyAsFallback) {
             const covered = await hostsCoverRoute();
             if (stale()) return "stale";
             if (covered) {

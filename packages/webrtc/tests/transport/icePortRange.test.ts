@@ -149,4 +149,28 @@ describe("icePortRange without BUNDLE", () => {
       expect(candidates).toContain("srflx 0.0.0.0");
     }
   });
+
+  test.each([
+    { policy: undefined, opened: true },
+    { policy: "fallback" as const, opened: false },
+  ])(
+    "without icePortRange, iceWildcardStunSocket: $policy opens the wildcard STUN socket = $opened",
+    async ({ policy, opened }) => {
+      // Arrange: ポート範囲を指定しない。
+      const pc = createPeer(policy ? { iceWildcardStunSocket: policy } : {});
+      addAudioVideoData(pc);
+
+      // Act: 収集する。
+      await pc.setLocalDescription(await pc.createOffer());
+      await gatheredAll(pc);
+
+      // Assert: 全 transport が srflx を得て、wildcard は期待どおりの場合だけ開く。
+      const gathered = candidatesByTransport(pc);
+      expect(gathered).toHaveLength(TRANSPORTS);
+      for (const candidates of gathered) {
+        expect(candidates).toContain(`srflx ${hosts[0]}`);
+        expect(candidates.includes("srflx 0.0.0.0")).toBe(opened);
+      }
+    },
+  );
 });
