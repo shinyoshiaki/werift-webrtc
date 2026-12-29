@@ -11,10 +11,23 @@ publish = false
 name = "werift"
 crate-type = ["lib"]
 
+[features]
+# SctpSession, with the archive of `npm run native:build -- --with-sctp`. Off by
+# default: it slows down TURN on the calling thread (plan 8.2).
+sctp = []
+
 [dependencies]
 aws-lc-rs = { version = "=1.20.0", default-features = false, features = ["aws-lc-sys"] }
 libc = "=0.2.192"
 mio = { version = "=1.2.6", features = ["net", "os-poll"] }
+
+[[test]]
+name = "sctp"
+required-features = ["sctp"]
+
+[[example]]
+name = "bench_sctp"
+required-features = ["sctp"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

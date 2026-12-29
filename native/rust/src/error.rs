@@ -12,6 +12,9 @@ pub enum Error {
     Config(String),
     /// An argument is outside its documented range.
     InvalidArgument,
+    /// The library failed while taking an input. A session that can fail this
+    /// way leaves the cause in its `error` output.
+    Failed,
     /// A batch could not be decoded.
     Decode(DecodeError),
     /// The library hit a fatal trap; its worker and every session on it are lost.
@@ -41,6 +44,7 @@ impl fmt::Display for Error {
             ),
             Self::Config(message) => write!(f, "invalid configuration: {message}"),
             Self::InvalidArgument => f.write_str("invalid argument"),
+            Self::Failed => f.write_str("the library failed; see the error output of the session"),
             Self::Decode(error) => error.fmt(f),
             Self::Trapped(message) => write!(f, "fatal trap in the library: {message}"),
             Self::Stopped => f.write_str("the driver was stopped"),

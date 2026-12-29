@@ -8,6 +8,7 @@ import {
   createZeroWindowMockSctp,
   disposeMockSctp,
   expectFlightSizeInvariant,
+  internalsOf,
   type MockSctpTransport,
   sentChunks,
   settle,
@@ -42,7 +43,7 @@ describe("the lifetime runs out while a packet is being built", () => {
       // Arrange: 送れない相手に、3 断片の寿命付きと信頼性ありのメッセージを積む
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const { sctp, transport } = createZeroWindowMockSctp();
-      const internal = sctp as any;
+      const internal = internalsOf(sctp);
       const size = 2 * internal.maxPayloadSize + 100;
       const expiring = sctp.send(1, 51, Buffer.alloc(size, 7), {
         ordered: true,
@@ -81,7 +82,7 @@ describe("the lifetime runs out while a packet is being built", () => {
       // Arrange: 先頭の断片だけを送り、残りの断片はキューで待っている
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const { sctp, transport } = createZeroWindowMockSctp();
-      const internal = sctp as any;
+      const internal = internalsOf(sctp);
       // 小さい断片にして、再送と新しい DATA を同じパケットに入れる
       internal.maxPayloadSize = 100;
       void sctp.send(1, 51, Buffer.alloc(250, 7), {
@@ -118,7 +119,7 @@ describe("the lifetime runs out while a packet is being built", () => {
     // Arrange: 送れない相手に 3 断片の寿命付きメッセージを積む
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { sctp, transport } = createZeroWindowMockSctp();
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     void sctp.send(1, 51, Buffer.alloc(2 * internal.maxPayloadSize + 100, 7), {
       ordered: true,
       expiry: Date.now() + LIFETIME,
@@ -154,7 +155,7 @@ describe("the lifetime runs out while a packet is being built", () => {
   test("DATA abandoned by any path after it was put into the packet is not sent, and the messages after it are", async () => {
     // Arrange: 2 断片のメッセージと後続を積み、2 断片目を選ぶときに破棄が起きるようにする
     const { sctp, transport } = createZeroWindowMockSctp();
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     void sctp.send(1, 51, Buffer.alloc(internal.maxPayloadSize + 100, 7), {
       ordered: true,
     });

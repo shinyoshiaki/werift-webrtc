@@ -3,6 +3,12 @@
  * libdatachannel): every round runs each side once, in a process of its own,
  * in alternating order, and the medians are compared.
  *
+ * Every process gets the same fixed young generation (V8 flags). Left alone,
+ * V8 grows it at a threshold of surviving bytes, so a few 100 KB of heap
+ * decide whether a process ends with 13 or 25 MB, and that alone changes the
+ * CPU of dc-small by about 25%: the result would show the heap size of a side
+ * and not the cost of its code.
+ *
  * Environment (the rest is passed on to use-cases.ts):
  *   BASE      checkout to compare against (`git worktree add --detach <dir>
  *             <rev>`, with its dependencies installed). Required.
@@ -11,6 +17,11 @@
  *   PARALLEL  scenarios measured at the same time. Default 1. The sides of a
  *             scenario never overlap, but the values of parallel runs are
  *             higher, so compare only within one invocation.
+ *   CONTROL=1 also measure BASE a second time ("base again"). Its difference
+ *             from base is the noise: a smaller difference of "new" means
+ *             nothing.
+ *   SEMI_SPACE_MB  size of the young generation's semi-space. Default 16.
+ *             0 leaves the size to V8, as in an application.
  *   NODE_DATACHANNEL  also measure libdatachannel (see use-cases.ts).
  *   SECS / WARMUP_SECS  default 8 / 8 (a shorter warmup measures code that is
  *             not optimized yet).
@@ -28,6 +39,7 @@ const ALL = ["dc-small", "dc-bulk", "rtp", "sfu", "connect", "idle"];
 const scenarios = env.SCENARIOS?.split(",") ?? ALL;
 const rounds = Number(env.ROUNDS ?? 5);
 const parallel = Number(env.PARALLEL ?? 1);
+const semiSpaceMb = Number(env.SEMI_SPACE_MB ?? 16);
 if (!env.BASE) throw new Error("set BASE to the checkout to compare against");
 
 type Side = { name: string; env: Record<string, string> };
@@ -35,6 +47,8 @@ const sides: Side[] = [
   { name: "base", env: { SRC: resolve(env.BASE) } },
   { name: "new", env: { SRC: resolve(import.meta.dirname, "..") } },
 ];
+if (env.CONTROL)
+  sides.push({ name: "base again", env: { SRC: resolve(env.BASE) } });
 if (env.NODE_DATACHANNEL)
   sides.push({ name: "libdatachannel", env: { IMPL: "libdatachannel" } });
 
@@ -51,6 +65,12 @@ async function measure(scenario: string, side: Side) {
   const { stdout } = await promisify(execFile)(
     process.execPath,
     [
+      ...(semiSpaceMb > 0
+        ? [
+            `--min-semi-space-size=${semiSpaceMb}`,
+            `--max-semi-space-size=${semiSpaceMb}`,
+          ]
+        : []),
       "--disable-warning=ExperimentalWarning",
       "--disable-warning=MODULE_TYPELESS_PACKAGE_JSON",
       "--import",

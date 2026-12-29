@@ -8,7 +8,7 @@ import {
   TURN_TEST_PASSWORD,
   TURN_TEST_USERNAME,
 } from "../../../../ice/tests/utils";
-import { InitChunk } from "../../../../sctp/src/chunk";
+import { InitChunk, parsePacket } from "../../../../sctp/src/chunk";
 import type { Kind, RTCIceCandidate, TransceiverPairing } from "../../../src";
 import {
   MediaStream,
@@ -2616,12 +2616,33 @@ export function sctpAssociationOf(pc: RTCPeerConnection) {
 }
 
 /**
+ * Arrange: count the INIT chunks `association` hands to its transport from now
+ * on. Every packet goes through there, whatever inside the association built it.
+ * Test: tests/integrate/lateSctpNegotiation.test.ts "the INIT counter sees a real start"
+ */
+export function watchSentInits(
+  association: ReturnType<typeof sctpAssociationOf>,
+) {
+  const send = vi.spyOn(association.transport, "send");
+  return {
+    get inits() {
+      return send.mock.calls
+        .flatMap(([packet]) => parsePacket(packet)[3])
+        .filter((chunk) => chunk.type === InitChunk.type).length;
+    },
+    dispose() {
+      send.mockRestore();
+    },
+  };
+}
+
+/**
  * Arrange: count the INIT chunks `pc`'s current association sends and its
  * transitions back to "connecting" from now on (a restarted association).
  */
 export function watchSctpRestart(pc: RTCPeerConnection) {
   const association = sctpAssociationOf(pc);
-  const sendChunk = vi.spyOn(association, "sendChunk");
+  const sent = watchSentInits(association);
   let connecting = 0;
   const { unSubscribe } = association.stateChanged.connecting.subscribe(() => {
     connecting++;
@@ -2629,15 +2650,13 @@ export function watchSctpRestart(pc: RTCPeerConnection) {
   return {
     association,
     get inits() {
-      return sendChunk.mock.calls.filter(
-        ([chunk]) => chunk.type === InitChunk.type,
-      ).length;
+      return sent.inits;
     },
     get connecting() {
       return connecting;
     },
     dispose() {
-      sendChunk.mockRestore();
+      sent.dispose();
       unSubscribe();
     },
   };

@@ -244,3 +244,42 @@ export function numberExtras(a: number, b: number): number {
     int(a)
   );
 }
+
+class QueueItem {
+  readonly name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+
+/**
+ * Run check (`run` in common.exports.json): a queue whose elements are class
+ * instances. "" when it behaves as in JavaScript.
+ */
+export function checkFifoQueueOfClass(): string {
+  const queue = new FifoQueue<QueueItem>([new QueueItem("a")]);
+  for (let i = 0; i < 200; i++) queue.push(new QueueItem(`b${i}`));
+  const first = queue.shift();
+  if (!first || first.name !== "a") return "shift";
+  queue.unshift(first);
+  if (queue.length !== 201) return `length ${queue.length}`;
+  let seen = 0;
+  for (const item of queue) {
+    seen++;
+    if (item.name === "a" || item.name === "b7") queue.shift();
+  }
+  if (seen !== 201) return `iterated ${seen}`;
+  // Past the compaction of the removed slots.
+  for (let i = 0; i < 150; i++) queue.shift();
+  const next = queue.peek();
+  if (!next || next.name !== "b151") return `peek ${next ? next.name : "none"}`;
+  if (queue.findIndex((item) => item.name === "b199") !== 48)
+    return "findIndex";
+  if (queue.filter((item) => item.name !== "b160").length !== 48)
+    return "filter";
+  const last = queue.last();
+  if (!last || last.name !== "b199") return "last";
+  queue.clear();
+  if (queue.shift() !== undefined || queue.peek() !== undefined) return "empty";
+  return "";
+}

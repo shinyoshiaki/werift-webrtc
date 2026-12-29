@@ -9,6 +9,7 @@ import {
   createLossyPrSctpPair,
   findFlightSizeViolation,
   flushImmediates,
+  internalsOf,
   outboundQueueOf,
   recordedData,
   recordedForwardTsns,
@@ -134,7 +135,7 @@ describe(
           // Act: 損失を止め、送信側の全キューと FORWARD-TSN が片付くまで時間を進める
           pair.recorder.dropIf = undefined;
           pair.serverRecorder.dropIf = undefined;
-          const client = pair.client as any;
+          const client = internalsOf(pair.client);
           for (
             let i = 0;
             i < 60 &&
@@ -167,8 +168,8 @@ describe(
             }));
           expect(lateSends).toEqual([]);
           // Assert: 受信側に取り残された断片がなく、受信ウィンドウが初期値に戻る
-          const server = pair.server as any;
-          for (const stream of Object.values(server.inboundStreams) as any[]) {
+          const server = internalsOf(pair.server);
+          for (const stream of server.inboundStreams.values()) {
             expect(stream.reassembly).toEqual([]);
           }
           expect(server.advertisedRwnd).toBe(1024 * 1024);

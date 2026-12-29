@@ -7,7 +7,11 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import { SctpSendResult } from "../../../src";
-import { createConnectedSctpPair, createDataChunk } from "../../utils";
+import {
+  createConnectedSctpPair,
+  createDataChunk,
+  internalsOf,
+} from "../../utils";
 
 /**
  * SCTP send input property: on a loss-free path, for random sequences of
@@ -26,7 +30,7 @@ import { createConnectedSctpPair, createDataChunk } from "../../utils";
  * - an unsupported or out-of-range value rejects, changes no TSN, SSN, queue
  *   or flightSize, and the other messages arrive as if it was never sent;
  * - an already passed expiry is `abandoned` and delivers nothing; an empty
- *   userData is `sent` and delivers nothing.
+ *   userData with valid arguments is `sent` and delivers nothing.
  *
  * CI runs `WERIFT_SCTP_SEND_INPUT_SEEDS` (default 60) seeds from
  * `WERIFT_SCTP_SEND_INPUT_SEED` (default 1), `WERIFT_SCTP_SEND_INPUT_STEPS`
@@ -93,13 +97,14 @@ const BAD_PPIDS: unknown[] = [
 /** 期限切れにならない値と、送る前に期限が切れている値。 */
 const LIVE_EXPIRY: (() => unknown)[] = [
   () => undefined,
+  () => null,
   () => Date.now() + 60_000,
   () => Number.MAX_SAFE_INTEGER,
   () => Number.POSITIVE_INFINITY,
   () => Number.NaN,
   () => BigInt(Date.now() + 60_000),
 ];
-const PASSED_EXPIRY: unknown[] = [0, -1, null, Number.NEGATIVE_INFINITY];
+const PASSED_EXPIRY: unknown[] = [0, -1, Number.NEGATIVE_INFINITY];
 const MAX_RETRANSMITS: unknown[] = [
   undefined,
   null,
@@ -125,7 +130,7 @@ type BadArgument = (typeof BAD_ARGUMENTS)[number];
 /** 送信が変える状態。 */
 const sendState = (sctp: any) => ({
   localTsn: sctp.localTsn,
-  streamSeq: { ...sctp.outboundStreamSeq },
+  streamSeq: Object.fromEntries(sctp.outboundStreamSeq),
   queued: sctp.outboundQueue.length,
   sent: sctp.sentQueue.length,
   waiters: sctp.sendWaiters.length,
@@ -161,6 +166,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
     kinds: new Set<Kind>(),
     fragmentedUint8Array: 0,
     orderedAfterRejected: 0,
+    emptyRejected: 0,
     badArguments: new Set<BadArgument>(),
     abandoned: 0,
     farTsn: 0,
@@ -188,7 +194,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
           ordered: boolean;
         }[] = [];
         const results: Promise<void>[] = [];
-        const internal = client as any;
+        const internal = internalsOf(client);
         const rejectedOn = new Set<number>();
 
         for (let id = 0; id < steps; id++) {
@@ -220,9 +226,8 @@ describe("SCTP send input (property)", propertyOptions(), () => {
             expiry: number | undefined;
             maxRetransmits: number | undefined;
           };
-          // 空の userData は、ほかの引数を見ずに sent になる（develop と同じ）
-          const rejected =
-            kind === "unsupported" || (kind !== "empty" && bad !== undefined);
+          // 空の userData でも、ほかの引数が不正なら失敗する
+          const rejected = kind === "unsupported" || bad !== undefined;
           const abandoned = !rejected && kind !== "empty" && passed;
           coverage.kinds.add(kind);
 
@@ -243,7 +248,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
             results.push(client.transmitReconfigRequest());
             coverage.badReset++;
           }
-          const before = sendState(client);
+          const before = sendState(internalsOf(client));
 
           // Act: Promise 版かコールバック版で送る
           const sending = random.chance(0.5)
@@ -269,8 +274,9 @@ describe("SCTP send input (property)", propertyOptions(), () => {
             // Assert: 失敗し、TSN・SSN・キュー・flightSize を変えない
             const error = kind === "unsupported" ? TypeError : Error;
             results.push(expect(sending, at).rejects.toBeInstanceOf(error));
-            expect(sendState(client), at).toEqual(before);
+            expect(sendState(internalsOf(client)), at).toEqual(before);
             if (kind !== "unsupported") coverage.badArguments.add(bad!);
+            if (kind === "empty") coverage.emptyRejected++;
             rejectedOn.add(stream);
           } else {
             // Assert: 受け付けた入力は sent、期限切れなら abandoned になる
@@ -334,6 +340,7 @@ describe("SCTP send input (property)", propertyOptions(), () => {
       expect([...coverage.kinds].sort()).toEqual([...KINDS].sort());
       expect(coverage.fragmentedUint8Array).toBeGreaterThan(0);
       expect(coverage.orderedAfterRejected).toBeGreaterThan(0);
+      expect(coverage.emptyRejected).toBeGreaterThan(0);
       expect([...coverage.badArguments].sort()).toEqual(
         [...BAD_ARGUMENTS].sort(),
       );

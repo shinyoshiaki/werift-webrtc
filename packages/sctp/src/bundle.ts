@@ -2,9 +2,8 @@
 
 /**
  * SCTP chunk bundling (RFC 9260 §6.10): which chunks of one transmission go
- * into which packet. Pure and independent of the chunk classes of `chunk.ts`
- * (`chunk.ts` is not Sans-I/O yet), so it only sees what it needs of a chunk:
- * its type and its length on the wire. Serializing the packets stays with
+ * into which packet. Pure and independent of the chunk classes of `chunk.ts`:
+ * it only sees what it needs of a chunk, its type and its length on the wire. Serializing the packets stays with
  * `serializePacket`.
  *
  * The layout follows libwebrtc's dcsctp (`TransmissionControlBlock::

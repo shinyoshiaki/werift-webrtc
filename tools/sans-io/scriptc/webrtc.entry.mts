@@ -47,6 +47,7 @@ import {
   RTCRtpRtxParameters,
   RTCRtpSimulcastParameters,
 } from "../../../packages/webrtc/src/media/parameters.ts";
+import { assertRtpHeaderExtensionMode } from "../../../packages/webrtc/src/media/rtpHeaderExtensionMode.ts";
 import { CumulativeResult } from "../../../packages/webrtc/src/media/sender/cumulativeResult.ts";
 import {
   type AckedPacketSample,
@@ -571,4 +572,14 @@ export function iceCandidateFieldsSummary(): string {
     type: "host",
   });
   return `${fields.foundation ?? ""}:${fields.component ?? ""}:${fields.address ?? ""}:${emptyCandidateFields.foundation ?? ""}`;
+}
+
+/** The mode, or the message of the TypeError an unknown one throws. */
+export function checkRtpHeaderExtensionMode(mode: string): string {
+  try {
+    assertRtpHeaderExtensionMode(mode);
+    return mode;
+  } catch (error) {
+    return error instanceof Error ? error.message : "";
+  }
 }

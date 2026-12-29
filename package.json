@@ -58,6 +58,7 @@
     "native:smoke": "node tools/native/smoke.mjs",
     "native:package": "node tools/native/bindings.mjs",
     "native:bench": "node tools/native/smoke.mjs --bench",
+    "native:bench:layouts": "node tools/native/bench-layouts.mjs",
     "test:native-pbt": "vitest run --root native",
     "native:pbt:deep": "cd native && node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../tools/node-ts/register.mjs ../packages/pbt/src/cli.ts tests/pbt/suites.mts",
     "test:native-tools": "node --test tools/native/*.test.mjs",
