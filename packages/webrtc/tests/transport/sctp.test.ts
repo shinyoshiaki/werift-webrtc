@@ -48,6 +48,31 @@ describe("RTCSctpTransportTest", () => {
       sent.push(args[2]);
       return send(...args);
     }) as typeof send;
+    const sendWithCallback = transport.sctp.sendWithCallback.bind(
+      transport.sctp,
+    );
+    transport.sctp.sendWithCallback = (
+      streamId,
+      ppId,
+      data,
+      expiry,
+      maxRetransmits,
+      ordered,
+      onResult,
+      onError,
+    ) => {
+      sent.push(data);
+      sendWithCallback(
+        streamId,
+        ppId,
+        data,
+        expiry,
+        maxRetransmits,
+        ordered,
+        onResult,
+        onError,
+      );
+    };
     transport["dataChannelFlush"]();
 
     // Assert: 古いメッセージは SCTP に渡されない。送られていないので bufferedAmount は減らない (W3C)。

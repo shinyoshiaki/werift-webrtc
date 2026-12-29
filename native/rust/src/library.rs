@@ -44,8 +44,10 @@ impl Drop for Instance {
 ///
 /// When the library hits a fatal trap (an internal error, not a rejected
 /// input), the calling thread stops for good, because returning would abort
-/// the process. Do not call it from a UI thread or a shared thread pool; the
-/// `Driver` types run it on a thread of their own.
+/// the process. Do not call it from a UI thread or a shared thread pool;
+/// [`crate::TurnServerDriver`] and [`crate::UdpTurnServer`] run it on the
+/// workers of a [`crate::WorkerPool`]. An ended thread leaves the memory of its
+/// instance behind (51 KiB), so keep the threads that use it.
 #[derive(Clone)]
 pub struct Library {
     _instance: Rc<Instance>,

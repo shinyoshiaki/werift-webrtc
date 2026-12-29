@@ -38,6 +38,20 @@ describe("crc", () => {
     expect(crc32c(bytes)).toBe(crc32cBytes);
   });
 
+  test("seed continues across buffers shorter than 16 bytes", () => {
+    // Arrange: 16 バイト未満の分割（パケットのチェックサム欄を 0 として読む形）
+    const bytes = Buffer.from("0123456789abcdefghijklmnopqrstuv");
+    const head = bytes.subarray(0, 8);
+    const zero = Buffer.alloc(4);
+    const tail = bytes.subarray(12);
+
+    // Act: 分割した各部分を seed で継続して計算する
+    const split = crc32c(tail, crc32c(zero, crc32c(head)));
+
+    // Assert: 連結した入力の CRC32c と一致する
+    expect(split).toBe(crc32c(Buffer.concat([head, zero, tail])));
+  });
+
   test("string input is hashed as UTF-8", () => {
     // Arrange
     const { unicode } = createCrcVectors();

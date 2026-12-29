@@ -3,10 +3,8 @@ import {
   applyRecordNumberMask,
   buildInnerPlaintext,
   buildNonce,
-  decryptAes128Gcm,
-  encryptAes128Gcm,
+  Dtls13RecordAead,
   parseInnerPlaintext,
-  recordNumberMask,
 } from "../../cipher/tls13/aead";
 import type { TrafficKeys } from "../../cipher/tls13/keySchedule";
 import { AntiReplayWindow } from "../antiReplayWindow";
@@ -85,6 +83,26 @@ export interface EpochProtection {
   readReplay: AntiReplayWindow;
   /** For truncated sequence reconstruction */
   highestReadSeq: number;
+  /**
+   * Key objects of `readKeys` / `writeKeys`, made on first use and rebuilt
+   * when those key sets are replaced (see `recordAead`).
+   * @internal
+   */
+  readAead?: Dtls13RecordAead;
+  /** @internal */
+  writeAead?: Dtls13RecordAead;
+}
+
+/**
+ * The record protection for `keys`, reusing `cached` while it was made from
+ * the same key set. A replaced key set (KeyUpdate, epoch reinstall) gets a
+ * new instance, so key objects of old keys are never used again.
+ */
+function recordAead(
+  cached: Dtls13RecordAead | undefined,
+  keys: TrafficKeys,
+): Dtls13RecordAead {
+  return cached?.source === keys ? cached : new Dtls13RecordAead(keys);
 }
 
 export function createEpochProtection(epoch: number): EpochProtection {
@@ -142,14 +160,11 @@ export function encryptRecord(
     options,
   );
   const nonce = buildNonce(epochState.writeKeys.iv, epochState.epoch, seq);
-  const encrypted = encryptAes128Gcm(
-    epochState.writeKeys.key,
-    nonce,
-    inner,
-    headerPlain,
-  );
+  const aead = recordAead(epochState.writeAead, epochState.writeKeys);
+  epochState.writeAead = aead;
+  const encrypted = aead.encrypt(nonce, inner, headerPlain);
   // Encrypt sequence number field after ciphertext is known
-  const mask = recordNumberMask(epochState.writeKeys.snKey, encrypted);
+  const mask = aead.recordNumberMask(encrypted);
   const headerMasked = applyRecordNumberMask(headerPlain, mask);
   return Buffer.concat([headerMasked, encrypted]);
 }
@@ -253,7 +268,9 @@ export function decryptRecord(
   const ordered = [...candidates].sort((a, b) => b.epoch - a.epoch);
   for (const epochState of ordered) {
     try {
-      const mask = recordNumberMask(epochState.readKeys!.snKey, ciphertext);
+      const aead = recordAead(epochState.readAead, epochState.readKeys!);
+      epochState.readAead = aead;
+      const mask = aead.recordNumberMask(ciphertext);
       const headerPlain = applyRecordNumberMask(headerMasked, mask);
       const wireSeq = seq16
         ? headerPlain.readUInt16BE(1)
@@ -267,12 +284,7 @@ export function decryptRecord(
 
       // AEAD first so wrong-key candidates fail cleanly before replay bookkeeping
       const nonce = buildNonce(epochState.readKeys!.iv, epochState.epoch, seq);
-      const inner = decryptAes128Gcm(
-        epochState.readKeys!.key,
-        nonce,
-        ciphertext,
-        headerPlain,
-      );
+      const inner = aead.decrypt(nonce, ciphertext, headerPlain);
       const { content, contentType } = parseInnerPlaintext(inner);
       // RFC 8446 §5.4: plaintext after deprotection MUST NOT exceed 2^14
       if (content.length > DTLS13_MAX_PLAINTEXT_LENGTH) {

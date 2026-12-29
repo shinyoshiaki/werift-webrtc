@@ -136,6 +136,36 @@ export class CipherContext {
     return pkt;
   }
 
+  /**
+   * Build a protected DTLS 1.2 record directly in its wire Buffer: the 13-byte
+   * record header and the encrypted fragment are written once, without the
+   * intermediate encrypted fragment or a second serialize copy.
+   * @internal
+   */
+  encryptRecord(
+    contentType: number,
+    version: number,
+    epoch: number,
+    sequenceNumber: number,
+    fragment: Buffer,
+  ) {
+    const protectedLength = this.cipher.encryptedLength(fragment.length);
+    const record = Buffer.allocUnsafe(13 + protectedLength);
+    record.writeUInt8(contentType, 0);
+    record.writeUInt16BE(version, 1);
+    record.writeUInt16BE(epoch, 3);
+    record.writeUIntBE(sequenceNumber, 5, 6);
+    record.writeUInt16BE(protectedLength, 11);
+    this.cipher.encryptInto(
+      this.sessionType,
+      fragment,
+      { type: contentType, version, epoch, sequenceNumber },
+      record,
+      13,
+    );
+    return record;
+  }
+
   decryptPacket(pkt: DtlsPlaintext) {
     const header = pkt.recordLayerHeader;
     const version =
@@ -147,6 +177,25 @@ export class CipherContext {
       sequenceNumber: header.sequenceNumber,
     });
     return dec;
+  }
+
+  /**
+   * Decrypt a record directly from its parsed header fields and fragment.
+   * @internal
+   */
+  decryptRecord(
+    contentType: number,
+    version: number,
+    epoch: number,
+    sequenceNumber: number,
+    fragment: Buffer,
+  ) {
+    return this.cipher.decrypt(this.sessionType, fragment, {
+      type: contentType,
+      version,
+      epoch,
+      sequenceNumber,
+    });
   }
 
   verifyData(buf: Buffer) {

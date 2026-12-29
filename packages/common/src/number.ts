@@ -9,7 +9,8 @@ export function uint16Add(a: number, b: number) {
 }
 
 export function uint32Add(a: number, b: number) {
-  return Number((BigInt(a) + BigInt(b)) & 0xffffffffn);
+  // The sum of two 32-bit values (also negative offsets) is exact in a double.
+  return (a + b) >>> 0;
 }
 
 export function uint24(v: number) {
@@ -38,4 +39,6 @@ export function uint32Gte(a: number, b: number) {
   return a === b || uint32Gt(a, b);
 }
 
-export const int = (n: number) => Number.parseInt(String(n), 10);
+/** `n` without its fraction; NaN for a value that is not finite. */
+export const int = (n: number) =>
+  Number.isFinite(n) ? Math.trunc(n) : Number.NaN;

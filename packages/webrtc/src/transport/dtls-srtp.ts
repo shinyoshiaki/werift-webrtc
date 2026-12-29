@@ -5,7 +5,7 @@ import {
   keyLength,
   type RtcpPacket,
   RtcpPacketConverter,
-  RtpPacket,
+  type RtpPacket,
   SrtpAuthenticationError,
   saltLength,
 } from "../imports/rtpSansIo";
@@ -153,20 +153,13 @@ export function decryptRtp(
   srtp: SrtpSession,
   data: Buffer,
 ): RtpPacket | undefined {
-  let dec: Buffer;
   try {
-    dec = srtp.decrypt(data);
+    return srtp.decryptPacket(data);
   } catch (error) {
     if (error instanceof SrtpAuthenticationError) {
       log("dropping invalid SRTP packet", error);
       return;
     }
     throw error;
-  }
-  try {
-    return RtpPacket.deSerialize(dec);
-  } catch (error) {
-    log("dropping malformed SRTP packet", error);
-    return;
   }
 }

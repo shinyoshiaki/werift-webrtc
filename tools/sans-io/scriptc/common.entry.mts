@@ -35,6 +35,7 @@ import {
   types,
 } from "../../../packages/common/src/binaryData.ts";
 import { BitWriter, getBit } from "../../../packages/common/src/bits.ts";
+import { crc32c, crc32cRange } from "../../../packages/common/src/crc32c.ts";
 import {
   isIPv4,
   isIPv6,
@@ -53,7 +54,6 @@ import {
 } from "../../../packages/common/src/number.ts";
 import {
   crc32,
-  crc32c,
   FifoQueue,
   paddingBits,
   paddingByte,
@@ -83,6 +83,16 @@ export function crc32Of(data: Uint8Array): number {
 
 export function crc32cOf(data: Uint8Array): number {
   return crc32c(Buffer.from(data));
+}
+
+/** CRC32c of `data[start..end)` continued from `seed`, without slicing. */
+export function crc32cRangeOf(
+  data: Uint8Array,
+  seed: number,
+  start: number,
+  end: number,
+): number {
+  return crc32cRange(data, seed, start, end);
 }
 
 export function crc32OfString(value: string): number {
