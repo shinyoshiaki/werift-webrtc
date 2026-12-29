@@ -381,6 +381,11 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 - **32,768 個以上続く本当の欠落は、損失に数えません**（5章）。再開と区別できないためです。最大番号が追いつくのは、SRTP の番号が最初の 1 周にある間だけです。それ以降の大きな前進は SRTP（RFC 3711 の番号推定）が捨てるので、統計には届きません。develop でも同じです。
 - **鍵が同じまま先の番号へ跳ぶ再開は、これまでどおり損失に数えます**。本当の欠落と区別できないためです。
+- **新しい SRTP の鍵の後も、次の状態は古い番号のまま残ります**。develop と同じ挙動で、このチケットでは直しません。コードを読んで確認したもので、再現はしていません。
+  - RED 音声の重複判定に使う直近の番号（`RedHandler`）
+  - `filterProbePaddingOnReceiveRtp`（opt-in）の番号の詰め直し
+  - `a=ssrc` も RID もない、学習した SSRC の MID の付け替え判定（`highestExt` / `midUpdateExt`）
+- **同じ鍵のまま 32,768 を超えて前へ跳ぶと、NACK は古い番号を基準にし続けます**。SRTP がこの跳びを通すのは、番号の最初の 1 周だけです。これも develop と同じ挙動で、このチケットでは直しません。コードを読んで確認したもので、再現はしていません。
 - **DTLS の準備時間、SPED、SCTP の `maxPacketLifeTime` は `Date.now()` のままです**。RTP / RTCP とは別の処理なので、このチケットでは変えていません。
 - **`extensionInfo` に直接書き込んだ分は、11 件の判定に数えられません**。定期送信では報告されます。通常の受信は `handleTWCC` を通るので影響しません。
 
@@ -394,6 +399,8 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 | `packages/webrtc` の全テスト（`--retry=0`） | 8171 件成功、218 件スキップ、1 件失敗（`wptJsTest.test.ts`。`third_party/wpt` が未取得のため）。その後に単体テストを 1 行足し、そのファイルの成功を確認 |
 | `pbt:deep`（receiver、receiverReport、receiverJitter、twcc、各 1000 シード） | 失敗 0 |
 | develop との相互接続（`test:interop-develop`） | 161 件成功 |
+| `build` | 成功 |
+| Chrome の E2E（`npm run e2e`） | 94 件と DTLS 43 件が成功、失敗 0 |
 | この修正を 1 か所ずつ 8 通りに壊して実行 | どれもテストが失敗 |
 
 **追加要件の対応後**（上の修正の前。その後の変更は `statistics.ts` とテスト、文書だけ。Node 24.24）

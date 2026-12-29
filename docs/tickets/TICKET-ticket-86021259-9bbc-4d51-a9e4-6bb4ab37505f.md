@@ -41,6 +41,11 @@ The reviews of this ticket found problems that `develop` already had (and one th
 
 Limits that remain, as on `develop`: SRTP itself (RFC 3711 index estimation) rejects a forward jump over 32,768 packets except in the first cycle of the sequence numbers, so such a loss does not reach the statistics. When it does, it looks like a restart and is not counted as loss. A restart ahead of the highest number with unchanged keys still counts as loss.
 
+The following also behave as on `develop` and are not fixed in this ticket. They were found by reading the code and have not been reproduced:
+
+- After new SRTP keys, this state keeps the old sequence numbers: the recent numbers `RedHandler` uses to drop duplicate RED audio; the renumbering of `filterProbePaddingOnReceiveRtp` (opt-in); and the check for moving a learned SSRC (neither `a=ssrc` nor a RID) to another MID (`highestExt` / `midUpdateExt`).
+- After a forward jump over 32,768 with unchanged keys, NACK keeps the old position. SRTP lets such a jump through only in the first cycle of the sequence numbers.
+
 `changelog.md` and the README describe the jitter, Receiver Report and TWCC changes.
 
 ### Tests
@@ -60,6 +65,7 @@ Undoing each source fix alone makes these tests fail.
 After the last source change (unconfirmed restarts in `statistics.ts`):
 
 - Passed: `npm run type`, `npm run sans-io:check`, `npm run doc:check`, `npm run test:sim`, `npm run test:interop-develop` (161)
+- Passed: `npm run build` and Chrome E2E (`npm run e2e`): 94 and 43 DTLS tests, no failure
 - `packages/webrtc` tests (`--retry=0`): 8171 passed, 218 skipped, 1 failed: `tests/tools/wptJsTest.test.ts`, because the `third_party/wpt` submodule is not checked out here. One unit test row was added afterwards; its file passes
 - `pbt:deep`, 1000 seeds each, no failure: `receiver`, `receiverReport`, `receiverJitter`, `twcc`
 - Breaking that change in 8 ways, one at a time, makes the tests fail each time
