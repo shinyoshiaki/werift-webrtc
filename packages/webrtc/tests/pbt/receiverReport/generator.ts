@@ -1,4 +1,5 @@
 import type { SeededRandom } from "../../../../pbt/src";
+import { SRTP_REPLAY_WINDOW_SIZE } from "../../../src/imports/rtp";
 
 /**
  * Generators of the Receiver Report property tests
@@ -8,8 +9,8 @@ import type { SeededRandom } from "../../../../pbt/src";
 /** Forward steps up to here are taken from a single packet. */
 export const MAX_FORWARD_STEP = 0x7fff;
 
-/** A packet this far behind is still late, not a new position. */
-export const MAX_LATE = 3000;
+/** SRTP drops a packet further behind the highest number than this. */
+export const MAX_LATE = SRTP_REPLAY_WINDOW_SIZE - 1;
 
 /** Largest deviation of an arrival from its regular time. */
 export const ARRIVAL_NOISE_MS = 10;
@@ -37,8 +38,8 @@ export type StreamStep =
  * About `length` steps of the senders of 1 to 100 streams: consecutive
  * packets, losses (short, over 3,000 and over half the sequence space), late
  * packets, duplicates, new SRTP keys after which a stream continues from any
- * sequence number and timestamp or where it was, and restarts far behind with
- * the same keys. The shares differ per seed, so the cumulative loss and the
+ * sequence number and timestamp or where it was, and restarts more than half
+ * the sequence space ahead with the same keys. The shares differ per seed, so the cumulative loss and the
  * loss between two reports both pass 2^23 in some seeds.
  */
 export function randomStreamSteps(
@@ -103,13 +104,13 @@ export function randomStreamSteps(
     let lost = 0;
     let restart = false;
     if (stream.sent > 0 && !stream.restarted && rng.chance(restarts)) {
-      // 同じ鍵のまま、MAX_LATE より後ろの番号と別の timestamp から続ける
+      // 同じ鍵のまま、番号空間の半分より先の番号と別の timestamp から続ける
       restart = stream.restarted = true;
       stream.next += rng.int(0x8001, 0x10000 - MAX_LATE - 1);
       stream.timestampBase = rng.int(0, 2 ** 32);
       stream.sent = 0;
     } else if (rng.chance(longLosses)) {
-      lost = rng.int(0x8000, 0x10000);
+      lost = rng.int(MAX_FORWARD_STEP, 0x10000);
     } else if (rng.chance(farJumps)) {
       lost = rng.int(MAX_FORWARD_STEP - 100, MAX_FORWARD_STEP);
     } else if (rng.chance(0.1)) {
@@ -128,50 +129,73 @@ export type RestartStep =
   /** New SRTP keys (DTLS restart). */
   | { kind: "rekey" }
   | {
-      kind: "send";
-      /** 16-bit sequence number. */
-      seq: number;
-      /** First packet of a run: the numbers before it were never sent. */
-      start: boolean;
-      /** Never arrives. The first and the last packet of a run always do. */
-      lost: boolean;
-      /** Build the Receiver Report right after this packet. */
-      report: boolean;
+      kind: "run";
+      /** `behind`: goes back with the same keys, so SRTP drops every packet. */
+      restart: "newKeys" | "ahead" | "behind";
+      /** 16-bit numbers the sender sends, in sending order. */
+      sent: number[];
+      /** The ones that arrive, in arrival order. */
+      arrivals: { seq: number; report: boolean }[];
     };
 
 /**
  * Runs of consecutive packets on one stream. Each key starts with a run at a
- * low number; the sender may then continue once far behind with the same keys
- * (the only such restart SRTP delivers), also with a run too short to be
- * confirmed. Half of the seeds lose nothing. Reports come at any position, so
- * also between the packets that confirm a restart.
+ * low number, or shortly after the last one; with the same keys the sender may
+ * then jump ahead by more than half the number space (SRTP delivers that in
+ * the first cycle), and go back behind the replay window (SRTP drops that).
+ * Packets of a run get lost and overtake each other, also its first ones. Half
+ * of the seeds lose nothing. A Receiver Report may follow any packet.
  */
 export function randomRestartSteps(
   rng: SeededRandom,
   length: number,
 ): RestartStep[] {
   const lossRate = rng.pick([0, 0, 0.1, 0.5]);
+  const lateRate = rng.pick([0, 0.1, 0.5]);
   const reports = rng.pick([0.05, 0.5, 1]);
   const steps: RestartStep[] = [];
-  /** `start` から `count` 個送り、次の番号を返す */
-  const run = (start: number, count: number) => {
-    for (let i = 0; i < count; i++) {
-      steps.push({
-        kind: "send",
-        seq: start + i,
-        start: i === 0,
-        lost: i > 0 && i < count - 1 && rng.chance(lossRate),
-        report: rng.chance(reports),
-      });
-    }
+  let packets = 0;
+  /** `start` から `count` 個送り、次の番号を返す。最後の番号は必ず届く */
+  const run = (
+    restart: "newKeys" | "ahead" | "behind",
+    start: number,
+    count: number,
+  ) => {
+    const sent = Array.from({ length: count }, (_, i) => start + i);
+    const arrivals = sent
+      .filter((_, i) => i === count - 1 || !rng.chance(lossRate))
+      // 送った順の位置に遅れを足して並べ替える
+      .map((seq, i) => ({
+        seq,
+        at: i + (rng.chance(lateRate) ? rng.int(1, 6) : 0),
+      }))
+      .sort((a, b) => a.at - b.at)
+      .map(({ seq }) => ({ seq, report: rng.chance(reports) }));
+    steps.push({ kind: "run", restart, sent, arrivals });
+    packets += count;
     return start + count;
   };
-  while (steps.length < length) {
-    if (steps.length > 0) steps.push({ kind: "rekey" });
-    const next = run(rng.int(0, 0x4000), rng.int(1, 30));
-    if (rng.chance(0.8)) {
-      run(next + rng.int(0x8001, 0xb000), rng.pick([1, 2, 3, rng.int(4, 30)]));
+  let next = 0;
+  while (packets < length) {
+    if (packets > 0) steps.push({ kind: "rekey" });
+    const continued = packets > 0 && next < 0x4000 && rng.chance(0.4);
+    next = run(
+      "newKeys",
+      continued ? next + rng.int(0, 20) : rng.int(0, 0x4000),
+      rng.int(1, 30),
+    );
+    let highest = next - 1;
+    if (rng.chance(0.6)) {
+      highest =
+        run(
+          "ahead",
+          next + rng.int(0x8001, 0xb000),
+          rng.pick([1, 2, 3, rng.int(4, 30)]),
+        ) - 1;
     }
+    const count = rng.int(1, 30);
+    const room = highest - MAX_LATE - count;
+    if (room > 0 && rng.chance(0.4)) run("behind", rng.int(0, room), count);
   }
   return steps;
 }

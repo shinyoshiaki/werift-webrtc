@@ -1,6 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 import { uint16Add } from "../../../common/src";
 import { RtcpReceiverInfo, RtpHeader, RtpPacket } from "../../src";
+import {
+  ProtectionProfileAes128CmHmacSha1_80,
+  SRTP_REPLAY_WINDOW_SIZE,
+  SrtpReplayError,
+  SrtpSession,
+} from "../../src/imports/rtp";
 import { StreamStatistics } from "../../src/media/receiver/statistics";
 
 describe("packages/webrtc/src/media/statics.ts", () => {
@@ -186,154 +192,135 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     expect(counter.takeReceptionReport().highestSequence).toBe(3);
   });
 
-  test("a restart far behind is a new position, not loss or jitter", () => {
-    // Arrange: 20000 から 100 個を失わずに受信する (8 kHz、20 ms 間隔)
+  /** Arrange: 1 つの鍵の SRTP を通して受信し、受信側が捨てた番号を返す */
+  const srtpReceiver = (counter: StreamStatistics) => {
+    const key = Buffer.alloc(16, 1);
+    const salt = Buffer.alloc(14, 2);
+    const options = {
+      profile: ProtectionProfileAes128CmHmacSha1_80,
+      keys: {
+        localMasterKey: key,
+        localMasterSalt: salt,
+        remoteMasterKey: key,
+        remoteMasterSalt: salt,
+      },
+    } as const;
+    const sender = new SrtpSession(options);
+    const receiver = new SrtpSession(options);
+    return (packets: RtpPacket[], firstAt = 0) =>
+      packets.flatMap(({ payload, header }, i) => {
+        const wire = sender.encrypt(payload, header);
+        try {
+          counter.add(receiver.decryptPacket(wire), firstAt + i * 0.02);
+          return [];
+        } catch (error) {
+          if (!(error instanceof SrtpReplayError)) throw error;
+          return [header.sequenceNumber];
+        }
+      });
+  };
+
+  test("a jump of more than half the numbers with the same keys is a new position, not loss or jitter", () => {
+    // Arrange: 1000 から 100 個を失わずに受信する (8 kHz、20 ms 間隔)
     const counter = new StreamStatistics(8000);
-    createRtpPackets(100, 20000).forEach((p, i) => counter.add(p, i * 0.02));
+    const receive = srtpReceiver(counter);
+    receive(createRtpPackets(100, 1000));
     counter.takeReceptionReport();
-    const restarted = createRtpPackets(100, 5000);
-    for (const { header } of restarted) header.timestamp += 1_000_000;
+    const jumped = createRtpPackets(100, 40000);
+    for (const { header } of jumped) header.timestamp += 1_000_000;
 
-    // Act: 相手が 5000 と別の timestamp から再開した 1 個目を受信する
-    counter.add(restarted[0], 2);
+    // Act: 相手が 40000 と別の timestamp から続けた 1 個目を受信する
+    const rejected = receive(jumped.slice(0, 1), 2);
 
-    // Assert: 遅れて届いた 1 個と区別できないので、まだ動かない
-    expect(counter.max_seq).toBe(20099);
-
-    // Act: 続きを受信する
-    restarted.slice(1).forEach((p, i) => counter.add(p, 2.02 + i * 0.02));
-
-    // Assert: 損失も jitter も増えず、最大番号は一周分進んで後退しない
+    // Assert: SRTP を通り、1 個目で新しい位置へ動く。損失も jitter も増えない
+    expect(rejected).toEqual([]);
+    const report = { fractionLost: 0, packetsLost: 0, jitter: 0 };
     expect(counter.takeReceptionReport()).toEqual({
-      fractionLost: 0,
-      packetsLost: 0,
-      highestSequence: 65536 + 5099,
-      jitter: 0,
+      ...report,
+      highestSequence: 40000,
     });
 
-    // Act: 再開後の 5100 から 5109 を失う
-    createRtpPackets(1, 5110).forEach((p) => counter.add(p, 4));
+    // Act: 続きを受信する
+    receive(jumped.slice(1), 2.02);
 
-    // Assert: 再開後の本当の損失は数える
+    // Assert: 続きも同じ
+    expect(counter.takeReceptionReport()).toEqual({
+      ...report,
+      highestSequence: 40099,
+    });
+
+    // Act: 40100 から 40109 を失う
+    receive(createRtpPackets(1, 40110), 4);
+
+    // Assert: 本当の損失は数える
     expect(counter.packets_lost).toBe(10);
   });
 
-  /** Arrange: 1000 から 1009 を受信し、最初の報告を済ませた統計 */
-  const reportedAt1009 = () => {
-    const counter = new StreamStatistics(8000);
-    createRtpPackets(10, 1000).forEach((p) => counter.add(p));
-    counter.takeReceptionReport();
-    return counter;
-  };
-  /** Act: 番号ごとに受信し、報告を読む */
-  const lossOfEachReport = (counter: StreamStatistics, seqs: number[]) =>
-    seqs.map((seq) => {
-      createRtpPackets(1, seq).forEach((p) => counter.add(p));
-      const { fractionLost, packetsLost } = counter.takeReceptionReport();
-      return [fractionLost, packetsLost];
-    });
+  test.each([
+    [20000, 15000],
+    [30000, 10000],
+    [5000, 1900],
+  ])(
+    "SRTP drops a stream that goes back from %i to %i with the same keys",
+    (from, to) => {
+      // Arrange: 10 個を受信する
+      const counter = new StreamStatistics(8000);
+      const receive = srtpReceiver(counter);
+      receive(createRtpPackets(10, from));
+      const before = counter.takeReceptionReport();
+
+      // Act: 同じ鍵のまま、後ろの番号から 50 個を送る
+      const rejected = receive(createRtpPackets(50, to), 1);
+
+      // Assert: replay 保護がすべて捨て、報告は変わらない
+      expect(rejected).toHaveLength(50);
+      expect(counter.takeReceptionReport()).toEqual(before);
+    },
+  );
 
   test.each([
-    {
-      name: "without loss there is none in any report",
-      seqs: [40000, 40001, 40002],
-      losses: [
-        [0, 0],
-        [0, 0],
-        [0, 0],
-      ],
+    { name: "at the start of the stream", before: [], from: 100 },
+    { name: "after new keys", before: [95, 96], from: 100, newKeys: true },
+    { name: "after a jump", before: [1000], from: 40000 },
+  ])(
+    "a packet that overtakes the first one hides no loss $name",
+    ({ before, from, newKeys }) => {
+      // Arrange: 再開の前に報告を済ませる
+      const counter = new StreamStatistics(8000);
+      for (const seq of before) {
+        createRtpPackets(1, seq).forEach((p) => counter.add(p));
+      }
+      if (before.length) counter.takeReceptionReport();
+      if (newKeys) counter.restart();
+
+      // Act: 1 個目が 2 個目に追い越されて届き、3 個目を失う
+      for (const i of [1, 0, 3, 4]) {
+        createRtpPackets(1, from + i).forEach((p) => counter.add(p));
+      }
+
+      // Assert: 5 個のうち 1 個の損失
+      expect(counter.takeReceptionReport()).toMatchObject({
+        fractionLost: 51,
+        packetsLost: 1,
+      });
     },
-    {
-      name: "reordered packets are no loss",
-      seqs: [40001, 40000, 40002, 40003],
-      losses: [
-        [0, 0],
-        [0, 0],
-        [0, 0],
-        [0, 0],
-      ],
-    },
-    {
-      // 40002 を失い、40004 で確定する: 期待 5 個のうち 1 個
-      name: "a loss among reordered packets counts once confirmed",
-      seqs: [40001, 40000, 40003, 40004],
-      losses: [
-        [0, 0],
-        [0, 0],
-        [0, 0],
-        [51, 1],
-      ],
-    },
-    {
-      // 40001 を失い、40003 で確定する: 期待 4 個のうち 1 個
-      name: "a loss right after the first packet counts once confirmed",
-      seqs: [40000, 40002, 40003, 40004],
-      losses: [
-        [0, 0],
-        [0, 0],
-        [64, 1],
-        [0, 1],
-      ],
-    },
-  ])("a report before a restart is confirmed: $name", ({ seqs, losses }) => {
-    // Arrange: 再開の前に報告を済ませる
-    const counter = reportedAt1009();
+  );
 
-    // Act: 再開後の 1 個ごとに報告を読む
-    const reported = lossOfEachReport(counter, seqs);
+  test("new keys with continuing numbers do not count the numbers between as loss", () => {
+    // Arrange: 95 から 100 を受信する
+    const counter = new StreamStatistics(8000);
+    createRtpPackets(6, 95).forEach((p) => counter.add(p));
 
-    // Assert: 期待数と受信数が同じ区間に入る
-    expect(reported).toEqual(losses);
-  });
-
-  test("an unconfirmed restart does not hide a loss before it", () => {
-    // Arrange: 最初の報告を済ませる
-    const counter = reportedAt1009();
-
-    // Act: 1010 を失い、1011 と再開の 1 個目を受信する
-    createRtpPackets(1, 1011).forEach((p) => counter.add(p));
-    const reported = lossOfEachReport(counter, [40000, 40001]);
-
-    // Assert: 失った 1 個を、起きた区間で 1 回だけ数える
-    expect(reported).toEqual([
-      [128, 1],
-      [0, 1],
-    ]);
-    // Assert: 受信数の統計には、確定前の packet もすぐに入る
-    expect(counter.packets_received).toBe(13);
-  });
-
-  test("a far late packet that starts no restart counts as received", () => {
-    // Arrange: 1010 から 9999 を失った後に、最初の報告を済ませる
-    const counter = reportedAt1009();
-    createRtpPackets(1, 10000).forEach((p) => counter.add(p));
-    counter.takeReceptionReport();
-
-    // Act: 3000 より古い 1 個が遅れて届き、元の番号が続く
-    const reported = lossOfEachReport(counter, [2000, 10001]);
-
-    // Assert: 続きが届いた時点で、損失が 1 個減る
-    expect(reported).toEqual([
-      [0, 8990],
-      [0, 8989],
-    ]);
-  });
-
-  test("new keys before a restart is confirmed keep both positions", () => {
-    // Arrange: 最初の報告を済ませる
-    const counter = reportedAt1009();
-
-    // Act: 再開の 1 個目の後に鍵が入れ替わり、別の番号から続く
-    const before = lossOfEachReport(counter, [40000]);
+    // Act: 鍵が入れ替わり、106 と 107 が届く
     counter.restart();
-    const after = lossOfEachReport(counter, [5, 7]);
+    createRtpPackets(2, 106).forEach((p) => counter.add(p));
 
-    // Assert: 鍵の前後の packet は損失にならず、6 の損失は隠れない
-    expect(before).toEqual([[0, 0]]);
-    expect(after).toEqual([
-      [0, 0],
-      [128, 1],
-    ]);
+    // Assert: 101 から 105 は、送られなかった番号と区別できないので数えない
+    expect(counter.takeReceptionReport()).toMatchObject({
+      fractionLost: 0,
+      packetsLost: 0,
+      highestSequence: 107,
+    });
   });
 
   test.each([5000, 20050, 30000])(
@@ -360,8 +347,10 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     const counter = new StreamStatistics(8000);
     createRtpPackets(1, 5000).forEach((p) => counter.add(p));
 
-    // Act: 3000 個前から連続する 10 個が遅れて届く
-    createRtpPackets(10, 2000).forEach((p) => counter.add(p));
+    // Act: SRTP の replay window の端から連続する 10 個が遅れて届く
+    createRtpPackets(10, 5000 - (SRTP_REPLAY_WINDOW_SIZE - 1)).forEach((p) =>
+      counter.add(p),
+    );
 
     // Assert: 最大番号は戻らず、一周にも数えない
     expect(counter.takeReceptionReport().highestSequence).toBe(5000);

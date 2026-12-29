@@ -133,6 +133,27 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
     ).toEqual(ssrcs);
   });
 
+  test("SRTP の鍵が入れ替わったら、番号が続いていても間の番号を NACK も損失計上もしない", () => {
+    // Arrange: 95 から 100 を受信する
+    const { receiver, dtls } = createVideoReceiver({ nack: true });
+    dtls.srtp = {} as typeof dtls.srtp;
+    const receive = (sequenceNumber: number) =>
+      receiver.handleRtpBySsrc(createMediaRtpPacket({ sequenceNumber }), {});
+    for (let seq = 95; seq <= 100; seq++) receive(seq);
+
+    // Act: 相手が DTLS を張り直し、106 と 107 が届く
+    dtls.srtp = {} as typeof dtls.srtp;
+    receive(106);
+    receive(107);
+    const { lostSeqNumbers } = getReceiverNack(receiver);
+    const [{ reports }] = (receiver as any).buildReceiverReports();
+    receiver.stop();
+
+    // Assert: 古い鍵の 101 から 105 は再送されても復号できない
+    expect(lostSeqNumbers).toEqual([]);
+    expect(reports[0]).toMatchObject({ packetsLost: 0, fractionLost: 0 });
+  });
+
   test("SRTP の鍵が入れ替わったら、後ろの番号からの再開でも欠落を NACK する", () => {
     // Arrange: 20000 と 20002 を受信し、20001 が欠落している
     const { receiver, dtls } = createVideoReceiver({ nack: true });

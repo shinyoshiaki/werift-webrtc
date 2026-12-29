@@ -42,13 +42,15 @@ import {
  *   sequence space, late packets, duplicates, new keys and restarted sequence
  *   numbers) the reports list every stream once, at most 31 per packet, and
  *   their loss and sequence fields equal the model of the packets SRTP
- *   delivered. The cumulative loss never exceeds the packets really lost, the
+ *   delivered. The cumulative loss never exceeds the packets really lost
+ *   (unless a stream went back with the same keys and caught up again), the
  *   highest sequence number never goes back, and the jitter stays within the
  *   noise of the arrival times;
- * - when the sender restarts its numbers, with new or the same keys, and a
- *   report is built at any position, every report states exactly the loss known
- *   from the numbers really sent: nothing for a run without loss, not even in
- *   one interval, and no real loss before or after the restart is hidden;
+ * - when the sender restarts its numbers, with new or the same keys, and
+ *   packets overtake each other or a report is built at any position, every
+ *   report states exactly the loss known from the numbers really sent: nothing
+ *   for a run without loss, and no real loss before or after the restart is
+ *   hidden. Going back with the same keys never passes SRTP and changes nothing;
  * - DLSR is the time since the last Sender Report, whatever the system clock
  *   is corrected to.
  *
@@ -73,8 +75,8 @@ class ReportModel {
   private expected = 0;
   private received = 0;
   private highest = 0;
-  /** 最大番号からも互いにも近くない、まだ再開と確定していない packet */
-  private far?: { first: number; last: number; received: number };
+  /** 今の位置で届いた最小の番号 */
+  private lowest = 0;
   private newKeys = false;
   private prior = { expected: 0, received: 0 };
 
@@ -87,49 +89,37 @@ class ReportModel {
     this.received++;
     const ahead = (seq - (this.highest & 0xffff) + 0x10000) & 0xffff;
     if (this.received === 1) {
-      this.highest = seq;
+      this.highest = this.lowest = seq;
       this.expected = 1;
       return "ahead";
     }
-    let moved = this.newKeys;
+    const forward = ahead > 0 && ahead <= MAX_FORWARD_STEP;
+    const late = ahead === 0 || 0x10000 - ahead <= MAX_LATE;
+    const moved = this.newKeys || (!forward && !late);
     this.newKeys = false;
     if (moved) {
-      this.expected += 1 + this.farSpan();
-    } else if (ahead > 0 && ahead <= MAX_FORWARD_STEP + 1) {
-      // 前進: 間の番号は損失
-      this.expected += ahead;
-    } else if (ahead === 0 || 0x10000 - ahead <= MAX_LATE) {
-      return "behind";
-    } else if (this.far && seq === ((this.far.last + 1) & 0xffff)) {
-      moved = true;
-      this.expected += this.farSpan() + 1;
-    } else {
-      const { far } = this;
-      const fromFirst = far ? ((seq - far.first) << 16) >> 16 : 0;
-      const fromLast = far ? ((seq - far.last) << 16) >> 16 : 0;
-      if (far && Math.abs(fromLast) <= MAX_LATE) {
-        if (fromFirst < 0) far.first = seq;
-        if (fromLast > 0) far.last = seq;
-        far.received++;
-      } else {
-        this.far = { first: seq, last: seq, received: 1 };
-      }
-      return "behind";
+      this.expected++;
+      this.highest += ahead;
+      this.lowest = this.highest;
+      return "moved";
     }
-    this.far = undefined;
-    this.highest += ahead;
-    return moved ? "moved" : "ahead";
-  }
-
-  /** 確定していない packet が占める番号の数 */
-  private farSpan() {
-    if (!this.far) return 0;
-    return ((this.far.last - this.far.first) & 0xffff) + 1;
+    if (forward) {
+      // 間の番号は損失
+      this.expected += ahead;
+      this.highest += ahead;
+      return "ahead";
+    }
+    const behind = this.highest - (ahead === 0 ? 0 : 0x10000 - ahead);
+    if (behind < this.lowest) {
+      // 位置の 1 個目より前に送られ、追い越されたもの
+      this.expected += this.lowest - behind;
+      this.lowest = behind;
+    }
+    return "behind";
   }
 
   report() {
-    // 確定していない packet は、期待にも受信にもまだ数えない
-    const received = this.received - (this.far?.received ?? 0);
+    const { received } = this;
     const interval = this.expected - this.prior.expected;
     const lost = interval - (received - this.prior.received);
     this.prior = { expected: this.expected, received };
@@ -148,51 +138,34 @@ class ReportModel {
 
 /**
  * 送信側が実際に送った番号から数える損失の正解。受信側の判定 (距離のしきい値) は
- * 使わない。run は、鍵が変わった直後か、届いた最大番号の次が届いたときに確定する。
- * 確定するまで、その run は期待にも受信にも数えない。
+ * 使わず、どの packet がどの run かを知っている。run ごとに、届いた最小から最大
+ * までの番号のうち、まだ届いていないものが損失。
  */
 class SentRuns {
-  private known = { expected: 0, received: 0 };
+  private readonly runs: { low: number; high: number; received: number }[] = [];
   private prior = { expected: 0, received: 0 };
-  private pending?: { first: number; last: number; received: number };
-  private last = 0;
 
-  /** 鍵が変わったら、前の run はもう続かない */
-  settle() {
-    if (!this.pending) return;
-    const { first, last, received } = this.pending;
-    this.known.expected += last - first + 1;
-    this.known.received += received;
-    this.last = last;
-    this.pending = undefined;
-  }
-
-  deliver(seq: number, start: boolean, newKeys: boolean) {
-    if (start) {
-      this.settle();
-      this.pending = { first: seq, last: seq, received: 1 };
-      if (newKeys) this.settle();
-    } else if (this.pending) {
-      const confirmed = seq === this.pending.last + 1;
-      this.pending.last = seq;
-      this.pending.received++;
-      if (confirmed) this.settle();
-    } else {
-      this.known.expected += seq - this.last;
-      this.known.received++;
-      this.last = seq;
+  deliver(seq: number, first: boolean) {
+    if (first) {
+      this.runs.push({ low: seq, high: seq, received: 1 });
+      return;
     }
-  }
-
-  get waiting() {
-    return this.pending !== undefined;
+    const run = this.runs.at(-1)!;
+    run.low = Math.min(run.low, seq);
+    run.high = Math.max(run.high, seq);
+    run.received++;
   }
 
   report() {
-    const { expected, received } = this.known;
+    let expected = 0;
+    let received = 0;
+    for (const run of this.runs) {
+      expected += run.high - run.low + 1;
+      received += run.received;
+    }
     const interval = expected - this.prior.expected;
     const lost = interval - (received - this.prior.received);
-    this.prior = { ...this.known };
+    this.prior = { expected, received };
     return {
       fractionLost: lost > 0 ? Math.floor((lost * 256) / interval) : 0,
       packetsLost: expected - received,
@@ -219,7 +192,26 @@ function createSrtpPath(rng: SeededRandom) {
     };
   };
   let session = newSession();
+  const seal = ({ payload, header }: RtpPacket) =>
+    session.sender.encrypt(payload, header);
+  /** 受信側の SRTP が捨てたら undefined */
+  const open = (wire: Buffer) => {
+    try {
+      return session.receiver.decryptPacket(wire);
+    } catch (error) {
+      // 長い欠落の後は、受信側が推定する ROC が送信側と違うことがある
+      if (
+        error instanceof SrtpReplayError ||
+        error instanceof SrtpAuthenticationError
+      ) {
+        return undefined;
+      }
+      throw error;
+    }
+  };
   return {
+    seal,
+    open,
     get receiver() {
       return session.receiver;
     },
@@ -228,8 +220,6 @@ function createSrtpPath(rng: SeededRandom) {
     },
     /** 暗号化して復号する。受信側の SRTP が捨てたら undefined */
     deliver(packet: RtpPacket, lost: number) {
-      const seal = ({ payload, header }: RtpPacket) =>
-        session.sender.encrypt(payload, header);
       // 長い欠落の間も送信側は送っているので、その ROC を進める
       const { ssrc, sequenceNumber } = packet.header;
       for (let back = lost; back > MAX_FORWARD_STEP; ) {
@@ -241,19 +231,7 @@ function createSrtpPath(rng: SeededRandom) {
           }),
         );
       }
-      const wire = seal(packet);
-      try {
-        return session.receiver.decryptPacket(wire);
-      } catch (error) {
-        // 長い欠落の後は、受信側が推定する ROC が送信側と違うことがある
-        if (
-          error instanceof SrtpReplayError ||
-          error instanceof SrtpAuthenticationError
-        ) {
-          return undefined;
-        }
-        throw error;
-      }
+      return open(seal(packet));
     },
   };
 }
@@ -277,10 +255,11 @@ describe("the receiver report (property)", propertyOptions(), () => {
     "restart behind with new keys": 0,
     "restart ahead with new keys": 0,
     "restart with the same keys": 0,
-    "report before a restart is confirmed": 0,
-    "report before a restart is confirmed, after a real loss": 0,
-    "new keys before a restart is confirmed": 0,
-    "loss inside a restart that is not confirmed": 0,
+    "loss after a restart": 0,
+    "first packet of a restart overtaken with new keys": 0,
+    "first packet of a restart overtaken with the same keys": 0,
+    "numbers skipped with new keys that continue": 0,
+    "restart behind with the same keys": 0,
   };
 
   test.each(cases)(
@@ -308,6 +287,9 @@ describe("the receiver report (property)", propertyOptions(), () => {
       // SRTP が再開直後を捨て、後の packet が普通の前進に見えた stream。
       // timestamp の跳びが jitter に入るのは避けられない
       const hiddenRestart = new Set<number>();
+      // 同じ鍵で後ろへ戻り、番号が追いついて replay window に入った stream。
+      // window の中でまだ届いていない番号は、届くまで損失に見える
+      const caughtUp = new Set<number>();
 
       try {
         stream.forEach((step, i) => {
@@ -343,6 +325,8 @@ describe("the receiver report (property)", propertyOptions(), () => {
             if (unseenRestart.has(ssrc) && moved !== "behind") {
               unseenRestart.delete(ssrc);
               if (moved === "ahead") hiddenRestart.add(ssrc);
+            } else if (unseenRestart.has(ssrc)) {
+              caughtUp.add(ssrc);
             }
             if (rekeyed.delete(ssrc)) {
               const ahead = (seq - behind.get(ssrc)!) & 0xffff;
@@ -382,9 +366,11 @@ describe("the receiver report (property)", propertyOptions(), () => {
           for (const block of blocks) {
             const at = `step ${i} ssrc ${block.ssrc}`;
             // Assert: 損失は実際に失った数を超えない (再開で跳んだ番号を含まない)
-            expect(block.packetsLost, at).toBeLessThanOrEqual(
-              lost.get(block.ssrc)!,
-            );
+            if (!caughtUp.has(block.ssrc)) {
+              expect(block.packetsLost, at).toBeLessThanOrEqual(
+                lost.get(block.ssrc)!,
+              );
+            }
             // Assert: 最大番号は後退しない
             expect(block.highestSequence, at).toBeGreaterThanOrEqual(
               highest.get(block.ssrc) ?? 0,
@@ -431,51 +417,62 @@ describe("the receiver report (property)", propertyOptions(), () => {
       const { receiver, dtls } = createVideoReceiver();
       dtls.srtp = path.receiver;
       const sent = new SentRuns();
-      let newKeys = true;
-      let lostBefore = 0;
+      let lastSent = 0;
 
       try {
         stream.forEach((step, i) => {
           if (step.kind === "rekey") {
             // Act: 両側の SRTP の鍵を入れ替える
-            if (sent.waiting) {
-              coverage["new keys before a restart is confirmed"]++;
-            }
             path.rekey();
             dtls.srtp = path.receiver;
-            newKeys = true;
             return;
           }
-          // Act: 送信し、失わない packet はすべて受信する
-          const packet = path.deliver(
-            createMediaRtpPacket({ sequenceNumber: step.seq }),
-            0,
-          );
-          if (step.lost) {
-            lostBefore++;
-            if (sent.waiting) {
-              coverage["loss inside a restart that is not confirmed"]++;
-            }
-          } else {
-            receiver.handleRtpBySsrc(packet!, {});
-            sent.deliver(step.seq, step.start, newKeys);
-            newKeys = false;
+          const { restart, arrivals } = step;
+          const skipped = step.sent[0] - lastSent - 1;
+          if (restart === "newKeys" && i > 0 && skipped > 0 && skipped < 20) {
+            coverage["numbers skipped with new keys that continue"]++;
           }
-          if (!step.report && i !== stream.length - 1) return;
-
-          // Act: Receiver Report を読み戻す
-          const [[block]] = readReports(receiver);
-
-          // Assert: 区間の損失率も累積の損失も、実際に失った番号と一致する
-          const { fractionLost, packetsLost } = block;
-          expect({ fractionLost, packetsLost }, `step ${i}`).toEqual(
-            sent.report(),
+          if (restart !== "behind") lastSent = step.sent.at(-1)!;
+          // Act: 送った順に暗号化し、届いた順に復号する
+          const wires = new Map(
+            step.sent.map((sequenceNumber) => [
+              sequenceNumber,
+              path.seal(createMediaRtpPacket({ sequenceNumber })),
+            ]),
           );
-          if (sent.waiting) {
-            coverage["report before a restart is confirmed"]++;
-            if (lostBefore > 0) {
+          arrivals.forEach(({ seq, report }, n) => {
+            const packet = path.open(wires.get(seq)!);
+            const at = `step ${i} packet ${n}`;
+            // Assert: 同じ鍵で後ろへ戻った packet だけを SRTP が捨てる
+            expect(packet === undefined, at).toBe(restart === "behind");
+            if (packet) {
+              receiver.handleRtpBySsrc(packet, {});
+              sent.deliver(seq, n === 0);
+            } else {
+              coverage["restart behind with the same keys"]++;
+            }
+            if (!report && (i < stream.length - 1 || n < arrivals.length - 1)) {
+              return;
+            }
+
+            // Act: Receiver Report を読み戻す
+            const [[block]] = readReports(receiver);
+
+            // Assert: 区間の損失率も累積の損失も、実際に失った番号と一致する
+            const { fractionLost, packetsLost, highestSequence } = block;
+            expect({ fractionLost, packetsLost }, at).toEqual(sent.report());
+            // Assert: 捨てられた packet は最大番号も動かさない
+            if (restart === "behind") {
+              expect(highestSequence & 0xffff, at).toBe(lastSent);
+            }
+            if (fractionLost > 0 && i > 0) coverage["loss after a restart"]++;
+          });
+          if (i > 0 && arrivals.some(({ seq }) => seq < arrivals[0].seq)) {
+            if (restart === "newKeys") {
+              coverage["first packet of a restart overtaken with new keys"]++;
+            } else if (restart === "ahead") {
               coverage[
-                "report before a restart is confirmed, after a real loss"
+                "first packet of a restart overtaken with the same keys"
               ]++;
             }
           }
