@@ -1,10 +1,10 @@
 import { describe, expect, type Mock, test, vi } from "vitest";
-import { PacketStatus } from "../../src";
+import { PacketStatus, TwccFeedbackAdapter } from "../../src";
 import {
   acquireTransportReceiverTWCC,
   ReceiverTWCC,
 } from "../../src/media/receiver/receiverTwcc";
-import { decodeTwccFeedback } from "./twccTestUtils";
+import { decodeTwccFeedback, twccSentInfo } from "./twccTestUtils";
 
 // 欠番の未受信報告・feedback 境界をまたぐ報告・16-bit wrap は tests/pbt/receiver の性質テストで確かめる。
 describe("ReceiverTWCC", () => {
@@ -290,21 +290,45 @@ describe("ReceiverTWCC", () => {
       rx.handleTWCC(restart + 1);
       (rx as any).sendTWCC();
 
-      // Assert: 前の分を先に報告し、再開後は欠落なしで報告する
+      // Assert: 前の分は新しい鍵では報告せず、再開後は欠落なしで報告する
       expect(
         sentFeedbacks(dtls).map((f) =>
           f.packetResults.map((r) => [r.sequenceNumber, r.received]),
         ),
       ).toEqual([
         [
-          [30000, true],
-          [30001, true],
-        ],
-        [
           [restart, true],
           [restart + 1, true],
         ],
       ]);
+    },
+  );
+
+  test.each(["次の RTP が届いてから", "RTP より先に周期送信で"])(
+    "SRTP の鍵が入れ替わったら、前の鍵で受けた番号を新しい相手の送信履歴に対応させない (%s)",
+    (timing) => {
+      // Arrange: 100 と 101 の報告を保留したまま鍵が入れ替わり、新しい相手も 100 と 101 を送った
+      const { rx, dtls } = makeReceiver();
+      const transport = dtls as { srtp?: object } & typeof dtls;
+      transport.srtp = {};
+      rx.handleTWCC(100);
+      rx.handleTWCC(101);
+      transport.srtp = {};
+      const peer = new TwccFeedbackAdapter(60_000);
+      peer.onSent(twccSentInfo(100, 1200, 0));
+      peer.onSent(twccSentInfo(101, 1200, 10));
+
+      // Act: 新しい相手の 101 だけが届く。周期送信が先に走ることもある
+      if (timing.includes("周期")) (rx as any).sendTWCC();
+      rx.handleTWCC(101);
+      (rx as any).sendTWCC();
+      const matched = sentFeedbacks(dtls).flatMap((f) =>
+        peer.onFeedback(f, 20),
+      );
+
+      // Assert: 101 だけが受信済みになり、100 は履歴に残る
+      expect(matched.map((m) => [m.extSeq, m.received])).toEqual([[101, true]]);
+      expect(peer.size).toBe(1);
     },
   );
 

@@ -12,6 +12,7 @@ import {
   RTCRtpCodingParameters,
   RTCStatsReport,
   RTP_EXTENSION_URI,
+  type RtcpPacket,
   RtcpPacketConverter,
   type RtcpRrPacket,
   RtcpSenderInfo,
@@ -149,7 +150,7 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
     const [{ reports }] = (receiver as any).buildReceiverReports();
     receiver.stop();
 
-    // Assert: 古い鍵の 101 から 105 は再送されても復号できない
+    // Assert: 101 から 105 は、送られなかった番号と区別できない
     expect(lostSeqNumbers).toEqual([]);
     expect(reports[0]).toMatchObject({ packetsLost: 0, fractionLost: 0 });
   });
@@ -174,6 +175,77 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
     // Assert: 前の鍵の欠落は求めず、再開後の欠落だけを求める
     expect(lostSeqNumbers).toEqual([5001]);
   });
+
+  test("SRTP の鍵が入れ替わったら、RTP が届く前の周期送信でも前の鍵の状態を使わない", async () => {
+    // Arrange: 101 の欠落を NACK 中で、SR も受けている
+    vi.useFakeTimers();
+    const { receiver, dtls } = createVideoReceiver({ nack: true });
+    dtls.srtp = {} as typeof dtls.srtp;
+    const sent = vi.fn(async (_packets: RtcpPacket[]) => 0);
+    dtls.sendRtcp = sent;
+    for (const sequenceNumber of [100, 102]) {
+      receiver.handleRtpBySsrc(createMediaRtpPacket({ sequenceNumber }), {});
+    }
+    const senderReport = (seconds: number) =>
+      new RtcpSrPacket({
+        ssrc: 777,
+        senderInfo: new RtcpSenderInfo({
+          ntpTimestamp: BigInt(seconds) << 32n,
+          rtpTimestamp: 0,
+          packetCount: 0,
+          octetCount: 0,
+        }),
+      });
+    receiver.handleRtcpPacket(senderReport(1));
+
+    try {
+      // Act: NACK の周期より先に鍵が入れ替わり、その周期と RR の送信が来る
+      dtls.srtp = {} as typeof dtls.srtp;
+      await vi.advanceTimersByTimeAsync(20);
+      const [{ reports: early }] = (receiver as any).buildReceiverReports();
+
+      // Assert: 前の鍵の欠落は求めず、RR は前の SR の時刻を返さない
+      expect(sent).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(early[0]).toMatchObject({ lsr: 0, dlsr: 0 });
+
+      // Act: 新しい相手の SR が RTP より先に届く
+      dtls.srtp = {} as typeof dtls.srtp;
+      receiver.handleRtcpPacket(senderReport(2));
+      receiver.handleRtpBySsrc(createMediaRtpPacket({ sequenceNumber: 5 }), {});
+      const [{ reports }] = (receiver as any).buildReceiverReports();
+
+      // Assert: その SR は消えない
+      expect(reports[0].lsr).toBe(2 << 16);
+    } finally {
+      receiver.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  // 52770 は 20000 から番号空間のほぼ半分の位置で、前の番号を基準にすると前後が逆になる
+  test.each([5000, 52770])(
+    "SRTP の鍵が入れ替わったら、後ろの番号 (%i) の MID でも学習した SSRC を付け替えられる",
+    (start) => {
+      // Arrange: 20000 の MID で SSRC を学習している
+      const { receiver, dtls } = createVideoReceiver();
+      dtls.srtp = {} as typeof dtls.srtp;
+      receiver.bindFallbackSsrc(5, 96, { sequenceNumber: 20000, mid: true });
+
+      // Act: 鍵が入れ替わる前と後に、start の packet を調べる
+      const before = receiver.observeFallbackPacket(5, start)?.midMayUpdate;
+      dtls.srtp = {} as typeof dtls.srtp;
+      const after = receiver.observeFallbackPacket(5, start);
+      receiver.acceptFallbackPacket(5, after!.ext, true);
+      const older = receiver.observeFallbackPacket(5, start - 10)?.midMayUpdate;
+      receiver.stop();
+
+      // Assert: 同じ鍵の古い番号では付け替えず、新しい鍵では最初の番号から比べる
+      expect(before).toBe(false);
+      expect(after?.midMayUpdate).toBe(true);
+      expect(older).toBe(false);
+    },
+  );
 
   test("別の transport へ移っても、同じ番号の続きとして数える", () => {
     // Arrange: 100 を受信する

@@ -94,8 +94,8 @@ export type FallbackStream = {
   codec?: RTCRtpCodecParameters;
   /** Payload type of the packet that taught the SSRC (RED / media, as received). */
   payloadType: number;
-  /** Highest extended sequence number seen. */
-  highestExt: number;
+  /** Highest extended sequence number seen with the current SRTP keys. */
+  highestExt?: number;
   /**
    * Extended sequence number of the packet whose MID last set the mapping
    * (RFC 9143 section 9.2: an older packet's MID does not change it).
@@ -184,7 +184,7 @@ export class RTCRtpReceiver {
   private readonly droppedFidRtxSsrcs: number[] = [];
   private readonly rejectedSsrcs: number[] = [];
   private readonly nack = new NackHandler(this);
-  private readonly audioRedHandler = new RedHandler();
+  private audioRedHandler = new RedHandler();
 
   readonly type = "receiver";
   readonly uuid = randomUUID().toString();
@@ -222,7 +222,7 @@ export class RTCRtpReceiver {
   rtcpRunning = false;
   private rtcpCancel = new AbortController();
   private remoteStreams: { [ssrc: number]: StreamStatistics } = {};
-  /** SRTP session of the latest packet; another one means new keys. */
+  /** SRTP session the receive state belongs to; another one means new keys. */
   private srtpSession?: SrtpSession;
   private senderReportsReceivedBySsrc: { [ssrc: number]: number } = {};
   private remoteTimestampsBySsrc: { [ssrc: number]: number } = {};
@@ -283,17 +283,28 @@ export class RTCRtpReceiver {
 
   /**
    * After an SRTP re-key (the peer restarted DTLS) the peer may continue every
-   * SSRC from any sequence number: start the statistics and the NACK tracking
-   * from the next packet. `ReceiverTWCC` does the same for its own numbers.
+   * SSRC from any sequence number, and its clock may differ: whatever compares
+   * packets with earlier ones starts from the next packet, like in a new
+   * receiver. Only the totals of the statistics continue. Runs before anything
+   * reads or reports that state. `ReceiverTWCC` does the same for its own.
+   * @internal
    */
-  private followSrtpRekey() {
-    const { srtp } = this.dtlsTransport;
+  followSrtpRekey() {
+    const srtp = this.dtlsTransport?.srtp;
     if (srtp === this.srtpSession) return;
     const rekeyed = this.srtpSession !== undefined;
     this.srtpSession = srtp;
     if (!rekeyed) return;
     for (const stream of Object.values(this.remoteStreams)) stream.restart();
     for (const ssrc of this.nack.ssrcs) this.nack.forget(ssrc);
+    this.audioRedHandler = new RedHandler();
+    clearTable(this.probePaddingCompactBySsrc);
+    clearTable(this.lastSRtimestamp);
+    clearTable(this.receiveLastSRTimestamp);
+    for (const stream of this.fallbackStreams.values()) {
+      stream.highestExt = undefined;
+      stream.midUpdateExt = undefined;
+    }
   }
 
   /** Drop this receiver's reference to the transport-shared TWCC generator. */
@@ -417,7 +428,7 @@ export class RTCRtpReceiver {
       this.codecArray,
     );
     const stream: FallbackStream =
-      "highestExt" in from
+      "payloadType" in from
         ? { ...from, codec, payloadType }
         : {
             codec,
@@ -449,6 +460,7 @@ export class RTCRtpReceiver {
    * receiver that takes it, so an invalid packet moves nothing.
    */
   observeFallbackPacket(ssrc: number, sequenceNumber: number) {
+    this.followSrtpRekey();
     const stream = this.fallbackStreams.get(ssrc);
     if (!stream) return undefined;
     const ext = extendRtpSequence(sequenceNumber, stream.highestExt);
@@ -457,7 +469,10 @@ export class RTCRtpReceiver {
     return {
       ext,
       midMayUpdate,
-      stream: { ...stream, highestExt: Math.max(stream.highestExt, ext) },
+      stream: {
+        ...stream,
+        highestExt: Math.max(stream.highestExt ?? ext, ext),
+      },
     };
   }
 
@@ -469,7 +484,7 @@ export class RTCRtpReceiver {
   acceptFallbackPacket(ssrc: number, ext: number, ownMid: boolean) {
     const stream = this.fallbackStreams.get(ssrc);
     if (!stream) return;
-    if (ext > stream.highestExt) stream.highestExt = ext;
+    stream.highestExt = Math.max(stream.highestExt ?? ext, ext);
     if (ownMid) stream.midUpdateExt = ext;
   }
 
@@ -1014,6 +1029,7 @@ export class RTCRtpReceiver {
    * next loss interval.
    */
   private buildReceiverReports() {
+    this.followSrtpRekey();
     const reports = Object.entries(this.remoteStreams).map(([ssrc, stream]) => {
       let lastSRtimestamp = 0,
         delaySinceLastSR = 0;
@@ -1217,6 +1233,7 @@ export class RTCRtpReceiver {
   }
 
   handleRtcpPacket(packet: RtcpPacket) {
+    this.followSrtpRekey();
     switch (packet.type) {
       case RtcpSrPacket.type:
         {
@@ -1765,7 +1782,10 @@ export class RTCRtpReceiver {
     this.payloadTypeBySsrc[packet.header.ssrc] = mediaCodec.payloadType;
 
     if (track?.kind === "video" && hasFeedback(mediaCodec, "nack")) {
-      this.nack.addPacket(packet);
+      this.nack.addPacket(
+        packet,
+        receiveType === RtpReceivePacketType.retransmission,
+      );
     }
 
     if (track) {

@@ -52,6 +52,37 @@ describe("media/nack", () => {
     nack.close();
   });
 
+  test("最初の媒体より先に届いた RTX は基点にならず、受信済みとして要求しない", () => {
+    // Arrange
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+
+    // Act: 101 と 203 が RTX で先に届き、媒体は 201 から続いて 202 から 204 を飛ばす
+    nack.addPacket(packet(1, 101), true);
+    nack.addPacket(packet(1, 203), true);
+    nack.addPacket(packet(1, 201));
+    nack.addPacket(packet(1, 205));
+
+    // Assert: 102 から 200 も、受信済みの 203 も要求しない
+    expect(nack.lostSeqNumbersOf(1)).toEqual([202, 204]);
+    nack.close();
+  });
+
+  test("番号空間の半分を超えて先へ跳んだ媒体は、新しい位置から欠落を要求する", () => {
+    // Arrange: 1001 が欠落している
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+    nack.addPacket(packet(1, 1000));
+    nack.addPacket(packet(1, 1002));
+
+    // Act: 40000 へ跳び、40001 を失う。跳ぶ前の番号の RTX も届く
+    nack.addPacket(packet(1, 40000));
+    nack.addPacket(packet(1, 1001), true);
+    nack.addPacket(packet(1, 40002));
+
+    // Assert: 新しい位置の欠落だけを要求する
+    expect(nack.lostSeqNumbersOf(1)).toEqual([40001]);
+    nack.close();
+  });
+
   test("NACK は欠落した SSRC 宛てに送られ、復元で解消される", async () => {
     // Arrange
     vi.useFakeTimers();
@@ -278,6 +309,7 @@ describe("media/nack", () => {
 
 class MockRTCRtpReceiver {
   rtcpSsrc = 0;
+  followSrtpRekey() {}
   readonly nacks: GenericNack[] = [];
   dtlsTransport = {
     sendRtcp: async (packets: RtcpPacket[]) => {

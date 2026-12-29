@@ -132,7 +132,7 @@ export class ReceiverTWCC {
   private nextReportExt?: number;
   /** Highest extended TSN received (unwrap reference). */
   private highestRecvExt?: number;
-  /** SRTP session of the latest packet; another one means new keys. */
+  /** SRTP session the state belongs to; another one means new keys. */
   private srtpSession?: SrtpSession;
 
   /**
@@ -170,8 +170,9 @@ export class ReceiverTWCC {
 
   /**
    * After an SRTP re-key (the peer restarted DTLS) the peer may count from any
-   * TSN. Behind the cursor, its packets would not be reported until it caught
-   * up; ahead of it, the skipped numbers would be reported as lost.
+   * TSN: start from its next packet, like a new receiver. Pending packets are
+   * dropped, not reported: the feedback would be protected with the new keys,
+   * and the peer would match the old numbers against packets it sent since.
    */
   private followSrtpRekey() {
     const { srtp } = this.dtlsTransport;
@@ -179,7 +180,8 @@ export class ReceiverTWCC {
     const rekeyed = this.srtpSession !== undefined;
     this.srtpSession = srtp;
     if (!rekeyed) return;
-    this.sendTWCC();
+    this.extensionInfo = {};
+    this.pendingCount = 0;
     this.nextReportExt = undefined;
     this.highestRecvExt = undefined;
   }
@@ -210,6 +212,7 @@ export class ReceiverTWCC {
   }
 
   private sendTWCC() {
+    this.followSrtpRekey();
     const entries = Object.values(this.extensionInfo);
     this.extensionInfo = {};
     this.pendingCount = 0;
