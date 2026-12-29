@@ -30,6 +30,7 @@
     "chrome:sim": "vitest run --config ./simulations/vitest.sim.config.mts --browser.headless",
     "test:sim": "npm run install:browsers && npm run build && node simulations/run-sim.js",
     "test:sim:netns": "node simulations/netns/run-netns-sim.js",
+    "test:sim:netns:ice": "node simulations/netns/run-netns-sim.js in-container-ice.sh",
     "firefox:record": "node run-firefox.js",
     "firefox:ci": "node run-firefox.js --ci",
     "firefox:record:prune": "node firefox-runs-prune.js"

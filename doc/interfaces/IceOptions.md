@@ -239,6 +239,11 @@ falls back to the default.
 
 > `optional` **portRange?**: \[`number`, `number`\]
 
+UDP ports `[min, max]` the host, wildcard STUN and TURN/UDP sockets and
+the passive TCP listeners are bound within; any free port when unset.
+Agents may share a range. By default the IPv4 wildcard STUN socket is
+then opened only as a fallback, see [IceOptions.wildcardStunSocket](#wildcardstunsocket).
+
 ***
 
 ### renomination?
@@ -295,7 +300,8 @@ Without `interfaceAddresses`, each family with a STUN server also gets a
 UDP socket bound to the wildcard address that advertises no host
 candidate: the OS picks its route (a full-tunnel VPN, an interface the
 host sockets do not cover), and its server-reflexive candidates carry
-the related address `0.0.0.0` / `::`. The IPv4 wildcard socket queries
+the related address `0.0.0.0` / `::` (the IPv4 one may be
+only a fallback, see `wildcardStunSocket`). The IPv4 wildcard socket queries
 every server, the IPv6 one only the IPv6 literal servers. It checks only
 the remote candidates whose route leaves from an address no UDP host
 socket is bound to, so a peer on a covered path learns no
@@ -483,3 +489,34 @@ server-reflexive candidate unless a STUN server is set.
 ### useTcp
 
 > **useTcp**: `boolean`
+
+***
+
+### wildcardStunSocket?
+
+> `optional` **wildcardStunSocket?**: `"auto"` \| `"always"` \| `"fallback"`
+
+When the IPv4 wildcard STUN socket (see `stunServers`) is opened in
+addition to the host sockets. It has no effect on the IPv6 one.
+
+- `"auto"` (default): as `"fallback"` with `portRange`, as `"always"`
+  without it.
+- `"always"`: at every gathering, taking a port of the `portRange`.
+- `"fallback"`: only when the IPv4 UDP host sockets (kept by an ICE
+  restart or new) do not cover the route to the STUN / TURN servers: none
+  is bound, or the OS sends to the servers from an address without a host
+  socket (an excluded interface). Otherwise the host sockets query the
+  STUN servers and one socket (port) per agent is saved. An unknown route (no
+  server resolves or is routed) counts as covered. A covering host socket
+  that does not reach the STUN server is not replaced: the server is
+  reported as not reached (701).
+  It is also opened, until a pair is selected, for an IPv4 UDP remote
+  candidate routed from an address without a host socket. Known while
+  gathering (an answerer), the socket is gathered as usual. Added later,
+  it only sends checks and no candidate is signaled for it, so a peer
+  behind a NAT that drops packets from unknown addresses is not reached
+  before an ICE restart, which keeps the socket and signals its candidate.
+  A DNAT to another local address needs `"always"`.
+
+No value reaches such a peer when the path to it leaves through another
+public address than the path to the STUN server: use a TURN server.
