@@ -1,6 +1,7 @@
 import type { Address } from "../../../common/src";
 import { createTurnClient } from "../../src/turn/protocol";
 import {
+  allocateTwiceOnOnePort,
   createTestConnection,
   createTurnClientPair,
   exchangeOverTurnRequests,
@@ -173,6 +174,31 @@ describePion(
           await sender.close();
           await receiver.close();
         }
+      },
+      60_000,
+    );
+
+    test.each(["udp", "tcp"] as const)(
+      "%s: close() が Allocation を削除し、同じポートですぐ再 Allocate できる",
+      async (transport) => {
+        // Arrange: TCP は PION_TURN_TCP_PORT のサーバーを使う
+        if (transport === "tcp" && !pionTcpPort) return;
+
+        // Act: 同じ UDP ポート (TCP は接続ごとのポート) で Allocate と close を 2 回行う
+        const { deletions, ports, portRange } = await allocateTwiceOnOnePort(
+          {
+            address: [pionHost!, transport === "tcp" ? pionTcpPort : pionPort],
+            username: pionUsername,
+            password: pionPassword,
+          },
+          transport,
+        );
+
+        // Assert: Refresh(LIFETIME=0) が毎回成功し、2 回目も 437 にならない
+        expect(deletions).toEqual([["success"], ["success"]]);
+        expect(ports).toEqual(
+          transport === "udp" ? [portRange[0], portRange[0]] : [],
+        );
       },
       60_000,
     );

@@ -85,6 +85,30 @@ An Allocate answered with `300 (Try Alternate)` is retried against its
   Allocate, including the resolved IP of a configured host name, `too-many-redirects` beyond `maxAllocateRedirects` (default 3),
   or `unsupported-transport`).
 
+## Releasing the TURN allocation on close
+
+- `TurnProtocol.close()` (and so `Connection.close()` and an ICE restart,
+  which allocates afresh) deletes the allocation on the server with a
+  `Refresh` of `LIFETIME` 0 (RFC 8656 §8.1) before it closes the socket, over
+  UDP, TCP and TLS. The same local port can then allocate again at once
+  instead of getting 437 (Allocation Mismatch) or no answer.
+- It waits for the answer for 500 ms at most, a 438 (Stale Nonce) retry
+  included. An error response, a send error or a lost connection ends the
+  wait early. Several allocations are released in parallel, so
+  `Connection.close()` does not take longer with more TURN servers.
+- Refresh, permission and channel requests, relayed data and events stop as
+  soon as `close()` is called.
+- The deletion is best effort and never makes `close()` reject. If the
+  request or its answer is lost, or if `close()` runs before the Allocate
+  response was processed, the server may keep the allocation until its
+  lifetime ends. A server may also answer before it deletes: coturn 4.19.2
+  keeps rejecting the same 5-tuple with 437 for about one second after its
+  success response. ICE gathering then falls back to TCP as before.
+- With `portRange`, a TURN/UDP allocation of an ICE restart waits for the
+  previous allocation's release (500 ms at most), because that one still
+  occupies a port of the range. Host and server-reflexive candidates do not
+  wait.
+
 ## Connectivity check timing
 
 UDP connectivity checks (live and provisional checklists) are sent at a fixed

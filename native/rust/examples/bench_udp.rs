@@ -1,5 +1,5 @@
 //! Time per relayed packet of `UdpTurnServer` on loopback: the CPU time of the
-//! server's thread, so the client and the peer in this process do not count.
+//! worker threads, so the client and the peer in this process do not count.
 //!
 //! `cargo run --release --example bench_udp`. Prints the median of the rounds.
 
@@ -15,16 +15,20 @@ const ROUNDS: usize = 15;
 const PACKETS: usize = 3200;
 const PAYLOAD: [u8; 1200] = [7; 1200];
 
-/// CPU time of the thread whose name starts with `werift` in nanoseconds.
+/// CPU time of the worker threads in nanoseconds.
 fn server_cpu_time() -> u64 {
-    for task in std::fs::read_dir("/proc/self/task").unwrap() {
-        let task = task.unwrap().path();
-        let read = |name: &str| std::fs::read_to_string(task.join(name)).unwrap_or_default();
-        if read("comm").starts_with("werift") {
-            return read("schedstat").split(' ').next().unwrap().parse().unwrap();
-        }
-    }
-    panic!("no server thread");
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .map(|task| {
+            let task = task.unwrap().path();
+            let read = |name: &str| std::fs::read_to_string(task.join(name)).unwrap_or_default();
+            if read("comm").starts_with("werift") {
+                read("schedstat").split(' ').next().unwrap().parse().unwrap()
+            } else {
+                0
+            }
+        })
+        .sum()
 }
 
 fn main() {

@@ -657,7 +657,9 @@ export async function createLocalStunServer(host: string) {
 /**
  * Shared Arrange: a local TURN server. `credentials` replaces the default
  * test user; `authenticatedUsernames` records the username of every request
- * the server authenticated, in order.
+ * the server authenticated, in order, except the Refresh with LIFETIME 0
+ * that deletes a closed client's allocation: that one keeps the credential
+ * of the allocation and goes to `deletionUsernames`.
  */
 export async function createLocalTurnServer(
   host: string,
@@ -675,6 +677,7 @@ export async function createLocalTurnServer(
     [TURN_TEST_USERNAME]: TURN_TEST_PASSWORD,
   };
   const authenticatedUsernames: string[] = [];
+  const deletionUsernames: string[] = [];
   const server = new NodeTurnServer({
     host,
     port: 0,
@@ -693,7 +696,23 @@ export async function createLocalTurnServer(
     passwordAlgorithms: options.passwordAlgorithms,
   });
   await server.listen();
-  return Object.assign(server, { authenticatedUsernames });
+  const protocol = server.protocol as unknown as {
+    handleRefreshRequest: (
+      input: unknown,
+      message: Message,
+      now: number,
+    ) => unknown;
+  };
+  const handleRefreshRequest = protocol.handleRefreshRequest.bind(protocol);
+  protocol.handleRefreshRequest = (input, message, now) => {
+    const before = authenticatedUsernames.length;
+    const actions = handleRefreshRequest(input, message, now);
+    if (message.getAttributeValue("LIFETIME") === 0) {
+      deletionUsernames.push(...authenticatedUsernames.splice(before));
+    }
+    return actions;
+  };
+  return Object.assign(server, { authenticatedUsernames, deletionUsernames });
 }
 
 /**
@@ -5771,6 +5790,235 @@ export async function createLinkMonitorHarness(
     remoteTransports: [config.transport],
     selectDirectly: tcp,
   });
+}
+
+// --- TURN allocation release on close() (RFC 8656 §8) ---
+
+/** A Refresh request the observed TURN server received. */
+export type RefreshRequestRecord = {
+  transport: "udp" | "tcp" | "tls";
+  /** Requested LIFETIME; 0 deletes the allocation. */
+  lifetime?: number;
+  /** USERNAME; undefined for an unauthenticated request. */
+  username?: string;
+};
+
+/**
+ * Shared Arrange: a counting TURN server (see {@link createCountingTurnServer})
+ * on 127.0.0.1 that also records every Refresh and tells how many allocations
+ * it holds.
+ */
+export async function createReleaseObservedTurnServer(
+  options: Parameters<typeof createLocalTurnServer>[1] = {},
+) {
+  const server = await createCountingTurnServer("127.0.0.1", options);
+  const refreshRequests: RefreshRequestRecord[] = [];
+  const protocol = server.protocol as unknown as {
+    allocations: Map<string, unknown>;
+    handleRefreshRequest: (
+      input: { transport: RefreshRequestRecord["transport"] },
+      message: Message,
+      now: number,
+    ) => unknown;
+  };
+  const handleRefreshRequest = protocol.handleRefreshRequest.bind(protocol);
+  protocol.handleRefreshRequest = (input, message, now) => {
+    refreshRequests.push({
+      transport: input.transport,
+      lifetime: message.getAttributeValue("LIFETIME"),
+      username: message.getAttributeValue("USERNAME"),
+    });
+    return handleRefreshRequest(input, message, now);
+  };
+  return Object.assign(server, {
+    refreshRequests,
+    allocationCount: () => protocol.allocations.size,
+  });
+}
+
+/** An inclusive [min, max] range of `width` UDP ports that were free a moment ago. */
+export async function freePortRange(width: number): Promise<[number, number]> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const sockets: dgram.Socket[] = [];
+    const bind = (port: number) =>
+      new Promise<number>((resolve, reject) => {
+        const socket = dgram.createSocket("udp4");
+        sockets.push(socket);
+        socket.once("error", reject);
+        socket.bind(port, () => resolve(socket.address().port));
+      });
+    try {
+      const min = await bind(0);
+      for (let i = 1; i < width; i++) await bind(min + i);
+      return [min, min + width - 1];
+    } catch {
+      // A neighbour is in use (or above 65535): try another start.
+    } finally {
+      await Promise.all(
+        sockets.map(
+          (socket) =>
+            new Promise<void>((resolve) => socket.close(() => resolve())),
+        ),
+      );
+    }
+  }
+  throw new Error(`no ${width} adjacent free UDP ports`);
+}
+
+/** A UDP port range of width 1 (see {@link freePortRange}). */
+export const singlePortRange = () => freePortRange(1);
+
+/**
+ * Shared Arrange: a TURN server on 127.0.0.1 without authentication over UDP
+ * or TCP. `reply` decides the answer to each request (undefined: silent) and
+ * can be replaced while the test runs. `messages` are the STUN messages it
+ * received, `others` the remaining frames (ChannelData).
+ */
+export async function createScriptedTurnServer(
+  transport: "udp" | "tcp",
+  reply: (request: Message) => Buffer | undefined = (request) =>
+    createTurnSuccessResponse(request).bytes,
+) {
+  const messages: Message[] = [];
+  const others: Buffer[] = [];
+  const sockets = new Set<net.Socket>();
+  let sendToClient: (data: Buffer) => void = () => {};
+  const receive = (frame: Buffer, answer: (data: Buffer) => void) => {
+    sendToClient = answer;
+    const message = parseMessage(frame);
+    if (!message) {
+      others.push(frame);
+      return;
+    }
+    messages.push(message);
+    if (message.messageClass !== classes.REQUEST) return;
+    const response = server.reply(message);
+    if (response) answer(response);
+  };
+
+  let port: number;
+  let close: () => Promise<void>;
+  if (transport === "udp") {
+    const socket = dgram.createSocket("udp4");
+    socket.on("message", (data, rinfo) =>
+      receive(data, (answer) => socket.send(answer, rinfo.port, rinfo.address)),
+    );
+    await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
+    port = socket.address().port;
+    close = () => new Promise((resolve) => socket.close(() => resolve()));
+  } else {
+    const listener = net.createServer((socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+      socket.once("close", () => sockets.delete(socket));
+      let buffer: Buffer = Buffer.alloc(0);
+      socket.on("data", (data) => {
+        const { frames, rest } = splitTurnTcpFrames(
+          Buffer.concat([buffer, data]),
+        );
+        buffer = rest;
+        for (const frame of frames) {
+          receive(frame, (answer) => socket.write(answer));
+        }
+      });
+    });
+    await new Promise<void>((resolve) =>
+      listener.listen(0, "127.0.0.1", resolve),
+    );
+    port = (listener.address() as net.AddressInfo).port;
+    close = async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    };
+  }
+
+  const requestsOf = (method: methods) =>
+    messages.filter(
+      (message) =>
+        message.messageClass === classes.REQUEST &&
+        message.messageMethod === method,
+    );
+  const server = {
+    address: ["127.0.0.1", port] as Address,
+    messages,
+    others,
+    reply,
+    close,
+    requestsOf,
+    /** Refresh requests with LIFETIME 0, retransmissions included. */
+    releases: () =>
+      requestsOf(methods.REFRESH).filter(
+        (message) => message.getAttributeValue("LIFETIME") === 0,
+      ),
+    /** Send `data` to the client that sent the last message. */
+    sendToClient: (data: Buffer) => sendToClient(data),
+    /** Close every TCP connection. */
+    disconnect: () => {
+      for (const socket of sockets) socket.destroy();
+    },
+  };
+  return server;
+}
+
+/** Script of createScriptedTurnServer: only Allocate is answered. */
+export function answerAllocateOnly(request: Message) {
+  return request.messageMethod === methods.ALLOCATE
+    ? createTurnSuccessResponse(request).bytes
+    : undefined;
+}
+
+/** Distinct transactions among `requests` (retransmissions count once). */
+export function transactionCount(requests: Message[]) {
+  return new Set(requests.map((request) => request.transactionIdHex)).size;
+}
+
+/** A TURN client of `server`, allocated over `transport`. */
+export function allocateOn(
+  address: Address,
+  options: Parameters<typeof createTurnClient>[1] = {},
+) {
+  return createTurnClient(
+    { address, username: TURN_TEST_USERNAME, password: TURN_TEST_PASSWORD },
+    options,
+  );
+}
+
+/**
+ * Act: allocate on `server` from one fixed UDP port (an ephemeral one over
+ * TCP) and close, twice. Returns the outcome of each deletion Refresh and the
+ * local UDP ports. An allocation left behind rejects the second Allocate with
+ * 437; it is retried for `deletionGraceMs`, for a server that answers the
+ * deletion before it deletes.
+ */
+export async function allocateTwiceOnOnePort(
+  server: { address: Address; username: string; password: string },
+  transport: "udp" | "tcp",
+  { deletionGraceMs = 0 }: { deletionGraceMs?: number } = {},
+) {
+  const portRange = await singlePortRange();
+  const allocate = async (deadline: number) => {
+    for (;;) {
+      try {
+        return await createTurnClient(server, { transport, portRange });
+      } catch (error) {
+        const mismatch =
+          error instanceof TransactionFailed &&
+          error.response.getAttributeValue("ERROR-CODE")?.[0] === 437;
+        if (!mismatch || Date.now() >= deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  };
+  const deletions: ("success" | "error" | number)[][] = [];
+  const ports: number[] = [];
+  for (let i = 0; i < 2; i++) {
+    const turn = await allocate(Date.now() + deletionGraceMs);
+    if (transport === "udp") ports.push(turn.transport.address.port);
+    const recorded = recordTurnRequests(turn);
+    await turn.close();
+    deletions.push(recorded.attempts(methods.REFRESH));
+  }
+  return { deletions, ports, portRange };
 }
 
 /** The real timer, also while fake timers are installed. */

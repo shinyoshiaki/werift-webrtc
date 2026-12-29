@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { checkSansIo, repositoryRoot } from "./check.mjs";
+import { checkSansIo, hasMarker, repositoryRoot } from "./check.mjs";
 import {
   FULL_BARREL_ROOTS,
   NON_SANS_IO_IMPORT_PREFIX,
@@ -112,9 +112,18 @@ test("FULL_BARREL_ROOTS stays in sync with the common full barrel and Sans-I/O b
   const indexModules = directModules("packages/common/src/index.ts");
   const sansioModules = new Set(directModules("packages/common/src/sansio.ts"));
 
-  // Act: full barrel だけが直接 re-export するモジュールの root を求める
+  // マーカー付きのモジュール（crc32c）は、Sans-I/O barrel に入れていなくても、マーカーなしの原因にはならない
+  const isMarked = (name) =>
+    hasMarker(
+      readFileSync(
+        path.join(repositoryRoot, `packages/common/src/${name}.ts`),
+        "utf8",
+      ),
+    );
+
+  // Act: full barrel だけが直接 re-export する、マーカーなしのモジュールの root を求める
   const expectedRoots = indexModules
-    .filter((name) => name !== "sansio" && !sansioModules.has(name))
+    .filter((name) => !sansioModules.has(name) && !isMarked(name))
     .map((name) => `packages/common/src/${name}.ts`)
     .sort();
 

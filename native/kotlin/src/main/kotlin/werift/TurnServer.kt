@@ -16,10 +16,15 @@ import werift.ffi.TurnServerEvent
 import werift.ffi.TurnServerListener
 import werift.ffi.TurnServerStats
 import werift.ffi.UdpTurnServer
+import werift.ffi.WeriftException
+import werift.ffi.WorkerPoolConfig
+import werift.ffi.WorkerPoolStats
 
 /**
  * A TURN / STUN server on UDP. The sockets and the protocol run on a native
- * thread. Every member may be called from any thread, also after [close].
+ * thread, which servers share when there are more of them than
+ * [configureWorkerPool] allows threads. Every member may be called from any
+ * thread, also after [close].
  */
 class TurnServer private constructor(
     private val server: UdpTurnServer,
@@ -49,7 +54,7 @@ class TurnServer private constructor(
         unlessReleased { it.networkChanged() }
     }
 
-    /** Ends the native thread and closes its sockets, even when cancelled. */
+    /** Ends the server and closes its sockets, even when cancelled. */
     suspend fun stop(): Unit = withContext(NonCancellable + Dispatchers.IO) {
         unlessReleased { it.stop() }
     }
@@ -110,6 +115,23 @@ class TurnServer private constructor(
             }
         }
     }
+}
+
+/**
+ * Sets how many native threads the servers of this process share. Possible once,
+ * before the first server starts and before [workerPoolStats]; later it throws
+ * [WeriftException.InvalidConfig]. By default there are as many as the device has
+ * CPUs. The threads start on demand and stay until the process ends.
+ */
+fun configureWorkerPool(config: WorkerPoolConfig) {
+    NativeData.load()
+    werift.ffi.configureWorkerPool(config)
+}
+
+/** The native threads and how many servers they run. */
+fun workerPoolStats(): WorkerPoolStats {
+    NativeData.load()
+    return werift.ffi.workerPoolStats()
 }
 
 /** Runs [block] with a server that stops when the block returns, fails or is cancelled. */
