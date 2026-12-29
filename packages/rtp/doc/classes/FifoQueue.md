@@ -71,19 +71,11 @@ continues with the current front instead of jumping over live elements.
 
 ##### next
 
-> **next**: () => `object`
+> **next**: () => `IteratorResult`\<`T`, `undefined`\>
 
 ###### Returns
 
-`object`
-
-###### done
-
-> **done**: `boolean` = `true`
-
-###### value
-
-> **value**: `T`
+`IteratorResult`\<`T`, `undefined`\>
 
 #### Implementation of
 

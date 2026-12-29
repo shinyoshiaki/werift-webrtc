@@ -7,8 +7,8 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import {
-  CHUNK_BY_TYPE,
   type Chunk,
+  createChunk,
   DataChunk,
   ForwardTsnChunk,
   parsePacket,
@@ -69,9 +69,9 @@ function referenceParsePacket(data: Buffer): [number, number, number, Chunk[]] {
       throw new Error("SCTP chunk length exceeds packet");
     }
     const chunkBody = data.subarray(pos + 4, pos + chunkLength);
-    const ChunkClass = CHUNK_BY_TYPE[chunkType.toString()];
-    if (!ChunkClass) throw new Error("unknown");
-    chunks.push(new ChunkClass(chunkFlags, chunkBody));
+    const chunk = createChunk(chunkType, chunkFlags, chunkBody);
+    if (!chunk) throw new Error("unknown");
+    chunks.push(chunk);
     pos += chunkLength + padL(chunkLength);
   }
   return [sourcePort, destinationPort, verificationTag, chunks];

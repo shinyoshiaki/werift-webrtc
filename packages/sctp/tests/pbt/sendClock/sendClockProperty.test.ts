@@ -15,6 +15,7 @@ import {
 import {
   createMemoryTransportPair,
   findFlightSizeViolation,
+  internalsOf,
   settle,
 } from "../../utils";
 
@@ -130,7 +131,7 @@ describe("SCTP send clock (property)", propertyOptions(), () => {
       const mtu = random.chance(0.5) ? random.int(120, 400) : undefined;
       const client = SCTP.client(transports.client, 5000, { mtu });
       const server = SCTP.server(transports.server, 5000);
-      const internal = client as any;
+      const internal = internalsOf(client);
       const received: string[] = [];
       server.onReceive.subscribe((_stream, _ppId, data) => {
         received.push(`${data[0]}:${data.length}`);
@@ -206,7 +207,7 @@ describe("SCTP send clock (property)", propertyOptions(), () => {
           } else if (op === "time") {
             await vi.advanceTimersByTimeAsync(random.int(1, 80));
           } else if (op === "t3") {
-            if (internal.timer3Handle) {
+            if (internal.timer3At) {
               internal.timer3Cancel();
               internal.timer3Expired();
             }
@@ -231,7 +232,8 @@ describe("SCTP send clock (property)", propertyOptions(), () => {
             client.associationState === SCTP_STATE.ESTABLISHED &&
             internal.sentQueue.length === 0 &&
             internal.outboundQueue.length === 0 &&
-            (messages.length === 0 || (server as any).lastReceivedTsn === last)
+            (messages.length === 0 ||
+              internalsOf(server).lastReceivedTsn === last)
           ) {
             break;
           }
@@ -240,9 +242,10 @@ describe("SCTP send clock (property)", propertyOptions(), () => {
 
         // Assert: 破棄した TSN もすべて飛ばされ、受信側の累積 TSN が最後まで進む
         if (messages.length > 0) {
-          expect((server as any).lastReceivedTsn, at("cumulative TSN")).toBe(
-            last,
-          );
+          expect(
+            internalsOf(server).lastReceivedTsn,
+            at("cumulative TSN"),
+          ).toBe(last);
         }
         // Assert: 制限のないメッセージは 1 回ずつ、制限付きは多くても 1 回届く
         for (const { key, limited, tsns, result } of messages) {

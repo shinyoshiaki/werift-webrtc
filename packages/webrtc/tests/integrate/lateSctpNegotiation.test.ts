@@ -18,6 +18,7 @@ import {
   waitForChannelState,
   waitForSctpState,
   watchSctpRestart,
+  watchSentInits,
 } from "../negotiation/harness/negotiationTransactionUtils";
 
 const ESTABLISHED = 4;
@@ -154,6 +155,27 @@ describe("SCTP added by renegotiation after DTLS is connected", () => {
     }
   }, 15000);
 
+  test("the INIT counter sees a real start", async () => {
+    // Arrange: 未 start の association の送信を数える
+    const pair = await createUnstartedSctpPair();
+    const { local, remote } = pair;
+    try {
+      const sent = watchSentInits(local.sctp);
+      local.sctp.isServer = false;
+
+      // Act: client として開始する
+      const connected = local.sctp.stateChanged.connected.asPromise();
+      await local.sctp.start(remote.port);
+      await connected;
+
+      // Assert: INIT を数えられる (0 件の検査が空振りしていない)
+      expect(sent.inits).toBeGreaterThan(0);
+      sent.dispose();
+    } finally {
+      await pair.close();
+    }
+  }, 15000);
+
   test("connectSctp is idempotent on an ICE controlling association established passively", async () => {
     // Arrange: controlled 側を SCTP client として先に INIT させ、controlling 側は未 start のまま確立させる。
     const pair = await createUnstartedSctpPair();
@@ -166,7 +188,7 @@ describe("SCTP added by renegotiation after DTLS is connected", () => {
       manager.sctpRemotePort = remote.port;
       await local.sctp.stateChanged.connected.asPromise();
       expect(local.sctp.started).toBe(false);
-      const sendChunk = vi.spyOn(local.sctp, "sendChunk");
+      const sent = watchSentInits(local.sctp);
       let connecting = 0;
       local.sctp.stateChanged.connecting.subscribe(() => connecting++);
 
@@ -175,9 +197,7 @@ describe("SCTP added by renegotiation after DTLS is connected", () => {
       await manager.connectSctp();
 
       // Assert: INIT を送らず state も戻らない。
-      expect(
-        sendChunk.mock.calls.filter(([chunk]) => chunk.type === 1 /* INIT */),
-      ).toHaveLength(0);
+      expect(sent.inits).toBe(0);
       expect(connecting).toBe(0);
       expect(local.sctp.state).toBe("connected");
       expect(local.sctp.associationState).toBe(ESTABLISHED);

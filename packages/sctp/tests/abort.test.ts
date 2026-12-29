@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { SCTP_STATE } from "../src";
 import { AbortChunk, ErrorChunk } from "../src/chunk";
-import { createMockSctp, disposeMockSctp } from "./utils";
+import { createMockSctp, disposeMockSctp, internalsOf } from "./utils";
 
 describe("a received ABORT records its first error cause code", () => {
   test.each<[string, number[], number | null]>([
@@ -17,7 +17,7 @@ describe("a received ABORT records its first error cause code", () => {
       expect(sctp.peerAbortCauseCode).toBeUndefined();
 
       // Act: 相手から ABORT を受け取る
-      await (sctp as any).receiveChunk(abort);
+      await internalsOf(sctp).receiveChunk(abort);
 
       // Assert: association は閉じ、最初の原因コード（無ければ null）を保持する
       expect(sctp.associationState).toBe(SCTP_STATE.CLOSED);

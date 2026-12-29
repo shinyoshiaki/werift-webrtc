@@ -7,6 +7,7 @@ import {
   createMockSctp,
   disposeMockSctp,
   fireT3,
+  internalsOf,
   receiveSack,
   sentQueueOf,
   settle,
@@ -18,9 +19,9 @@ import {
  * end of the event-loop turn. Bundling with DATA is in bundling.test.ts.
  */
 describe("SACK frequency", () => {
-  /** SCTP_PACKET_SACKS in src/sctp.ts */
+  /** SCTP_PACKET_SACKS in src/association/receiver.ts */
   const PACKET_SACKS = 2000;
-  /** SCTP_PACKET_SACKS_AFTER_LOSS in src/sctp.ts */
+  /** SCTP_PACKET_SACKS_AFTER_LOSS in src/association/receiver.ts */
   const PACKET_SACKS_AFTER_LOSS = 200;
 
   afterEach(() => {
@@ -260,7 +261,7 @@ describe("SACK frequency", () => {
     await settle(1);
 
     // Assert: 予定は取り消され、SACK は送られない
-    expect(internal.sackAtTurnEnd).toBeUndefined();
+    expect(internal.sackAtTurnEnd).toBe(false);
     expect(sacks()).toEqual([]);
   });
 });
@@ -269,7 +270,7 @@ describe("slow start with a peer that acknowledges every second packet", () => {
   test("slow start grows cwnd by two packets per SACK, by one after a T3 expiry", async () => {
     // Arrange: cwnd を使い切ったまま送り続ける送信側
     const { sctp } = createMockSctp({ established: true });
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     const packet: number = internal.maxPayloadSize;
     internal.ssthresh = 1024 * 1024;
     /** 先頭 count 件を累積 ACK し、cwnd の増分をパケット数で返す */

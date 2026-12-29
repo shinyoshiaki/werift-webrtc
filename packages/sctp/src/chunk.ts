@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // ID Value    Chunk Type
 // -----       ----------
 // 0          - Payload Data (DATA)
@@ -104,8 +106,6 @@ export class Chunk {
 }
 
 export class BaseInitChunk extends Chunk {
-  public flags: number;
-
   initiateTag: number;
   advertisedRwnd: number;
   outboundStreams: number;
@@ -115,7 +115,6 @@ export class BaseInitChunk extends Chunk {
 
   constructor(flags = 0, body?: Buffer) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.initiateTag = body.readUInt32BE(0);
@@ -170,15 +169,12 @@ export class ReConfigChunk extends BaseInitChunk {
 }
 
 export class ForwardTsnChunk extends Chunk {
-  public flags: number;
-
   static type = 192 as const;
   streams: [number, number][] = [];
   cumulativeTsn: number;
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.cumulativeTsn = body.readUInt32BE(0);
@@ -196,7 +192,7 @@ export class ForwardTsnChunk extends Chunk {
     return ForwardTsnChunk.type;
   }
 
-  set body(_: Buffer) {}
+  set body(_: Buffer | undefined) {}
 
   get body() {
     const body = Buffer.alloc(4);
@@ -214,8 +210,6 @@ export class ForwardTsnChunk extends Chunk {
 }
 
 export class DataChunk extends Chunk {
-  public flags: number;
-
   static type = 0 as const;
   get type() {
     return DataChunk.type;
@@ -252,7 +246,6 @@ export class DataChunk extends Chunk {
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
     if (body) {
       this.tsn = body.readUInt32BE(0);
       this.streamId = body.readUInt16BE(4);
@@ -310,12 +303,9 @@ export class CookieAckChunk extends Chunk {
 }
 
 export class BaseParamsChunk extends Chunk {
-  public flags: number;
-
   params: [number, Buffer][] = [];
   constructor(flags = 0, body: Buffer | undefined = undefined) {
     super(flags, body);
-    this.flags = flags;
     if (body) {
       this.params = decodeParams(body);
     }
@@ -358,10 +348,7 @@ export class ErrorChunk extends BaseParamsChunk {
 
   get descriptions() {
     return this.params.map(([code, body]) => {
-      const name = (Object.entries(ErrorChunk.CODE).find(
-        ([, num]) => num === code,
-      ) || [])[0];
-      return { name, body };
+      return { name: errorCauseName(code), body };
     });
   }
 }
@@ -407,8 +394,6 @@ export class ReconfigChunk extends BaseParamsChunk {
 }
 
 export class SackChunk extends Chunk {
-  public flags: number;
-
   static type = 3;
   get type() {
     return SackChunk.type;
@@ -421,7 +406,6 @@ export class SackChunk extends Chunk {
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.cumulativeTsn = body.readUInt32BE(0);
@@ -479,8 +463,6 @@ export class SackChunk extends Chunk {
 }
 
 export class ShutdownChunk extends Chunk {
-  public flags: number;
-
   static type = 7;
   get type() {
     return ShutdownChunk.type;
@@ -490,7 +472,6 @@ export class ShutdownChunk extends Chunk {
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.cumulativeTsn = body.readUInt32BE(0);
@@ -518,35 +499,82 @@ export class ShutdownCompleteChunk extends Chunk {
   }
 }
 
-const CHUNK_CLASSES: (typeof Chunk)[] = [
-  DataChunk,
-  InitChunk,
-  InitAckChunk,
-  SackChunk,
-  HeartbeatChunk,
-  HeartbeatAckChunk,
-  AbortChunk,
-  ShutdownChunk,
-  ShutdownAckChunk,
-  ErrorChunk,
-  CookieEchoChunk,
-  CookieAckChunk,
-  ShutdownCompleteChunk,
-  ReconfigChunk,
-  ForwardTsnChunk,
-];
+/** The chunk of `type` parsed from its body; undefined for an unknown type. */
+export function createChunk(
+  type: number,
+  flags: number,
+  body: Buffer | undefined,
+): Chunk | undefined {
+  // A switch, not a table of classes: scriptc has no lowering for a class
+  // used as a value whose subclasses redeclare the static `type`.
+  switch (type) {
+    case DataChunk.type:
+      return new DataChunk(flags, body);
+    case InitChunk.type:
+      return new InitChunk(flags, body);
+    case InitAckChunk.type:
+      return new InitAckChunk(flags, body);
+    case SackChunk.type:
+      return new SackChunk(flags, body);
+    case HeartbeatChunk.type:
+      return new HeartbeatChunk(flags, body);
+    case HeartbeatAckChunk.type:
+      return new HeartbeatAckChunk(flags, body);
+    case AbortChunk.type:
+      return new AbortChunk(flags, body);
+    case ShutdownChunk.type:
+      return new ShutdownChunk(flags, body);
+    case ShutdownAckChunk.type:
+      return new ShutdownAckChunk(flags, body);
+    case ErrorChunk.type:
+      return new ErrorChunk(flags, body);
+    case CookieEchoChunk.type:
+      return new CookieEchoChunk(flags, body);
+    case CookieAckChunk.type:
+      return new CookieAckChunk(flags, body);
+    case ShutdownCompleteChunk.type:
+      return new ShutdownCompleteChunk(flags, body);
+    case ReconfigChunk.type:
+      return new ReconfigChunk(flags, body);
+    case ForwardTsnChunk.type:
+      return new ForwardTsnChunk(flags, body);
+    default:
+      return undefined;
+  }
+}
 
-export const CHUNK_BY_TYPE = CHUNK_CLASSES.reduce(
-  (acc: { [key: string]: typeof Chunk }, cur) => {
-    acc[cur.type] = cur;
-    return acc;
-  },
-  {},
-);
-/** Numeric lookup for the receive hot path (avoids chunkType.toString()). */
-const CHUNK_BY_TYPE_BY_NUMBER: (typeof Chunk | undefined)[] = [];
-for (const chunkClass of CHUNK_CLASSES) {
-  CHUNK_BY_TYPE_BY_NUMBER[chunkClass.type] = chunkClass;
+/** Name of an error cause code (RFC 9260 §3.3.10) in {@link ErrorChunk.CODE}. */
+function errorCauseName(code: number): string | undefined {
+  switch (code) {
+    case ErrorChunk.CODE.InvalidStreamIdentifier:
+      return "InvalidStreamIdentifier";
+    case ErrorChunk.CODE.MissingMandatoryParameter:
+      return "MissingMandatoryParameter";
+    case ErrorChunk.CODE.StaleCookieError:
+      return "StaleCookieError";
+    case ErrorChunk.CODE.OutofResource:
+      return "OutofResource";
+    case ErrorChunk.CODE.UnresolvableAddress:
+      return "UnresolvableAddress";
+    case ErrorChunk.CODE.UnrecognizedChunkType:
+      return "UnrecognizedChunkType";
+    case ErrorChunk.CODE.InvalidMandatoryParameter:
+      return "InvalidMandatoryParameter";
+    case ErrorChunk.CODE.UnrecognizedParameters:
+      return "UnrecognizedParameters";
+    case ErrorChunk.CODE.NoUserData:
+      return "NoUserData";
+    case ErrorChunk.CODE.CookieReceivedWhileShuttingDown:
+      return "CookieReceivedWhileShuttingDown";
+    case ErrorChunk.CODE.RestartofanAssociationwithNewAddresses:
+      return "RestartofanAssociationwithNewAddresses";
+    case ErrorChunk.CODE.UserInitiatedAbort:
+      return "UserInitiatedAbort";
+    case ErrorChunk.CODE.ProtocolViolation:
+      return "ProtocolViolation";
+    default:
+      return undefined;
+  }
 }
 
 function padL(l: number) {
@@ -563,9 +591,7 @@ function encodeParams(params: [number, Buffer][]) {
     paramHeader.writeUInt16BE(type, 0);
     paramHeader.writeUInt16BE(length, 2);
     body = Buffer.concat([body, padding, paramHeader, value]);
-    padding = Buffer.concat(
-      [...Array(padL(length))].map(() => Buffer.from("\x00")),
-    );
+    padding = Buffer.alloc(padL(length));
   });
   return body;
 }
@@ -656,12 +682,9 @@ function decodePacket(data: Buffer, chunks: Chunk[]): number {
       chunks.push(chunk);
     } else {
       const chunkBody = data.subarray(pos + 4, pos + chunkLength);
-      const ChunkClass = CHUNK_BY_TYPE_BY_NUMBER[chunkType];
-      if (ChunkClass) {
-        chunks.push(new ChunkClass(chunkFlags, chunkBody));
-      } else {
-        throw new Error("unknown");
-      }
+      const chunk = createChunk(chunkType, chunkFlags, chunkBody);
+      if (!chunk) throw new Error("unknown");
+      chunks.push(chunk);
     }
     pos += chunkLength + padL(chunkLength);
   }

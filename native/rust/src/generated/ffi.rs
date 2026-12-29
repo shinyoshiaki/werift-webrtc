@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_void};
 
-pub const SCHEMA_HASH: &str = "1519efaf0f26626b";
+pub const SCHEMA_HASH: &str = "0811a8698fcd96a3";
 
 pub type SinkFn = unsafe extern "C" fn(ctx: *mut c_void, msg: *const u8, msg_len: usize, address: u64);
 
@@ -61,4 +61,24 @@ unsafe extern "C" {
     pub fn werift_srtp_plan_unprotect_rtcp(id: f64, packet: *const u8, packet_len: i64, out: *mut *const u8, out_len: *mut i64);
     /// Accepts an SRTCP packet that was authenticated and decrypted by its plan. Returns an SrtpStatus.
     pub fn werift_srtp_commit_unprotect_rtcp(id: f64, ssrc: u32, index: f64) -> f64;
+    /// Creates an SCTP association from an encoded SctpConfig. Returns its ID, or 0 on failure (see werift_last_error).
+    pub fn werift_sctp_new(config: *const u8, config_len: i64) -> f64;
+    /// Starts the association: the client sends INIT, the server waits for it. Returns 0 or a negative WERIFT_RESULT_* code, as the other inputs do.
+    pub fn werift_sctp_start(id: f64, now_ms: f64, remote_port: u32) -> f64;
+    /// An SCTP packet from the peer. A malformed one is dropped with an error output and WERIFT_RESULT_FAILED.
+    pub fn werift_sctp_packet(id: f64, now_ms: f64, packet: *const u8, packet_len: i64) -> f64;
+    /// Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP. A message queued before the association is connected is sent once it is. Empty data sends nothing: its sendResult is sent at once and the peer receives nothing.
+    pub fn werift_sctp_send(id: f64, now_ms: f64, stream_id: u32, ppid: u32, ordered: bool, lifetime_ms: f64, max_retransmits: f64, data: *const u8, data_len: i64) -> f64;
+    /// Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another. A message queued on such a stream before the peer agreed waits until then and arrives after the reset.
+    pub fn werift_sctp_reset_streams(id: f64, now_ms: f64, stream_ids: *const u8, stream_ids_len: i64) -> f64;
+    /// Does what is due at now_ms (see werift_sctp_poll_timeout).
+    pub fn werift_sctp_timer(id: f64, now_ms: f64) -> f64;
+    /// Takes the next output (an encoded SctpOutput); empty when there is none. A packet is built when it is taken, from the state at that moment, so call this until it is empty after every input, and act on an output before taking the next.
+    pub fn werift_sctp_poll_output(id: f64, out: *mut *const u8, out_len: *mut i64);
+    /// Time (same clock as now_ms) at which to call werift_sctp_timer, or a negative value when no timer is needed. A time that has passed means a SACK is owed: pass the packets that are already there first.
+    pub fn werift_sctp_poll_timeout(id: f64) -> f64;
+    /// Ends the association at once: an ABORT for the peer, a closed state, and discarded for every send that waits.
+    pub fn werift_sctp_abort(id: f64, now_ms: f64) -> f64;
+    /// Drops the association without telling the peer. An unknown ID is ignored.
+    pub fn werift_sctp_free(id: f64);
 }
