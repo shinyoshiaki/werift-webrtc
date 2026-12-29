@@ -6,6 +6,10 @@ import type { DeepSearchConfig } from "../../../packages/pbt/src/deep.ts";
 
 const config: DeepSearchConfig = {
   suites: {
+    sctpInterop: {
+      file: "tests/pbt/sctpInterop/sctpInteropProperty.test.mts",
+      prefix: "WERIFT_NATIVE_SCTP_INTEROP",
+    },
     turnAddress: {
       file: "tests/pbt/turnAddress/turnAddressProperty.test.mts",
       prefix: "WERIFT_NATIVE_TURN_ADDRESS",

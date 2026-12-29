@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-
+import { internalsOf } from "../../../sctp/tests/internals";
 import { collectChannelMessages } from "../utils";
 import {
   developSendError,
@@ -50,7 +50,7 @@ describe("DataChannel send snapshots binary input", () => {
   test("cwnd で待たせた送信は、送った後にビューや Buffer を書き換えても内容が変わらない", async () => {
     // Arrange: 接続済みのペアと、cwnd を 0 にして待たせる送信側
     const pair = await openChannelPair();
-    const sctp = pair.pc1.sctpTransport!.sctp as any;
+    const sctp = internalsOf(pair.pc1.sctpTransport!.sctp);
     const originalCwnd = sctp.cwnd;
     const received = collectChannelMessages(pair.remote, 2);
     const viewBacking = new Uint8Array([0, 10, 11, 12, 0]);
@@ -99,7 +99,7 @@ describe("DataChannel send snapshots binary input", () => {
       backing.fill(0xaa);
 
       // Act: T3 を発火して再送させる
-      const sctp = pair.pc1.sctpTransport!.sctp as any;
+      const sctp = internalsOf(pair.pc1.sctpTransport!.sctp);
       sctp.timer3Cancel();
       sctp.timer3Expired();
       const got = await received;

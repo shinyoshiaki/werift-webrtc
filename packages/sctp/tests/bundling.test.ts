@@ -24,6 +24,7 @@ import {
   expectFlightSizeInvariant,
   fireT3,
   flightSizeOf,
+  internalsOf,
   outboundQueueOf,
   receiveCookieAck,
   receiveCookieEcho,
@@ -78,7 +79,7 @@ describe("SCTP bundling of control chunks", () => {
         expect((packets()[0][0] as SackChunk).cumulativeTsn).toBe(101);
         // Assert: SACK の要求は消化済みで、遅延タイマーも残らない
         expect(internal.sackNeeded).toBe(false);
-        expect(internal.sackAtTurnEnd).toBeUndefined();
+        expect(internal.sackAtTurnEnd).toBe(false);
       } finally {
         await dispose();
       }
@@ -269,7 +270,7 @@ describe("SCTP bundling of control chunks", () => {
         expect(data.tsn).toBe(waiting.tsn);
         expect(request.lastTsn).toBe(waiting.tsn);
         // Assert: 要求を含むパケットを送った後に Re-configuration タイマーが動く
-        expect(internal.timerReconfigHandle).toBeDefined();
+        expect(internal.timerReconfigAt).toBeDefined();
 
         // Act: 要求を送った後で次のメッセージを送る
         void sctp.send(2, 51, Buffer.from("later"));
@@ -298,7 +299,7 @@ describe("SCTP bundling of control chunks", () => {
         await settle();
         const request = sctp.reconfigRequest!;
         expect(request).toBeDefined();
-        expect(internal.timerReconfigHandle).toBeDefined();
+        expect(internal.timerReconfigAt).toBeDefined();
 
         // Act: 送信が完了する前に相手の成功応答を受ける
         await inject(
@@ -310,11 +311,11 @@ describe("SCTP bundling of control chunks", () => {
 
         // Assert: 要求とタイマーは解除され、保留していた送信を完了しても再作成されない
         expect(sctp.reconfigRequest).toBeUndefined();
-        expect(internal.timerReconfigHandle).toBeUndefined();
+        expect(internal.timerReconfigAt).toBeUndefined();
         control.release();
         await transmitting;
         await settle();
-        expect(internal.timerReconfigHandle).toBeUndefined();
+        expect(internal.timerReconfigAt).toBeUndefined();
       } finally {
         await dispose();
       }
@@ -347,7 +348,7 @@ describe("SCTP bundling of control chunks", () => {
         await sctp.transmitReconfigRequest();
         const beforeRetransmit = packets().length;
         internal.timerReconfigCancel();
-        await internal.timerReconfigHandleExpired();
+        await internal.timerReconfigExpired();
 
         // Assert: タイマー再送も単独のパケット
         expect(typesOf(packets(beforeRetransmit))).toEqual([[RECONFIG]]);
@@ -455,7 +456,7 @@ describe("SCTP bundling of control chunks", () => {
         expect(echoPackets()).toHaveLength(1);
 
         // Act: T1 が満了して COOKIE ECHO を再送する
-        (sctp as any).timer1Expired();
+        internalsOf(sctp).timer1Expired();
         await settle();
 
         // Assert: 再送も最初と同じ DATA（同じ TSN）だけを同梱する
@@ -468,11 +469,11 @@ describe("SCTP bundling of control chunks", () => {
         expect(resentData.userData.toString()).toBe("early");
 
         // Act: COOKIE ACK を受ける
-        await (sctp as any).handleData(
+        await internalsOf(sctp).handleData(
           serializePacket(
             5001,
             5000,
-            (sctp as any).localVerificationTag,
+            internalsOf(sctp).localVerificationTag,
             new CookieAckChunk(),
           ),
         );
@@ -536,7 +537,7 @@ describe("SCTP bundling of control chunks", () => {
         ]);
 
         // Act: T1 が満了して COOKIE ECHO を再送する
-        (sctp as any).timer1Expired();
+        internalsOf(sctp).timer1Expired();
         await settle();
 
         // Assert: COOKIE ECHO は再送されるが、上限に達した DATA は再送されない
@@ -565,7 +566,7 @@ describe("SCTP bundling of control chunks", () => {
 
         // Act: COOKIE_ECHOED の間に T3 が満了し、続いて T1 が COOKIE ECHO と DATA を再送する
         await fireT3(sctp);
-        (sctp as any).timer1Expired();
+        internalsOf(sctp).timer1Expired();
         await settle();
 
         // Assert: 再送した DATA に対して T3 が動いている
@@ -573,7 +574,7 @@ describe("SCTP bundling of control chunks", () => {
           [COOKIE_ECHO, DATA],
           [COOKIE_ECHO, DATA],
         ]);
-        expect((sctp as any).timer3Handle).toBeDefined();
+        expect(internalsOf(sctp).timer3At).toBeDefined();
 
         // Act: COOKIE ACK を受ける
         await receiveCookieAck(sctp);
@@ -583,7 +584,7 @@ describe("SCTP bundling of control chunks", () => {
         expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
         expect(flightSizeOf(sctp)).toBeGreaterThan(0);
         expectFlightSizeInvariant(sctp);
-        expect((sctp as any).timer3Handle).toBeDefined();
+        expect(internalsOf(sctp).timer3At).toBeDefined();
 
         // Act: SACK が来ないまま T3 が満了する
         const before = control.sent.length;
@@ -596,7 +597,7 @@ describe("SCTP bundling of control chunks", () => {
           .filter((chunk): chunk is DataChunk => chunk instanceof DataChunk);
         expect(resent.map((chunk) => chunk.tsn)).toEqual([tsn]);
         expect(resent[0].userData.toString()).toBe("early");
-        expect((sctp as any).timer3Handle).toBeDefined();
+        expect(internalsOf(sctp).timer3At).toBeDefined();
         expectFlightSizeInvariant(sctp);
       } finally {
         await sctp.stop();
@@ -614,7 +615,7 @@ describe("SCTP bundling of control chunks", () => {
         await receiveInitAck(sctp);
         await settle();
         expect(sctp.associationState).toBe(SCTP_STATE.COOKIE_ECHOED);
-        (sctp as any).timer3Cancel();
+        internalsOf(sctp).timer3Cancel();
         expect(flightSizeOf(sctp)).toBeGreaterThan(0);
 
         // Act: 相手の COOKIE ECHO を受けて確立する
@@ -623,7 +624,7 @@ describe("SCTP bundling of control chunks", () => {
 
         // Assert: 飛行中の DATA に対して T3 が起動している
         expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
-        expect((sctp as any).timer3Handle).toBeDefined();
+        expect(internalsOf(sctp).timer3At).toBeDefined();
         expectFlightSizeInvariant(sctp);
       } finally {
         await sctp.stop();
@@ -639,8 +640,8 @@ describe("SCTP bundling of control chunks", () => {
         void sctp.send(1, 51, Buffer.from("early"));
         await receiveInitAck(sctp);
         await settle();
-        (sctp as any).timer3Cancel();
-        expect((sctp as any).timer3Handle).toBeUndefined();
+        internalsOf(sctp).timer3Cancel();
+        expect(internalsOf(sctp).timer3At).toBeUndefined();
         expect(flightSizeOf(sctp)).toBeGreaterThan(0);
 
         // Act: COOKIE ACK を受ける
@@ -649,7 +650,7 @@ describe("SCTP bundling of control chunks", () => {
 
         // Assert: 飛行中の DATA に対して T3 が起動している
         expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
-        expect((sctp as any).timer3Handle).toBeDefined();
+        expect(internalsOf(sctp).timer3At).toBeDefined();
       } finally {
         await sctp.stop();
       }
@@ -716,10 +717,11 @@ describe("SCTP bundling of control chunks", () => {
       sctp.stateChanged.connected.subscribe(() => {
         throw new Error("subscriber failed");
       });
-      const transmit = (sctp as any).transmit;
-      (sctp as any).transmit = async () => {
-        throw new Error("transmit failed");
-      };
+      const build = vi
+        .spyOn(internalsOf(sctp), "buildTransmissionPacket")
+        .mockImplementation(() => {
+          throw new Error("transmit failed");
+        });
       try {
         // Act: COOKIE ECHO を受ける
         // Assert: 購読者の例外がそのまま伝わり、接続状態は ESTABLISHED になる
@@ -728,7 +730,7 @@ describe("SCTP bundling of control chunks", () => {
         );
         expect(sctp.associationState).toBe(SCTP_STATE.ESTABLISHED);
       } finally {
-        (sctp as any).transmit = transmit;
+        build.mockRestore();
         await sctp.stop();
       }
     });
@@ -931,7 +933,7 @@ describe("SCTP bundling of control chunks", () => {
         expect(typesOf(packets())).toEqual([[SACK], [RECONFIG]]);
         expect((packets()[0][0] as SackChunk).cumulativeTsn).toBe(101);
         // Assert: 要求を送った後に Re-configuration タイマーが動き、要求は 1 つだけ
-        expect(internal.timerReconfigHandle).toBeDefined();
+        expect(internal.timerReconfigAt).toBeDefined();
         expect(internal.reconfigRequestWanted).toBe(false);
         expect(internal.sackNeeded).toBe(false);
       } finally {

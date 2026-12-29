@@ -12,10 +12,10 @@ export {
   DEFAULT_SCTP_MTU,
   dataChunkBookSize,
   maxPayloadSizeForMtu,
-  SCTP,
   SCTPSendPermissionRevokedError,
   SctpSendResult,
   validateSctpMtu,
 } from "./sctp";
+export { SCTP } from "./socket";
 export type { Transport } from "./transport";
 export { createUdpTransport, UdpTransport } from "./transport";

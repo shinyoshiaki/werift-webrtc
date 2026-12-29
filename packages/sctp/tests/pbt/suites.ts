@@ -11,6 +11,10 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 const config: DeepSearchConfig = {
   // 1 seed あたりの時間が長い順。
   suites: {
+    associationOps: {
+      file: "tests/pbt/associationOps/associationOpsProperty.test.ts",
+      prefix: "WERIFT_SCTP_ASSOCIATION_OPS",
+    },
     loss: {
       file: "tests/pbt/loss/lossProperty.test.ts",
       prefix: "WERIFT_SCTP_LOSS",
@@ -26,10 +30,6 @@ const config: DeepSearchConfig = {
     setup: {
       file: "tests/pbt/setup/setupProperty.test.ts",
       prefix: "WERIFT_SCTP_SETUP",
-    },
-    bundleOracle: {
-      file: "tests/pbt/bundleOracle/bundleOracleProperty.test.ts",
-      prefix: "WERIFT_SCTP_BUNDLE_ORACLE",
     },
     parser: {
       file: "tests/pbt/parser/parserProperty.test.ts",

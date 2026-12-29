@@ -2,7 +2,9 @@
 //! thread, and through the driver thread one by one and 32 at a time.
 //!
 //! `cargo run --release --example bench_turn`. Prints the median of the rounds.
-//! With the argument `ipv6`, the client and the peer have IPv6 addresses.
+//! With the argument `ipv6`, the client and the peer have IPv6 addresses; with
+//! `calling-thread`, only the first column is measured, which takes less than
+//! a second and so allows many runs (`npm run native:bench:layouts`).
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -17,11 +19,16 @@ const ROUNDS: usize = 15;
 const PACKETS: usize = 6400;
 const BATCH: usize = 32;
 
+fn has_argument(name: &str) -> bool {
+    std::env::args().skip(1).any(|argument| argument == name)
+}
+
 /// IP addresses of the client and the peer.
 fn ips() -> (&'static str, &'static str) {
-    match std::env::args().nth(1).as_deref() {
-        Some("ipv6") => ("2001:db8:0:1::10", "2001:db8:0:2::20"),
-        _ => ("192.0.2.10", "198.51.100.20"),
+    if has_argument("ipv6") {
+        ("2001:db8:0:1::10", "2001:db8:0:2::20")
+    } else {
+        ("192.0.2.10", "198.51.100.20")
     }
 }
 
@@ -121,6 +128,10 @@ fn main() {
                 black_box(&out);
             }
         });
+        if has_argument("calling-thread") {
+            println!("{name:<20} {direct:>16.3}");
+            continue;
+        }
         let mut one = Vec::new();
         driver_input.write(&mut one);
         let single = median(|| {
