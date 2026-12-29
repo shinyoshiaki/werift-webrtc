@@ -504,7 +504,11 @@ export class Connection implements IceConnection {
       this.emitCandidateError(stale, generation, server, failure, local),
     emitServerReached: (stale, generation, server) =>
       this.emitServerReached(stale, generation, server),
+    releaseTurn: (protocol) => this.releaseTurn(protocol),
+    turnReleased: () => this.turnReleased(),
   });
+  /** TURN allocations being released (see {@link Connection.releaseTurn}). */
+  private readonly releasingTurn = new Set<Promise<void>>();
   /**
    * Settles when the background server-reflexive queries of the current
    * generation end (see {@link Connection.waitForLocalCandidatesEnd}).
@@ -1191,9 +1195,8 @@ export class Connection implements IceConnection {
       (protocol) =>
         !previousTurn.includes(protocol) && !excluded.includes(protocol),
     );
-    void Promise.allSettled(
-      [...previousTurn, ...excluded].map((protocol) => protocol.close()),
-    );
+    void Promise.allSettled(excluded.map((protocol) => protocol.close()));
+    for (const protocol of previousTurn) void this.releaseTurn(protocol);
 
     // ICE restart keeps transport protocols; re-advertise their host candidates
     // with the new generation / ufrag before gathering additional addresses.
@@ -2527,13 +2530,15 @@ export class Connection implements IceConnection {
     this.gatherer.wildcardProtocols.clear();
     // One protocol that fails to close does not keep the others open, and
     // close() itself does not reject.
-    for (const protocol of [...this.protocols, ...pendingWildcards]) {
-      try {
-        await protocol.close?.();
-      } catch (error) {
-        log("failed to close protocol", protocol.type, error);
-      }
-    }
+    // They close in parallel: a TURN server that does not answer delays its
+    // own protocol only (TurnProtocol.close()).
+    await Promise.all(
+      [...this.protocols, ...pendingWildcards].map((protocol) =>
+        this.closeProtocol(protocol),
+      ),
+    );
+    // Allocations an earlier generation left are still being deleted.
+    while (this.releasingTurn.size > 0) await this.turnReleased();
 
     this.protocols = [];
     this.localCandidates = [];
@@ -2542,6 +2547,32 @@ export class Connection implements IceConnection {
     this.spedRuntime?.abort();
     this.spedRuntime = undefined;
     this.stunKeys.clear();
+  }
+
+  /** Close `protocol`; a failure is logged and does not reject. */
+  private async closeProtocol(protocol: Protocol) {
+    try {
+      await protocol.close?.();
+    } catch (error) {
+      log("failed to close protocol", protocol.type, error);
+    }
+  }
+
+  /**
+   * Close a TURN allocation that left (or never joined) the generation.
+   * `close()` and a relay gathering that needs its port wait for it.
+   */
+  private releaseTurn(protocol: Protocol): Promise<void> {
+    const release = this.closeProtocol(protocol).finally(() => {
+      this.releasingTurn.delete(release);
+    });
+    this.releasingTurn.add(release);
+    return release;
+  }
+
+  /** Resolves when the TURN allocations being released now are closed. */
+  private async turnReleased() {
+    await Promise.all(this.releasingTurn);
   }
 
   private setState(state: IceState) {
