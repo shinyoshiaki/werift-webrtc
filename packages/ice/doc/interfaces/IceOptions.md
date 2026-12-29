@@ -375,8 +375,11 @@ fails or times out does not stop the others. Gathering ends when the
 slowest allocation completes or fails (`turnConnectTimeout` bounds a
 TCP/TLS connection, the STUN transaction timeout an unanswered request).
 The allocation of a UDP server includes its TCP fallback, which follows
-the UDP failure; with `turnTcpFallbackDelayMs` it completes with the
-first of the two that succeeds.
+the UDP failure; with `turnTcpFallbackDelayMs` gathering waits for the
+first of the two that succeeds, and a UDP allocation that goes on beside
+TCP may add a relay candidate later, before end-of-candidates.
+Relay candidates rank by the transport used to reach the server: UDP
+above TCP above TLS.
 `turnTlsOptions`, `turnUdpFamily`, `turnConnectTimeout`,
 `turnTcpFallbackDelayMs`, `portRange` and `interfaceAddresses` apply to
 every TURN server.
@@ -401,16 +404,31 @@ the TCP fallback starts while UDP has not completed. Applies to the
 - `0`: UDP and TCP start together.
 - a positive value: UDP goes on beside TCP; UDP failing earlier starts
   TCP at once. `500` is recommended: an authenticated allocation takes at
-  least two round trips, so a delay below twice the round-trip time may
-  choose TCP although UDP works.
+  least two round trips, so a delay below twice the round-trip time
+  makes a TCP allocation although UDP works.
 
 A negative or non-finite value, or one above 2147483647, counts as
-`undefined`. The first allocation that succeeds gives the server's only
-relay candidate and the other attempt is cancelled. Gathering does not
-return to UDP after TCP was chosen, so a slow UDP path may be relayed
-over TCP until the next ICE restart. An attempt that allocated all the
-same is deleted on the server; one cancelled before its Allocate response
-was processed may stay there until its lifetime ends (600 s requested).
+`undefined`.
+
+- UDP succeeds first: it gives the server's only relay candidate and TCP
+  is cancelled.
+- TCP succeeds first: its relay candidate is used at once and UDP goes
+  on. `gatherCandidates()` does not wait for it, but end-of-candidates
+  does (about 6.4 s where UDP is not answered). When UDP succeeds too, it
+  adds a second relay candidate with a higher priority, and a selection
+  that may still be replaced moves to it. The server then holds two
+  allocations until the agent closes or restarts: the TCP one stays as a
+  failover backup.
+
+The connection stays on TCP when the controlling agent does not replace
+its selection (`nomination: "regular"` or a peer that nominates once), or
+when either agent is ICE-lite. With `nomination: "regular"` on this agent
+the first allocation that succeeds is the only one, and the other attempt
+is cancelled.
+
+A cancelled attempt that allocated all the same is deleted on the server;
+one cancelled before its Allocate response was processed may stay there
+until its lifetime ends (600 s requested).
 
 A UDP entry gets no fallback while `turnServers` also has a
 `transport: "tcp"` entry of the same address (compared as text),
@@ -419,7 +437,8 @@ gathering waits for both.
 
 #### See
 
-tests/ice/turn-tcp-fallback-delay.test.ts
+ - tests/ice/turn-tcp-fallback-delay.test.ts
+ - tests/ice/turn-tcp-then-udp.test.ts
 
 ***
 

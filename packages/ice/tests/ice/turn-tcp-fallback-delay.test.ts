@@ -28,7 +28,8 @@ const REFUSE = { mode: "refuse" } as const;
 
 /**
  * `IceOptions.turnTcpFallbackDelayMs`: when the TCP fallback of a TURN/UDP
- * server starts, and which allocation is kept.
+ * server starts, and which allocation is used first. What follows a relay over
+ * TCP is in turn-tcp-then-udp.test.ts.
  */
 describe("TURN TCP fallback delay", () => {
   // UDP の失敗 (約 6.4 秒) を待つ試験。互いに独立なので並行に実行する。
@@ -219,7 +220,8 @@ describe("TURN TCP fallback delay", () => {
             delayMs - 5,
           );
           expect(endedAt - startedAt).toBeLessThan(UDP_FAILURE_MS / 2);
-          expect(connection.localCandidatesEnd).toBe(true);
+          // Assert: UDP は続いているので end-of-candidates はまだ来ない
+          expect(connection.localCandidatesEnd).toBe(false);
           expect(localRelayCandidates(connection)).toHaveLength(1);
           expect(errors).toEqual([]);
           // Assert: ICE restart の照合に使う設定値は "udp" のまま
@@ -227,10 +229,10 @@ describe("TURN TCP fallback delay", () => {
           expect(allocation.turn.transport.type).toBe("tcp");
           expect(allocation.configuredTransport).toBe("udp");
 
-          // Assert: 負けた UDP は再送を続けない
+          // Assert: UDP は TCP の成功後も再送を続ける
           const sent = gate.datagrams.length;
           await delay(900);
-          expect(gate.datagrams).toHaveLength(sent);
+          expect(gate.datagrams.length).toBeGreaterThan(sent);
         } finally {
           await connection.close();
           await gate.close();
@@ -295,7 +297,7 @@ describe("TURN TCP fallback delay", () => {
       },
     );
 
-    test("both succeed at the same time: one allocation is kept, the other closed", async () => {
+    test("both succeed at the same time: what is not kept is closed, and both are kept only when TCP was first", async () => {
       // Arrange: 両方の認証済み Allocate を止め、作られた TURN client と close を記録する
       const gate = await createTurnGate({
         udp: PASS,
@@ -315,16 +317,19 @@ describe("TURN TCP fallback delay", () => {
         await gathering;
         await processErrors.flush();
 
-        // Assert: 2 つの client のうち 1 つだけを保持し、もう一方は close 済み
+        // Assert: UDP が先なら UDP だけ、TCP が先なら両方を保持する
         const clients = made.mock.contexts as TurnProtocol[];
         expect(clients).toHaveLength(2);
-        const allocations = turnAllocations(connection);
-        expect(allocations).toHaveLength(1);
-        const loser = clients.filter((turn) => turn !== allocations[0].turn);
-        expect(loser).toHaveLength(1);
-        expect(new Set(closed.mock.contexts)).toEqual(new Set(loser));
-        expect(loser[0].transport.closed).toBe(true);
-        expect(localRelayCandidates(connection)).toHaveLength(1);
+        await waitUntil(() => connection.localCandidatesEnd, 1_000);
+        const kept = turnAllocations(connection).map(({ turn }) => turn);
+        expect([["udp"], ["tcp", "udp"]]).toContainEqual(
+          kept.map(({ transport }) => transport.type),
+        );
+        // Assert: 保持しない client だけが close 済み
+        const others = clients.filter((turn) => !kept.includes(turn));
+        expect(new Set(closed.mock.contexts)).toEqual(new Set(others));
+        for (const turn of others) expect(turn.transport.closed).toBe(true);
+        expect(localRelayCandidates(connection)).toHaveLength(kept.length);
         expect(errors).toEqual([]);
         expect(processErrors.errors).toEqual([]);
       } finally {
@@ -375,7 +380,7 @@ describe("TURN TCP fallback delay", () => {
     });
 
     test.each(["127.0.0.1", "::1"])(
-      "with portRange on %s: TCP gives the relay and the UDP port is free again",
+      "with portRange on %s: TCP gives the relay and the UDP port is free again once UDP failed",
       async (host) => {
         if (host === "::1" && !(await canBindIpv6Loopback())) return;
         // Arrange: UDP 無応答の server と、1 port だけの portRange
@@ -394,7 +399,12 @@ describe("TURN TCP fallback delay", () => {
           );
           expect(gate.tcpConnections).toHaveLength(1);
           expect(localRelayCandidates(connection)).toHaveLength(1);
-          // Assert: agent を閉じなくても、負けた UDP の port をもう一度 bind できる
+
+          // Act: 続いている UDP を失敗させる
+          gate.setUdp({ mode: "reject", code: 403, reason: "Forbidden" });
+          await connection.waitForLocalCandidatesEnd();
+
+          // Assert: agent を閉じなくても、UDP の port をもう一度 bind できる
           await bindAndRelease(host, port);
         } finally {
           await connection.close();
@@ -532,7 +542,8 @@ describe("TURN TCP fallback delay", () => {
         // Assert: 旧世代は何も送らず、新世代だけが relay を 1 件持つ
         expect(gate.datagrams).toHaveLength(sent);
         expect(gate.tcpConnections).toHaveLength(connections);
-        expect(connection.localCandidatesEnd).toBe(true);
+        // Assert: 新世代の UDP は無応答のまま続いているので end-of-candidates はまだ来ない
+        expect(connection.localCandidatesEnd).toBe(false);
         expect(turnAllocations(connection)).toHaveLength(1);
         expect(relays.map(({ generation }) => generation)).toEqual([
           connection.generation,

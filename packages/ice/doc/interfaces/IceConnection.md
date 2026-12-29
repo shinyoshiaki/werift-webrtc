@@ -551,7 +551,8 @@ the sockets those options allow. Defaults to the current options.
 > `optional` **waitForLocalCandidatesEnd**(): `Promise`\<`void`\>
 
 Resolves when `localCandidatesEnd` becomes true after `gatherCandidates()`
-returned (server-reflexive queries that continue in the background), or
+returned (server-reflexive queries, and UDP allocations beside a TCP
+fallback, that continue in the background), or
 when the generation ends. Optional so that other implementations of this
 interface keep compiling; without it gathering ends when
 `gatherCandidates()` returns.

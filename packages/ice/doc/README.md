@@ -40,20 +40,39 @@ on the same address. Without an answer UDP fails after about 6.4 seconds.
 - `0`: UDP and TCP start together. A positive value: TCP starts that many
   milliseconds after UDP while UDP is still running, or at once when UDP
   fails earlier. `500` is recommended: an authenticated allocation takes at
-  least two round trips, so a shorter delay may choose TCP on a working but
-  slow UDP path.
-- The first allocation that succeeds gives the server's only relay candidate;
-  the other attempt is cancelled. Both failing is reported once
-  (`onIceCandidateError`). `close()` and `restart()` cancel both attempts at
-  once.
-- Gathering does not return to UDP after TCP was chosen.
-- An attempt that allocated all the same is deleted on the server (see
+  least two round trips, so a shorter delay makes a TCP allocation on a
+  working but slow UDP path.
+- UDP succeeding first gives the server's only relay candidate, and TCP is
+  cancelled.
+- TCP succeeding first gives a relay candidate at once, and UDP goes on. When
+  UDP succeeds too, it adds a second relay candidate that outranks the TCP one
+  (see below), and the selected pair moves to it. Both allocations are kept
+  until `close()` or `restart()`; the TCP one is a failover backup.
+- `gatherCandidates()` returns with the first success. End-of-candidates
+  (`localCandidatesEnd`, `waitForLocalCandidatesEnd()`) follows the end of the
+  UDP attempt, about 6.4 seconds after its start without an answer.
+- The connection stays on TCP when the controlling agent does not replace its
+  selection (regular nomination) or an agent is ICE-lite. A peer that was
+  never told the UDP candidate (no trickle ICE) learns it as peer-reflexive
+  from the checks sent through it; a werift peer then moves as well.
+- `nomination: "regular"` never moves a selection, so there the first
+  allocation that succeeds is the only one and the other attempt is cancelled.
+- Both failing is reported once (`onIceCandidateError`); UDP failing after TCP
+  succeeded is not reported. `close()` and `restart()` cancel every running
+  attempt at once.
+- A cancelled attempt that allocated all the same is deleted on the server (see
   [Releasing the TURN allocation on close](#releasing-the-turn-allocation-on-close)).
   One cancelled before its Allocate response was processed may stay there
   until its lifetime ends (600 seconds requested).
 - A UDP entry gets no fallback while `turnServers` has a `transport: "tcp"`
   entry with the same address (compared as text), username and password.
   Gathering then still waits for the UDP entry to fail.
+
+Relay candidates rank by the transport actually used to reach the TURN server,
+UDP above TCP above TLS, with or without this option and also for servers
+configured with `transport: "tcp"` / `"tls"`. The candidate's own `transport`
+is `"udp"` in every case. Relays stay below host, server-reflexive and
+peer-reflexive candidates.
 
 ## UDP socket buffer sizes
 

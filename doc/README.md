@@ -354,15 +354,26 @@ const pc = new RTCPeerConnection({
 ```
 
 - The value is the time in milliseconds from the start of the UDP allocation;
-  `0` starts both at once, and UDP failing earlier starts TCP at once. The
-  first allocation that succeeds gives the server's only relay candidate and
-  the other attempt is cancelled.
+  `0` starts both at once, and UDP failing earlier starts TCP at once.
+- UDP succeeding first gives the server's only relay candidate. When TCP
+  succeeds first, its candidate is used at once and UDP goes on: a UDP relay
+  that succeeds later is trickled with a higher priority, and the connection
+  moves to it without an ICE restart.
 - `500` is recommended. An authenticated allocation takes at least two round
-  trips, so a delay below twice the round-trip time to the server may choose
-  TCP although UDP works; 500 ms leaves a UDP path with a round trip of
-  200 ms on UDP.
-- Gathering does not return to UDP after TCP was chosen: a slow UDP path may
-  be relayed over TCP until the next ICE restart.
+  trips, so a delay below twice the round-trip time to the server makes a TCP
+  allocation although UDP works; 500 ms avoids it up to a round trip of about
+  200 ms.
+- After such a move the TURN server holds two allocations for the URL until the
+  connection closes or restarts ICE. The TCP one stays as a failover backup.
+- The connection stays on TCP when the controlling peer does not replace its
+  selection (regular nomination) or a peer is ICE-lite. With
+  `iceNomination: "regular"` the first allocation that succeeds is the only
+  one.
+- `iceGatheringState` becomes `complete`, and the end-of-candidates `null`
+  comes, only once UDP succeeded or failed (about 6.4 seconds where it is
+  blocked). `setLocalDescription()` with `iceGatheringCompletion: "blocking"`
+  returns with the first relay and does not wait for that. An application that
+  waits for `complete` before it sends its description still waits.
 - The TURN server may keep the allocation of an attempt cancelled before its
   Allocate response was processed until its lifetime ends (600 seconds
   requested).
@@ -374,6 +385,10 @@ const pc = new RTCPeerConnection({
   matched by the host as written, so a host name and its IP address count as
   different servers.
 - `setConfiguration()` changes it for ICE transports created afterwards.
+
+Relay candidates rank by the transport actually used to reach the TURN server,
+UDP above TCP above TLS, also without this option (`?transport=tcp` and
+`turns:` URLs).
 
 ## Diagnosing STUN / TURN failures
 

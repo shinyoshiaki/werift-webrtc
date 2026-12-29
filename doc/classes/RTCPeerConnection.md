@@ -1733,12 +1733,21 @@ UDP failed, about 6.4 s where UDP is blocked; `0`: together with UDP.
 `500` is recommended for networks that may block UDP. A negative or
 non-finite value, or one above 2147483647, counts as `undefined`.
 
-The first allocation that succeeds gives the server's only relay
-candidate. Gathering does not return to UDP after TCP was chosen, so a
-slow UDP path may be relayed over TCP (an authenticated allocation takes
-at least two round trips), and the TURN server may keep the allocation of
-an attempt cancelled before its Allocate response was processed until its
-lifetime ends. A UDP URL gets no fallback while the same server and
+UDP succeeding first gives the server's only relay candidate. When TCP
+succeeds first, its candidate is used at once and UDP goes on: a UDP
+relay that succeeds later comes through `icecandidate` with a higher
+priority and the connection moves to it, unless the controlling peer does
+not replace its selection (`iceNomination: "regular"`, an ICE-lite peer).
+The TURN server then holds two allocations per URL until the connection
+closes or restarts ICE, the TCP one as a failover backup. Gathering
+completes only once UDP succeeded or failed (about 6.4 s where UDP is
+blocked); `setLocalDescription()` with
+`iceGatheringCompletion: "blocking"` does not wait for that. With
+`iceNomination: "regular"` here the first allocation is the only one.
+
+The TURN server may keep the allocation of an attempt cancelled before
+its Allocate response was processed until its lifetime ends. A UDP URL
+gets no fallback while the same server and
 credential are also configured with
 `?transport=tcp`. `setConfiguration()` changes it for the ICE transports
 created afterwards.
