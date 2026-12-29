@@ -9,6 +9,7 @@ import {
   disposeMockSctp,
   flushImmediates,
   holdTransport,
+  internalsOf,
   outboundQueueOf,
   sentChunks,
   settle,
@@ -58,7 +59,7 @@ describe("SCTP.send() resolves with SctpSendResult", () => {
   test("TSNs are assigned synchronously, before send() first awaits", async () => {
     // Arrange: 相手の受信ウィンドウが 0 で DATA を送れない association
     const { sctp } = createZeroWindowMockSctp();
-    const internals = sctp as unknown as {
+    const internals = internalsOf(sctp) as {
       localTsn: number;
       maxPayloadSize: number;
     };
@@ -178,12 +179,12 @@ describe("SCTP.send() resolves with SctpSendResult", () => {
     const { sctp } = createZeroWindowMockSctp();
     await disposeMockSctp(sctp);
     const queueBefore = outboundQueueOf(sctp).length;
-    const internals = sctp as unknown as {
+    const internals = internalsOf(sctp) as {
       localTsn: number;
-      outboundStreamSeq: Record<number, number>;
+      outboundStreamSeq: Map<number, number>;
     };
     const tsnBefore = internals.localTsn;
-    const seqBefore = { ...internals.outboundStreamSeq };
+    const seqBefore = [...internals.outboundStreamSeq];
 
     // Act: 停止後に送る
     const result = await sctp.send(0, WEBRTC_PPID.BINARY, Buffer.from("A"));
@@ -192,7 +193,7 @@ describe("SCTP.send() resolves with SctpSendResult", () => {
     expect(result).toBe(SctpSendResult.discarded);
     expect(outboundQueueOf(sctp).length).toBe(queueBefore);
     expect(internals.localTsn).toBe(tsnBefore);
-    expect({ ...internals.outboundStreamSeq }).toEqual(seqBefore);
+    expect([...internals.outboundStreamSeq]).toEqual(seqBefore);
   });
 
   test("discarded: an empty send() on a stopped association", async () => {
@@ -212,7 +213,7 @@ describe("SCTP.send() resolves with SctpSendResult", () => {
   test("send() with invalid userData rejects instead of throwing, as before", async () => {
     // Arrange: 確立済みの association と、送信前の TSN
     const { sctp } = createMockSctp({ established: true });
-    const tsnBefore = (sctp as any).localTsn;
+    const tsnBefore = internalsOf(sctp).localTsn;
     try {
       for (const userData of [null, undefined]) {
         // Act: 不正な userData で send() を呼ぶ
@@ -224,7 +225,7 @@ describe("SCTP.send() resolves with SctpSendResult", () => {
         // Assert: 同期的には投げず、返り値の Promise が TypeError で reject し、TSN は進まない
         expect(call).not.toThrow();
         await expect(returned).rejects.toBeInstanceOf(TypeError);
-        expect((sctp as any).localTsn).toBe(tsnBefore);
+        expect(internalsOf(sctp).localTsn).toBe(tsnBefore);
       }
     } finally {
       await disposeMockSctp(sctp);

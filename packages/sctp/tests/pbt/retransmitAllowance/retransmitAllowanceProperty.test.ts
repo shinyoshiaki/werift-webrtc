@@ -12,6 +12,7 @@ import {
   createHoldableTransport,
   findFlightSizeViolation,
   fireT3,
+  internalsOf,
   receiveSack,
   sentQueueOf,
   settle,
@@ -63,7 +64,7 @@ describe("SCTP Fast Retransmit allowance (property)", propertyOptions(), () => {
       const wire = createHoldableTransport();
       const sctp = SCTP.client(wire.transport, 5000);
       sctp.setRemotePort(5001);
-      const internal = sctp as any;
+      const internal = internalsOf(sctp);
       internal.associationState = SCTP_STATE.ESTABLISHED;
       internal.peerAdvertisedRwnd = 1024 * 1024;
       sctp.remotePartialReliability = true;
@@ -210,7 +211,7 @@ describe("SCTP Fast Retransmit allowance (property)", propertyOptions(), () => {
           } else if (op === "time") {
             // Act: 寿命が切れるだけの時間を進める
             await vi.advanceTimersByTimeAsync(random.int(1, 150));
-          } else if (internal.timer3Handle && random.chance(0.4)) {
+          } else if (internal.timer3At && random.chance(0.4)) {
             // Act: T3 が満了する
             coverage.t3++;
             await fireT3(sctp);
@@ -235,7 +236,7 @@ describe("SCTP Fast Retransmit allowance (property)", propertyOptions(), () => {
           collect();
           for (const packet of inTransit.splice(0)) deliver(packet);
           await settle();
-          if (wire.sent.length === taken && internal.timer3Handle) {
+          if (wire.sent.length === taken && internal.timer3At) {
             await fireT3(sctp);
           }
           check();

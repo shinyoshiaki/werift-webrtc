@@ -10,7 +10,13 @@
 // 3. checks that each package facade references every runtime export declared
 //    in its marked files (or lists the export with a reason in
 //    scriptc/<pkg>.allow.json), and that nothing unmarked is reached,
-// 4. `scriptc build --lib` smoke per package into os.tmpdir().
+// 4. `scriptc build --lib` smoke per package into os.tmpdir(),
+// 5. runs the facade exports marked `"run": true` in `<pkg>.exports.json` from
+//    C, linked against that archive: code can pass 2 and 4 and still trap when
+//    it runs (docs/design/sans-io-followup-plan.md 4). Such an export has no
+//    parameters and returns "" when it behaves as in JavaScript, else what
+//    went wrong. Without a C compiler the step is skipped with a message,
+//    except in CI (`CI` set), where that is a failure.
 //
 // With `--bisect <pkg>`, binary-splits that package's facade exports through
 // `scriptc build --lib --profile` to print a 1-minimal failing export set and
@@ -19,7 +25,7 @@
 // scriptc is fetched with `npx --yes scriptc@SCRIPTC_VERSION` (about 550MB on the
 // first run); it is intentionally not a devDependency.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -456,6 +462,17 @@ export function readExportsList(pkg, exportsFile) {
         `${rel(exportsFile)}: symbol ${entry.symbol} must start with ${prefix}`,
       );
     }
+    if (
+      entry.run !== undefined &&
+      (entry.run !== true ||
+        entry.returns !== "string" ||
+        !Array.isArray(entry.params) ||
+        entry.params.length > 0)
+    ) {
+      problems.push(
+        `${rel(exportsFile)}: ${entry.symbol}: \`run\` must be true, on an export without parameters that returns a string`,
+      );
+    }
   }
   return { exportsList, problems };
 }
@@ -478,8 +495,10 @@ export async function buildFacadeProfile({
       prefix,
       init_symbol: `${prefix}init`,
       sink_register_symbol: `${prefix}sink`,
+      result_reset_symbol: `${prefix}reset`,
     },
-    exports: exportsList,
+    // `run` is ours (runFacadeChecks), not a field of the scriptc profile.
+    exports: exportsList.map(({ run, ...entry }) => entry),
   };
   const profileFile = path.join(outDir, `${pkg}.profile.json`);
   const archive = path.join(outDir, `${pkg}.lib.a`);
@@ -509,12 +528,161 @@ export async function buildFacadeProfile({
   };
 }
 
-/** Builds the facade as a static archive; returns a list of problem strings. */
-async function libSmoke(pkg, entry, exportsFile, outDir) {
+/** Memory (bytes) and time (ms) one run check may use. */
+const RUN_MEMORY_LIMIT = 2 * 1024 ** 3;
+const RUN_TIMEOUT_MS = 30_000;
+
+/** The C program that calls the export named by its argument. */
+function runCheckSource(prefix, symbols) {
+  return `#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/resource.h>
+
+void ${prefix}init(void);
+void ${prefix}reset(void);
+void ${prefix}sink(void (*)(void *, const uint8_t *, size_t, uint64_t), void *);
+${symbols.map((symbol) => `void ${symbol}(uint8_t **, int64_t *);`).join("\n")}
+
+static int trapped = 0;
+static void on_trap(void *context, const uint8_t *message, size_t length,
+                    uint64_t address) {
+  (void)context;
+  (void)address;
+  trapped = 1;
+  printf("trap: %.*s\\n", (int)length, (const char *)message);
+  fflush(stdout);
+}
+
+int main(int argc, char **argv) {
+  struct rlimit limit = {${RUN_MEMORY_LIMIT}UL, ${RUN_MEMORY_LIMIT}UL};
+  uint8_t *out = NULL;
+  int64_t length = 0;
+  if (argc < 2) return 2;
+  setrlimit(RLIMIT_AS, &limit);
+  ${prefix}sink(on_trap, NULL);
+  ${prefix}init();
+${symbols
+  .map(
+    (symbol) =>
+      `  if (!strcmp(argv[1], "${symbol}")) ${symbol}(&out, &length);`,
+  )
+  .join("\n")}
+  if (trapped) return 3;
+  if (length > 0) {
+    printf("%.*s\\n", (int)length, (const char *)out);
+    return 1;
+  }
+  ${prefix}reset();
+  printf("ok\\n");
+  return 0;
+}
+`;
+}
+
+/** Runs a program; never rejects. `code` is null when it could not start. */
+function run(command, args, timeout) {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      args,
+      { timeout, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 },
+      (error, stdout, stderr) =>
+        resolve({
+          code: error
+            ? typeof error.code === "number"
+              ? error.code
+              : null
+            : 0,
+          signal: error?.signal ?? null,
+          killed: error?.killed ?? false,
+          missing: error?.code === "ENOENT",
+          // scriptc separates the parts of a trap with control characters.
+          output: `${stdout}${stderr}`
+            .replaceAll("\x01", "")
+            .replaceAll("\x1f", " ")
+            .trim(),
+        }),
+    );
+  });
+}
+
+/** `CC` may name a wrapper or options too, as in make: "ccache gcc". */
+export const splitCommand = (command) => command.trim().split(/\s+/);
+
+/** The C compiler (`CC`, else `cc`), or null when there is none. */
+export async function findCompiler(env = process.env) {
+  const compiler = env.CC || "cc";
+  const [command, ...args] = splitCommand(compiler);
+  const { code } = await run(command, [...args, "--version"], 30_000);
+  return code === 0 ? compiler : null;
+}
+
+/**
+ * Links `archive` into a C program and calls the exports marked `run`, each in
+ * a process of its own with a memory and a time limit. Returns a list of
+ * problem strings.
+ */
+export async function runFacadeChecks({
+  pkg,
+  exportsList,
+  archive,
+  outDir,
+  compiler,
+  timeout = RUN_TIMEOUT_MS,
+}) {
+  const symbols = exportsList
+    .filter((entry) => entry.run)
+    .map((entry) => entry.symbol);
+  if (symbols.length === 0) return [];
+  const source = path.join(outDir, `${pkg}.run.c`);
+  const program = path.join(outDir, `${pkg}.run`);
+  writeFileSync(source, runCheckSource(`werift_${abiName(pkg)}_`, symbols));
+  const [command, ...args] = splitCommand(compiler);
+  const compiled = await run(
+    command,
+    [
+      ...[...args, "-O1", "-o", program, source, archive],
+      ...["-lm", "-lpthread", "-ldl"],
+    ],
+    120_000,
+  );
+  if (compiled.code !== 0) {
+    return [`could not link the run checks:\n${compiled.output}`];
+  }
+  const problems = [];
+  for (const symbol of symbols) {
+    const result = await run(program, [symbol], timeout);
+    // "ok" も確かめる: 何も呼ばれずに終わった実行を成功にしない
+    if (result.code === 0 && result.output === "ok") continue;
+    const how = result.killed
+      ? `no result within ${timeout} ms`
+      : result.signal
+        ? `killed by ${result.signal}`
+        : `exit ${result.code}`;
+    problems.push(`${symbol} (${how}): ${result.output || "no output"}`);
+  }
+  return problems;
+}
+
+/**
+ * Builds the facade as a static archive and runs its run checks (when there is
+ * a `compiler`); returns the problem strings of both.
+ */
+async function libSmoke(pkg, entry, exportsFile, outDir, compiler) {
   const { exportsList, problems } = readExportsList(pkg, exportsFile);
-  if (problems.length > 0 || !exportsList) return problems;
-  const built = await buildFacadeProfile({ pkg, entry, exportsList, outDir });
-  return built.problems;
+  if (problems.length > 0 || !exportsList) return { built: problems, ran: [] };
+  const { archive, problems: built } = await buildFacadeProfile({
+    pkg,
+    entry,
+    exportsList,
+    outDir,
+  });
+  const ran =
+    built.length === 0 && compiler
+      ? await runFacadeChecks({ pkg, exportsList, archive, outDir, compiler })
+      : [];
+  return { built, ran };
 }
 
 /**
@@ -759,16 +927,26 @@ async function main() {
   const coverageResults = await mapLimit(targets, limit, coverage);
   targets.forEach((file, i) => fail(rel(file), coverageResults[i]));
 
-  // 4. --lib smoke
+  // 4. --lib smoke と 5. C からの実行
+  const compiler = await findCompiler();
+  if (!compiler) {
+    const message =
+      "no C compiler (cc, or the one in CC): the run checks of the facades cannot run";
+    if (process.env.CI) fail("run checks", [message]);
+    else console.warn(`sans-io:scriptc: SKIPPED — ${message}`);
+  }
   const outDir = mkdtempSync(path.join(os.tmpdir(), "werift-sans-io-scriptc-"));
   try {
     console.log(
       `sans-io:scriptc: scriptc build --lib for ${facades.map((f) => f.pkg).join(", ")}…`,
     );
     const libResults = await mapLimit(facades, limit, (f) =>
-      libSmoke(f.pkg, f.entry, f.exportsFile, outDir),
+      libSmoke(f.pkg, f.entry, f.exportsFile, outDir, compiler),
     );
-    facades.forEach((f, i) => fail(`${f.pkg} --lib`, libResults[i]));
+    facades.forEach((f, i) => {
+      fail(`${f.pkg} --lib`, libResults[i].built);
+      fail(`${f.pkg} run`, libResults[i].ran);
+    });
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
@@ -779,7 +957,7 @@ async function main() {
     process.exit(1);
   }
   console.log(
-    `sans-io:scriptc: OK — ${markedFiles.length} marked file(s), coverage blockers 0, --lib archives: ${facades
+    `sans-io:scriptc: OK — ${markedFiles.length} marked file(s), coverage blockers 0, run checks ${compiler ? "OK" : "SKIPPED"}, --lib archives: ${facades
       .map((f) => `${f.pkg}.lib.a`)
       .join(", ")}`,
   );

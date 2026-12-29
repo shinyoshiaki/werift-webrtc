@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
 import {
   checkFacade,
+  findCompiler,
   findMinimalFailingExports,
   parseScriptcArgs,
   readExportsList,
+  runFacadeChecks,
 } from "./scriptc.mjs";
 import { arrangeRepository, marked } from "./testUtil.mjs";
 
@@ -295,6 +298,158 @@ test("parses --bisect and rejects unknown or missing arguments", () => {
   assert.deepEqual(parseScriptcArgs(["--bisect=rtp"]), { bisect: "rtp" });
   assert.throws(() => parseScriptcArgs(["--bisect"]), /needs a package/);
   assert.throws(() => parseScriptcArgs(["--other"]), /unknown option/);
+});
+
+test("readExportsList accepts `run` only on an export that can be a run check", () => {
+  // Arrange: 正しい run と、引数・戻り値・値が合わない run を持つ exports.json を用意する
+  const entry = (rest) => ({
+    export: "x",
+    symbol: "werift_a_x",
+    params: [],
+    returns: "string",
+    ...rest,
+  });
+  const root = arrangeRepository({
+    "a.json": JSON.stringify([
+      entry({ run: true }),
+      entry({ run: true, params: ["f64"] }),
+      entry({ run: true, returns: "f64" }),
+      entry({ run: "yes" }),
+    ]),
+  });
+
+  // Act: 読み込む
+  const { problems } = readExportsList("a", path.join(root, "a.json"));
+
+  // Assert: 条件を満たさない 3 件だけが問題になる
+  assert.equal(problems.length, 3);
+  for (const problem of problems) assert.match(problem, /`run` must be true/);
+});
+
+/** A stand-in for a scriptc archive: every way a run check can end. */
+const RUN_CHECKS = `
+#include <stdint.h>
+#include <stdlib.h>
+#include <unistd.h>
+typedef void (*sink_t)(void *, const uint8_t *, size_t, uint64_t);
+static sink_t sink;
+static void *context;
+void werift_a_init(void) {}
+void werift_a_reset(void) {}
+void werift_a_sink(sink_t s, void *c) { sink = s; context = c; }
+void werift_a_fine(uint8_t **out, int64_t *length) { *out = 0; *length = 0; }
+void werift_a_wrong(uint8_t **out, int64_t *length) {
+  *out = (uint8_t *)"shift";
+  *length = 5;
+}
+void werift_a_trap(uint8_t **out, int64_t *length) {
+  (void)out; (void)length;
+  sink(context, (const uint8_t *)"SC4013", 6, 0);
+  abort();
+}
+void werift_a_quiet_trap(uint8_t **out, int64_t *length) {
+  (void)out; (void)length;
+  sink(context, (const uint8_t *)"SC4014", 6, 0);
+}
+void werift_a_exits(uint8_t **out, int64_t *length) {
+  (void)out; (void)length;
+  _exit(0);
+}
+void werift_a_hangs(uint8_t **out, int64_t *length) {
+  (void)out; (void)length;
+  for (;;) pause();
+}
+void werift_a_greedy(uint8_t **out, int64_t *length) {
+  *out = malloc((size_t)8 << 30);
+  *length = 0;
+  if (!*out) abort();
+}
+void werift_a_unchecked(uint8_t **out, int64_t *length) {
+  (void)out; (void)length;
+  abort();
+}
+`;
+
+test("run checks: only an export that returns an empty string passes", async (t) => {
+  const compiler = await findCompiler();
+  if (!compiler) return t.skip("no C compiler");
+  // Arrange: scriptc のアーカイブの代わりに、終わり方の違う関数を持つものを作る
+  const outDir = arrangeRepository({ "a.c": RUN_CHECKS });
+  const archive = path.join(outDir, "a.o");
+  execFileSync(compiler, ["-c", "-o", archive, path.join(outDir, "a.c")]);
+  const exported = (name, run) => ({
+    export: name,
+    symbol: `werift_a_${name}`,
+    params: [],
+    returns: "string",
+    ...(run ? { run: true } : {}),
+  });
+  const names = [
+    "fine",
+    "wrong",
+    "trap",
+    "quiet_trap",
+    "exits",
+    "hangs",
+    "greedy",
+  ];
+
+  // Act: run の付いた export だけを C から呼ぶ
+  const problems = await runFacadeChecks({
+    pkg: "a",
+    exportsList: [
+      ...names.map((name) => exported(name, true)),
+      exported("unchecked", false),
+    ],
+    archive,
+    outDir,
+    compiler,
+    timeout: 2_000,
+  });
+
+  // Assert: 正常終了以外はすべて、理由つきで報告される
+  const expected = [
+    /^werift_a_wrong \(exit 1\): shift$/,
+    /^werift_a_trap \(killed by SIGABRT\): trap: SC4013$/,
+    /^werift_a_quiet_trap \(exit 3\): trap: SC4014$/,
+    /^werift_a_exits \(exit 0\): no output$/,
+    /^werift_a_hangs \(no result within 2000 ms\): no output$/,
+    /^werift_a_greedy \(killed by SIGABRT\): no output$/,
+  ];
+  assert.equal(problems.length, expected.length, problems.join("\n"));
+  expected.forEach((pattern, i) => assert.match(problems[i], pattern));
+});
+
+test("run checks: an archive that does not link is a problem", async (t) => {
+  const compiler = await findCompiler();
+  if (!compiler) return t.skip("no C compiler");
+  // Arrange: 必要な関数を持たないアーカイブ
+  const outDir = arrangeRepository({ "a.c": "int other;\n" });
+  const archive = path.join(outDir, "a.o");
+  execFileSync(compiler, ["-c", "-o", archive, path.join(outDir, "a.c")]);
+
+  // Act: リンクして実行しようとする
+  const problems = await runFacadeChecks({
+    pkg: "a",
+    exportsList: [{ export: "x", symbol: "werift_a_x", run: true }],
+    archive,
+    outDir,
+    compiler,
+  });
+
+  // Assert: 検査を飛ばさず、リンクの失敗として報告する
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /could not link the run checks/);
+});
+
+test("the C compiler comes from CC and its absence is told", async () => {
+  // Act: 存在しないコンパイラと、引数の付いた指定を渡す
+  const missing = await findCompiler({ CC: "werift-no-such-compiler" });
+  const wrapped = await findCompiler({ CC: `env ${process.execPath}` });
+
+  // Assert: 例外にならず、ないと分かる。引数付きの指定は使える
+  assert.equal(missing, null);
+  assert.equal(wrapped, `env ${process.execPath}`);
 });
 
 test("readExportsList reports malformed shapes instead of throwing", () => {

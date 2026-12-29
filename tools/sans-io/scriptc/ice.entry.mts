@@ -7,6 +7,10 @@ import {
   candidatePriority,
   remoteTcpTypeForIncoming,
 } from "../../../packages/ice/src/candidate.ts";
+import {
+  CONNECTIVITY_CHECK_REPLAY_CACHE_TTL_MS,
+  connectivityCheckTiming,
+} from "../../../packages/ice/src/connectivityCheck.ts";
 import { IceGatheringErrorReason } from "../../../packages/ice/src/gatheringError.ts";
 import { crc32 } from "../../../packages/ice/src/imports/commonSansIo.ts";
 import {
@@ -384,4 +388,23 @@ export function stunKeyCacheHmac(
   const mac = cache.get(password).hmac("sha1", Buffer.from(data));
   cache.clear();
   return mac;
+}
+
+/**
+ * Interval (0 = the check is sent once) of a pair among `load` others, in ms,
+ * plus 1000 times its timeout; -1 when a request outlives the replay cache.
+ */
+export function connectivityCheckTimingMs(
+  transport: string,
+  load: number,
+  intervalMs: number,
+  timeoutMs: number,
+): number {
+  const timing = connectivityCheckTiming({
+    transport,
+    load,
+    config: { intervalMs, timeoutMs },
+  });
+  if (timing.timeoutMs > CONNECTIVITY_CHECK_REPLAY_CACHE_TTL_MS) return -1;
+  return (timing.intervalMs ?? 0) + timing.timeoutMs * 1000;
 }

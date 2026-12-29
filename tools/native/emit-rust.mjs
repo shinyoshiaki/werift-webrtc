@@ -258,46 +258,51 @@ export function emitRustSchema(model) {
       );
       lines.push(`    ${pascal(variant.name)} { ${fields.join(", ")} },`);
     }
-    lines.push(
-      "}",
-      "",
-      `impl${lt} ${name}${lt} {`,
-      `    /// Reads one encoding; \`None\` at the end of the batch.`,
-      `    pub fn read(r: &mut Reader<${lt ? "'a" : "'_"}>) -> Result<Option<Self>, DecodeError> {`,
-      "        if r.is_empty() {",
-      "            return Ok(None);",
-      "        }",
-      "        Ok(Some(match r.u8()? {",
-    );
-    for (const variant of variants) {
-      const fields = variant.fields.map(
-        (f) => `${snake(f.name)}: ${read(f.type)}`,
-      );
+    lines.push("}", "", `impl${lt} ${name}${lt} {`);
+    if (decode.includes(name)) {
       lines.push(
-        `            ${variant.tag} => Self::${pascal(variant.name)} { ${fields.join(", ")} },`,
+        `    /// Reads one encoding; \`None\` at the end of the batch.`,
+        `    pub fn read(r: &mut Reader<${lt ? "'a" : "'_"}>) -> Result<Option<Self>, DecodeError> {`,
+        "        if r.is_empty() {",
+        "            return Ok(None);",
+        "        }",
+        "        Ok(Some(match r.u8()? {",
+      );
+      for (const variant of variants) {
+        const fields = variant.fields.map(
+          (f) => `${snake(f.name)}: ${read(f.type)}`,
+        );
+        lines.push(
+          `            ${variant.tag} => Self::${pascal(variant.name)} { ${fields.join(", ")} },`,
+        );
+      }
+      lines.push(
+        "            _ => return Err(DecodeError::InvalidValue),",
+        "        }))",
+        "    }",
       );
     }
-    lines.push(
-      "            _ => return Err(DecodeError::InvalidValue),",
-      "        }))",
-      "    }",
-      "",
-      "    /// Appends the encoding to a batch.",
-      "    pub fn write(&self, out: &mut Vec<u8>) {",
-      "        match self {",
-    );
-    for (const variant of variants) {
-      const names = variant.fields.map((f) => snake(f.name)).join(", ");
+    if (encode.includes(name)) {
+      if (decode.includes(name)) lines.push("");
       lines.push(
-        `            Self::${pascal(variant.name)} { ${names} } => {`,
-        `                wire::put_u8(out, ${variant.tag});`,
-        ...variant.fields.flatMap((f) =>
-          write(f.type, snake(f.name), "                "),
-        ),
-        "            }",
+        "    /// Appends the encoding to a batch.",
+        "    pub fn write(&self, out: &mut Vec<u8>) {",
+        "        match self {",
       );
+      for (const variant of variants) {
+        const names = variant.fields.map((f) => snake(f.name)).join(", ");
+        lines.push(
+          `            Self::${pascal(variant.name)} { ${names} } => {`,
+          `                wire::put_u8(out, ${variant.tag});`,
+          ...variant.fields.flatMap((f) =>
+            write(f.type, snake(f.name), "                "),
+          ),
+          "            }",
+        );
+      }
+      lines.push("        }", "    }");
     }
-    lines.push("        }", "    }", "}", "");
+    lines.push("}", "");
   }
   return `${lines.join("\n").trimEnd()}\n`;
 }

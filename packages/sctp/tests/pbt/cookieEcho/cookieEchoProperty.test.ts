@@ -11,6 +11,7 @@ import {
   createLossyEndpointPair,
   findFlightSizeViolation,
   flushImmediates,
+  internalsOf,
   sentQueueOf,
 } from "../../utils";
 
@@ -54,7 +55,7 @@ describe(
           "server",
         ]);
         const [client, server] = endpoints;
-        const internal = client as any;
+        const internal = internalsOf(client);
         const at = (claim: string) => `${replay(seed)} ${claim}`;
         const violations: string[] = [];
         const loss = random.pick([0, 0.3, 0.6]);

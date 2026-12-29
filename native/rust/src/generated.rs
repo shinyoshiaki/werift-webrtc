@@ -5,4 +5,6 @@
 pub mod ffi;
 #[rustfmt::skip]
 #[allow(clippy::needless_question_mark, clippy::explicit_auto_deref, clippy::needless_borrow)]
+// The types of the slice are there without its feature; only their users are not.
+#[cfg_attr(not(feature = "sctp"), allow(dead_code))]
 pub mod schema;

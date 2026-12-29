@@ -17,6 +17,7 @@ import {
   createControlledTransport,
   createResetRequestChunk,
   createSctpEndpointPair,
+  internalsOf,
   LEGACY_INITIATOR_IGNORED,
   localVerificationTagOf,
   receiveCookieEcho,
@@ -231,7 +232,7 @@ describe("SCTP 確立済み responder への再開始 INIT", () => {
     const cookie = await receiveInitAndTakeCookie(sctp, sent);
     await receiveCookieEcho(sctp, cookie);
     await receiveData(sctp, 1);
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     await internal.receiveChunk(
       createResetRequestChunk({ requestSequence: 1, lastTsn: 5, streams: [0] }),
     );
@@ -334,7 +335,7 @@ describe("SCTP start chunk send ordering", () => {
     vi.useFakeTimers();
     const control = createControlledTransport();
     const sctp = SCTP.client(control.transport, 5000);
-    (sctp as unknown as { rto: number }).rto = 0.001;
+    internalsOf(sctp).rto = 0.001;
     control.failSends();
 
     try {
@@ -392,7 +393,7 @@ async function receiveData(sctp: SCTP, tsn: number) {
   chunk.streamSeqNum = tsn - 1;
   chunk.protocol = 51;
   chunk.userData = Buffer.from("x");
-  const internals = sctp as any;
+  const internals = internalsOf(sctp);
   await internals.handleData(
     serializePacket(5001, 5000, internals.localVerificationTag, chunk),
   );

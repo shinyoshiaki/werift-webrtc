@@ -2,78 +2,55 @@
   {
     "export": "add16",
     "symbol": "werift_common_add16",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "gt32",
     "symbol": "werift_common_gt32",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "bool"
   },
   {
     "export": "derOid",
     "symbol": "werift_common_der_oid",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "bytes"
   },
   {
     "export": "uint32RoundTrip",
     "symbol": "werift_common_uint32_round_trip",
-    "params": [
-      "bytes"
-    ],
+    "params": ["bytes"],
     "returns": "bytes"
   },
   {
     "export": "crc32Of",
     "symbol": "werift_common_crc32",
-    "params": [
-      "bytes"
-    ],
+    "params": ["bytes"],
     "returns": "f64"
   },
   {
     "export": "crc32cOf",
     "symbol": "werift_common_crc32c",
-    "params": [
-      "bytes"
-    ],
+    "params": ["bytes"],
     "returns": "f64"
   },
   {
     "export": "crc32cRangeOf",
     "symbol": "werift_common_crc32c_range",
-    "params": [
-      "bytes",
-      "f64",
-      "f64",
-      "f64"
-    ],
+    "params": ["bytes", "f64", "f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "crc32OfString",
     "symbol": "werift_common_crc32_string",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "f64"
   },
   {
     "export": "byteBinary",
     "symbol": "werift_common_byte_binary",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "string"
   },
   {
@@ -85,44 +62,31 @@
   {
     "export": "fifoQueueSum",
     "symbol": "werift_common_fifo_queue_sum",
-    "params": [
-      "bytes",
-      "f64"
-    ],
+    "params": ["bytes", "f64"],
     "returns": "f64"
   },
   {
     "export": "bitsOfByte",
     "symbol": "werift_common_bits_of_byte",
-    "params": [
-      "f64",
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64", "f64"],
     "returns": "f64"
   },
   {
     "export": "isIpv4",
     "symbol": "werift_common_is_ipv4",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "bool"
   },
   {
     "export": "isIpv6",
     "symbol": "werift_common_is_ipv6",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "bool"
   },
   {
     "export": "familyNumber",
     "symbol": "werift_common_family_number",
-    "params": [
-      "string"
-    ],
+    "params": ["string"],
     "returns": "f64"
   },
   {
@@ -140,115 +104,86 @@
   {
     "export": "xorBytes",
     "symbol": "werift_common_xor_bytes",
-    "params": [
-      "bytes",
-      "bytes"
-    ],
+    "params": ["bytes", "bytes"],
     "returns": "bytes"
   },
   {
     "export": "xorArrayBytes",
     "symbol": "werift_common_xor_array_bytes",
-    "params": [
-      "bytes",
-      "bytes"
-    ],
+    "params": ["bytes", "bytes"],
     "returns": "bytes"
   },
   {
     "export": "bufferWriterBytes",
     "symbol": "werift_common_buffer_writer_bytes",
-    "params": [
-      "f64",
-      "f64",
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64", "f64", "f64"],
     "returns": "bytes"
   },
   {
     "export": "bufferWriterReused",
     "symbol": "werift_common_buffer_writer_reused",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "bytes"
   },
   {
     "export": "bufferWriterLEBytes",
     "symbol": "werift_common_buffer_writer_le_bytes",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "bytes"
   },
   {
     "export": "bufferReaderCount",
     "symbol": "werift_common_buffer_reader_count",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "f64"
   },
   {
     "export": "arrayBufferRoundTrip",
     "symbol": "werift_common_array_buffer_round_trip",
-    "params": [
-      "bytes"
-    ],
+    "params": ["bytes"],
     "returns": "bytes"
   },
   {
     "export": "dumpBufferHex",
     "symbol": "werift_common_dump_buffer_hex",
-    "params": [
-      "bytes"
-    ],
+    "params": ["bytes"],
     "returns": "string"
   },
   {
     "export": "bitWriterBuffer",
     "symbol": "werift_common_bit_writer_buffer",
-    "params": [
-      "f64",
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64", "f64"],
     "returns": "bytes"
   },
   {
     "export": "bitWriter2Buffer",
     "symbol": "werift_common_bit_writer2_buffer",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "bytes"
   },
   {
     "export": "bufferChainBytes",
     "symbol": "werift_common_buffer_chain_bytes",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "bytes"
   },
   {
     "export": "bitStreamRoundTrip",
     "symbol": "werift_common_bit_stream_round_trip",
-    "params": [
-      "f64"
-    ],
+    "params": ["f64"],
     "returns": "f64"
   },
   {
     "export": "numberExtras",
     "symbol": "werift_common_number_extras",
-    "params": [
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64"],
     "returns": "f64"
+  },
+  {
+    "export": "checkFifoQueueOfClass",
+    "symbol": "werift_common_check_fifo_queue_of_class",
+    "params": [],
+    "returns": "string",
+    "run": true
   }
 ]

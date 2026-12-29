@@ -65,6 +65,9 @@ export function emitC(model) {
     `void ${p}reset(void);`,
     "",
   );
+  for (const { prefix, doc } of model.optionalSlices.values()) {
+    lines.push(`/* ${prefix}*: ${doc} */`, "");
+  }
   if (model.callbacks.length > 0) {
     lines.push(
       "/* Registers a host callback by name. fn takes ctx first; it must not call the library. */",
