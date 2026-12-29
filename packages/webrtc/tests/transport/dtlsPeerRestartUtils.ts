@@ -8,8 +8,10 @@ import {
 } from "../../../dtls/tests/utils";
 import {
   MediaStreamTrack,
+  type PeerConfig,
   type RTCDtlsTransport,
   RTCPeerConnection,
+  type RtcpPacket,
   RtpHeader,
   RtpPacket,
 } from "../../src";
@@ -22,12 +24,20 @@ import { awaitMessage, exchangeOfferAnswer, waitUntil } from "../utils";
  * spoofed on the same ICE pair.
  */
 
-/** Arrange: audio (pc1 → pc2) and a DataChannel over one connected BUNDLE transport. */
-export const connectedMediaAndDataPeers = async () => {
-  const pc1 = new RTCPeerConnection();
-  const pc2 = new RTCPeerConnection();
-  const track = new MediaStreamTrack({ kind: "audio" });
-  pc1.addTransceiver(track, { direction: "sendonly" });
+/**
+ * Arrange: audio or video (pc1 → pc2) and a DataChannel over one connected
+ * BUNDLE transport. `rtcp` collects what pc2 reports to the sender of pc1.
+ */
+export const connectedMediaAndDataPeers = async (
+  config: Partial<PeerConfig> = {},
+  kind: "audio" | "video" = "audio",
+) => {
+  const pc1 = new RTCPeerConnection(config);
+  const pc2 = new RTCPeerConnection(config);
+  const track = new MediaStreamTrack({ kind });
+  const { sender } = pc1.addTransceiver(track, { direction: "sendonly" });
+  const rtcp: RtcpPacket[] = [];
+  sender.onRtcp.subscribe((packet) => rtcp.push(packet));
   const dc1 = pc1.createDataChannel("dc");
   const remoteChannel = new Promise<any>((resolve) =>
     pc2.onDataChannel.subscribe(resolve),
@@ -50,25 +60,43 @@ export const connectedMediaAndDataPeers = async () => {
   const [client, server] =
     dtls1.role === "client" ? [dtls1, dtls2] : [dtls2, dtls1];
   let sequenceNumber = 0;
-  const sendRtp = async (count: number, from = sequenceNumber) => {
+  const sendRtp = async (
+    count: number,
+    from = sequenceNumber,
+    {
+      intervalMs = 10,
+      timestampOffset = 0,
+    }: { intervalMs?: number; timestampOffset?: number } = {},
+  ) => {
     sequenceNumber = from;
     for (let i = 0; i < count; i++) {
       track.writeRtp(
         new RtpPacket(
           new RtpHeader({
             sequenceNumber: sequenceNumber,
-            timestamp: sequenceNumber * 960,
+            timestamp: (sequenceNumber * 960 + timestampOffset) >>> 0,
           }),
           Buffer.from([sequenceNumber++ & 0xff]),
         ),
       );
-      await setTimeout(10);
+      await setTimeout(intervalMs);
     }
   };
   const events = { serverErrors: 0, serverStates: [] as string[] };
   server.onStateChange.subscribe((state) => events.serverStates.push(state));
   server.addEventListener("error", () => events.serverErrors++);
-  return { pc1, pc2, dc1, dc2, received, sendRtp, client, server, events };
+  return {
+    pc1,
+    pc2,
+    dc1,
+    dc2,
+    received,
+    rtcp,
+    sendRtp,
+    client,
+    server,
+    events,
+  };
 };
 
 /** Restart the DTLS client's association on the same ICE pair (like a peer that lost its DTLS state). */

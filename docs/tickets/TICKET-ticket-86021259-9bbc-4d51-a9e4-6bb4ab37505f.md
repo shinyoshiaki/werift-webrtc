@@ -78,6 +78,24 @@ Limits that remain (SRTP replay protection is unchanged from `develop` and is no
 
 Undoing each source fix alone makes these tests fail.
 
+### Acceptance test
+
+`packages/webrtc/tests/media/rtpReceive/acceptance.test.ts` (5 tests, about 6 s) shows the purpose in one file: two real `RTCPeerConnection`s over local ICE / DTLS / SRTP, and every report is read where the sender receives it. It uses video, because werift sends NACK only for video. No source was changed for it.
+
+Each line was broken alone, in a copy:
+
+| Broken | Failing test |
+| --- | --- |
+| `statistics.ts`: the transit difference is not reduced to 32 bits | #994 |
+| `receiverTwcc.ts`: pending packets are not counted | #993 / #997 |
+| `receiverTwcc.ts`: each delta is rounded down from the previous arrival, so the error accumulates | #993 / #997 |
+| `dtls-srtp.ts`: the decrypted packet is parsed again | #992 / #995 |
+| `rtpReceiver.ts`: new SRTP keys are ignored | Restart ahead (25000) |
+
+- With the sources of `develop` (`fa4132185`) the #994, #993 / #997 and both restart tests fail. #992 / #995 passes, because `develop` has its own implementation of them.
+- Not covered: the constructor shortcut of #992 has no visible effect other than speed. The restart behind (5000) passes without the key check, because the jump detection also handles it. The other problems in the table above are left to the unit and property tests.
+- 10 runs in a row and 12 runs with 6 at a time passed with `--retry=0`. After adding it: `npm run type` passed; `packages/webrtc` tests 8492 passed, 218 skipped, 1 failed (`wptJsTest.test.ts`, WPT submodule not checked out)
+
 ### Verification (Node 24.24, Linux)
 
 After the last source change (keys checked at every RTP entry point in `rtpReceiver.ts`; `nack.ts` creates its set of restored numbers only when there are any):

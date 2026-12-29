@@ -6,7 +6,7 @@ ide:
   dock: right
   baseCommit: "fa41321857d661f4177b758c2a608405377b9ac9"
   lineBase:
-    ".": "a72d613ffdc6588702a401bf36396014a441c5aa"
+    ".": "3941361c25d94af21bd274da7c5651a07ed11983"
 ---
 # RTP 受信の改善と jitter 折り返し修正（#992〜#995、#997）
 
@@ -15,6 +15,19 @@ ide:
 RTP を受信する側の不具合を直し、処理を軽くした変更です。利用者から見ると、長時間の受信・大きな欠落・相手の DTLS 再起動・システム時刻の補正があっても、Receiver Report（RR）、NACK、TWCC feedback が正しい値で送られ続けます。#992〜#995 と #997 の取り込みに、レビューで見つかった develop 由来の問題の修正を追加要件として加えています（4〜7章）。
 
 ソースの変更は、`packages/webrtc` の `receiver/statistics.ts`、`receiver/receiverTwcc.ts`、`receiver/nack.ts`、`rtpReceiver.ts`、`sender/senderStats.ts`、`gccBwe.ts`、`utils.ts` と、`packages/rtp` の `rtcp/rr.ts` です。公開している `milliTime()` と `RtcpReceiverInfo.packetsLost` は意味が変わります（6・7章）。
+
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/media/rtpReceive/acceptance.test.ts](review-file:packages/webrtc/tests/media/rtpReceive/acceptance.test.ts) を `cd packages/webrtc && npx vitest run ./tests/media/rtpReceive/` で実行します（5 件、約 6 秒）。実際の `RTCPeerConnection` 同士をつなぎ、送信側に届いた報告を確かめます。
+
+| テスト | 確認すること | develop |
+| --- | --- | --- |
+| #994 | timestamp が一周しても RR が届き、jitter が正しい範囲に収まる | 失敗 |
+| #993・#997 | feedback は 11 個以下ごとに届き、復元した到着時刻の誤差は 125 µs 以下 | 失敗 |
+| #992・#995 | 送ったとおりに届き、復号後にヘッダーを解析し直さない | 成功（同等の実装がある） |
+| 追加要件（後ろの 5000、先の 25000 から再開） | DTLS の張り直しによる跳びは損失にならず、欠落した 1 個だけを RR と NACK で伝える | 2 件とも失敗 |
+
+32 bit 化、件数の計数、丸め、ヘッダーの再利用、鍵の確認を 1 か所ずつ壊すと、それぞれ対応するテストが失敗します。4〜7章のほかの問題は、各章の個別テストと PBT で確かめています。
 
 **用語**
 
