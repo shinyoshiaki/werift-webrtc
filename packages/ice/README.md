@@ -43,9 +43,10 @@ on the same address. Without an answer UDP fails after about 6.4 seconds.
   (`onIceCandidateError`). `close()` and `restart()` cancel both attempts at
   once.
 - Gathering does not return to UDP after TCP was chosen.
-- The server may keep the allocation of the cancelled attempt until its
-  lifetime ends (600 seconds requested): a cancelled client sends no Refresh
-  with lifetime 0.
+- An attempt that allocated all the same is deleted on the server (see
+  [Releasing the TURN allocation on close](#releasing-the-turn-allocation-on-close)).
+  One cancelled before its Allocate response was processed may stay there
+  until its lifetime ends (600 seconds requested).
 - A UDP entry gets no fallback while `turnServers` has a `transport: "tcp"`
   entry with the same address (compared as text), username and password.
   Gathering then still waits for the UDP entry to fail.

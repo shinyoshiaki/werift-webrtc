@@ -677,8 +677,9 @@ export interface IceOptions {
    * `undefined`. The first allocation that succeeds gives the server's only
    * relay candidate and the other attempt is cancelled. Gathering does not
    * return to UDP after TCP was chosen, so a slow UDP path may be relayed
-   * over TCP until the next ICE restart. The TURN server may keep the
-   * cancelled attempt's allocation until its lifetime ends (600 s requested).
+   * over TCP until the next ICE restart. An attempt that allocated all the
+   * same is deleted on the server; one cancelled before its Allocate response
+   * was processed may stay there until its lifetime ends (600 s requested).
    *
    * A UDP entry gets no fallback while `turnServers` also has a
    * `transport: "tcp"` entry of the same address (compared as text),

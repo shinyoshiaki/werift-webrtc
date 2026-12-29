@@ -359,8 +359,9 @@ const pc = new RTCPeerConnection({
   200 ms on UDP.
 - Gathering does not return to UDP after TCP was chosen: a slow UDP path may
   be relayed over TCP until the next ICE restart.
-- The TURN server may keep the allocation of the cancelled attempt until its
-  lifetime ends (600 seconds requested).
+- The TURN server may keep the allocation of an attempt cancelled before its
+  Allocate response was processed until its lifetime ends (600 seconds
+  requested).
 - Configuring the same server and credential with both `turn:host` and
   `turn:host?transport=tcp` is no substitute: the TCP relay comes early, but
   gathering still waits for UDP to fail. With the option, such a UDP URL has

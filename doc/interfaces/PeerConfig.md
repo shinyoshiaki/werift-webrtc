@@ -553,9 +553,10 @@ non-finite value, or one above 2147483647, counts as `undefined`.
 The first allocation that succeeds gives the server's only relay
 candidate. Gathering does not return to UDP after TCP was chosen, so a
 slow UDP path may be relayed over TCP (an authenticated allocation takes
-at least two round trips), and the TURN server may keep the cancelled
-attempt's allocation until its lifetime ends. A UDP URL gets no fallback
-while the same server and credential are also configured with
+at least two round trips), and the TURN server may keep the allocation of
+an attempt cancelled before its Allocate response was processed until its
+lifetime ends. A UDP URL gets no fallback while the same server and
+credential are also configured with
 `?transport=tcp`. `setConfiguration()` changes it for the ICE transports
 created afterwards.
 
