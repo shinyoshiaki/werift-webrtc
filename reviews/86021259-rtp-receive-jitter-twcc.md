@@ -6,17 +6,15 @@ ide:
   dock: right
   baseCommit: "b37da4f700cdf621914b9f702703e626c9fcbc66"
   lineBase:
-    ".": "04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/src/media/receiver/nack.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/src/media/receiver/statistics.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/src/media/rtpReceiver.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/tests/media/nack.test.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/tests/media/rtpReceiver.test.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/tests/media/statistics.test.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/tests/pbt/nackPosition/nackPositionProperty.test.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
-    "packages/webrtc/tests/pbt/suites.ts": "working@04e7b85a4d367140bc01c01e514b499f437c3981"
+    ".": "a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/src/media/receiver/nack.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/src/media/receiver/statistics.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/src/media/rtpReceiver.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/tests/media/nack.test.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/tests/media/rtpReceiver.test.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/tests/media/statistics.test.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
+    "packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts": "working@a47e475b3e1f887c0ed2555ebfa962b47018e85d"
 ---
 # RTP 受信の改善と jitter 折り返し修正（#992〜#995、#997）
 
@@ -86,7 +84,7 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
   <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:79" tabindex="0"><rect x="10" y="80" width="160" height="44" rx="6"/><text x="20" y="98">① 間隔の差</text><text x="20" y="114">statistics.ts:79</text></g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:83" tabindex="0"><rect x="220" y="20" width="150" height="44" rx="6"/><text x="230" y="38">② 32 bit 化</text><text x="230" y="54">statistics.ts:83</text></g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:85" tabindex="0"><rect x="420" y="80" width="150" height="44" rx="6"/><text x="430" y="98">③ 蓄積</text><text x="430" y="114">statistics.ts:85</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:156" tabindex="0"><rect x="420" y="150" width="150" height="44" rx="6"/><text x="430" y="168">④ 読み出し</text><text x="430" y="184">statistics.ts:156</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/statistics.ts:157" tabindex="0"><rect x="420" y="150" width="150" height="44" rx="6"/><text x="430" y="168">④ 読み出し</text><text x="430" y="184">statistics.ts:157</text></g>
   <path class="removed" d="M170 112H420" marker-end="url(#a1)"/>
   <text x="180" y="132">そのまま蓄積（一周で約 2^32）</text>
   <path class="added" d="M90 80V42H220" marker-end="url(#a1)"/>
@@ -107,7 +105,7 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 ③ 差の絶対値を蓄積値 `jitter_q4`（jitter の 16 倍）に加え、1/16 ずつ減衰させます。蓄積値は最大で約 2^35 になるので、`>> 4` ではなく除算を使います。[packages/webrtc/src/media/receiver/statistics.ts:85](review-diff:packages/webrtc/src/media/receiver/statistics.ts:85)
 
-④ 読み出すときも除算します。結果は 0〜2^31 で、RR の欄に必ず収まります。[packages/webrtc/src/media/receiver/statistics.ts:156](review-diff:packages/webrtc/src/media/receiver/statistics.ts:156)
+④ 読み出すときも除算します。結果は 0〜2^31 で、RR の欄に必ず収まります。[packages/webrtc/src/media/receiver/statistics.ts:156](review-diff:packages/webrtc/src/media/receiver/statistics.ts:157)
 
 変更前後のコードに同じ入力を与えた実測値です。
 
@@ -127,7 +125,7 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 - 差がちょうど 2^31: [packages/webrtc/tests/media/statistics.test.ts:151](review-diff:packages/webrtc/tests/media/statistics.test.ts:151)
 - 桁あふれのない BigInt の計算と毎回照合する PBT（ランダム入力のテスト）: [packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:58](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:58)
 
-**差分の読み順**: [statistics.ts:79](review-diff:packages/webrtc/src/media/receiver/statistics.ts:79) → [statistics.ts:156](review-diff:packages/webrtc/src/media/receiver/statistics.ts:156) → [statistics.test.ts:78](review-diff:packages/webrtc/tests/media/statistics.test.ts:78) → [PBT の参照モデル:27](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:27) → [suites.ts:435](review-diff:packages/webrtc/tests/pbt/suites.ts:435)
+**差分の読み順**: [statistics.ts:79](review-diff:packages/webrtc/src/media/receiver/statistics.ts:79) → [statistics.ts:156](review-diff:packages/webrtc/src/media/receiver/statistics.ts:157) → [statistics.test.ts:78](review-diff:packages/webrtc/tests/media/statistics.test.ts:78) → [PBT の参照モデル:27](review-diff:packages/webrtc/tests/pbt/receiverJitter/receiverJitterProperty.test.ts:27) → [suites.ts:435](review-diff:packages/webrtc/tests/pbt/suites.ts:435)
 
 ## 2章 TWCC の未報告パケットをカウンタで数える（#993）
 
@@ -312,7 +310,8 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 | 媒体より先に RTX が届くと（鍵が変わった直後を含む）、間の番号をすべて NACK する | RTX は NACK の基点にせず、受信済みの番号として覚えるだけにする |
 | NACK が、RTX で進んだ位置と媒体の番号を比べる。媒体 1022、1024 と RTX の 1025 の後に、遅れた媒体 1 が届くと跳びと誤り、欠落 1023 を忘れて受信済みの番号まで 150 個求める | 跳びは、媒体の SSRC で受信した最大番号だけで判定する。RTX は欠落の範囲だけを進め、1,024 以上先の番号は受信済みとして覚えるだけにする |
 | 鍵が変わった直後の RR が、前の接続の損失率を伝えることがある。直後に学習した SSRC の MID の前後判定も、古い番号と比べる | 損失率の区間を鍵ごとに始め直す（累積損失は続く）。SSRC の学習でも、先に鍵を確かめる |
-| 鍵が同じまま 32,768 を超えて先の番号へ跳ぶと、追いつくまで RR の番号と NACK が止まる | 跳んだ後の 1 個目を、新しい位置として扱う。SRTP がこの跳びを通すのは、番号の最初の 1 周だけ |
+| 鍵が変わった後の最初のパケットが未交渉の payload type だと、鍵の変更に気づかない。`deliverUnknownPayloadRtp` と `filterProbePaddingOnReceiveRtp` を使うと、前の鍵で除いたパディングの分だけ番号がずれる（パディング 10、鍵の変更、未交渉の 11、12 の順で、アプリに 10 と 12 が届く） | 受信の入口（SSRC、RID、repaired RID）のすべてで、最初に鍵を確かめる |
+| 鍵が同じまま 32,768 以上先の番号へ跳ぶと、追いつくまで RR の番号と NACK が止まる | 跳んだ後の 1 個目を、新しい位置として扱う（32,767 までは、これまでどおり損失）。SRTP が 32,768 を超える跳びを通すのは、番号の最初の 1 周だけ |
 | ストリームや再開の 1 個目が次のパケットに追い越されると、本当の損失が隠れる（101、100、103、104 で損失 0） | 届いた最小の番号から期待数を数える（この例は 5 個中 1 個の損失） |
 | DLSR（最後の SR からの経過時間）が、システム時刻の補正でずれる | SR の受信時刻を単調時計で記録する |
 | ペーサー、probe、帯域推定の時計も、システム時刻の補正で動く | 単調時計から作った epoch ミリ秒を使う |
@@ -333,11 +332,13 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 先の番号から再開した場合、変更前は間の番号をすべて損失と報告していました。
 
-**同じ鍵のまま後ろの番号へ戻る再開は、修正後も受信できません。** SRTP の replay 保護が、最大番号より 1,024 以上後ろのパケットを捨てるためです。統計にもアプリにも届かず、RR は変わりません。replay 保護は develop から変えていません。相手の番号が追いついて 1,024 以内に入ると受信に戻りますが、その範囲でまだ届いていない番号は、届くまで損失に見えることがあります。
+**同じ鍵のまま後ろの番号へ戻る再開は、修正後も受信できません。** SRTP の replay 保護が、最大番号より 1,024〜32,768 個後ろのパケットを捨てるためです。32,768 を超えて戻る番号は、16 bit では次の周への前進と同じなので、SRTP も通し、間の番号は損失になります。統計にもアプリにも届かず、RR は変わりません。replay 保護は develop から変えていません。相手の番号が追いついて 1,024 以内に入ると受信に戻りますが、その範囲でまだ届いていない番号は、届くまで損失に見えることがあります。
 
 | 同じ鍵での番号の動き | SRTP | RR |
 | --- | --- | --- |
 | 20009 → 15000（後ろへ戻る） | すべて捨てる | 変わらない |
+| 100 → 32867（32,767 先） | 通す | 間の 32,766 個を損失に数える |
+| 100 → 32868（ちょうど 32,768 先、周の前半から） | 通す | 32868 が新しい位置。損失 0 |
 | 1099 → 40000（32,768 を超えて先、最初の 1 周） | 通す | 40000 が新しい位置。損失 0 |
 | 32,768 を超えて先（2 周目以降） | すべて捨てる | 変わらない |
 
@@ -351,36 +352,38 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 **ソース**
 
-- RR の損失と番号の欄: [packages/webrtc/src/media/receiver/statistics.ts:172](review-diff:packages/webrtc/src/media/receiver/statistics.ts:172)
-- 損失率の計算: [packages/webrtc/src/media/receiver/statistics.ts:151](review-diff:packages/webrtc/src/media/receiver/statistics.ts:151)
+- RR の損失と番号の欄: [packages/webrtc/src/media/receiver/statistics.ts:172](review-diff:packages/webrtc/src/media/receiver/statistics.ts:173)
+- 損失率の計算: [packages/webrtc/src/media/receiver/statistics.ts:151](review-diff:packages/webrtc/src/media/receiver/statistics.ts:152)
 - 拡張番号での管理: [packages/webrtc/src/media/receiver/receiverTwcc.ts:199](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:199)
 - 新しい位置への移動: [packages/webrtc/src/media/receiver/statistics.ts:119](review-diff:packages/webrtc/src/media/receiver/statistics.ts:119)
-- 鍵の入れ替わりの検知: 統計と NACK は [packages/webrtc/src/media/rtpReceiver.ts:294](review-diff:packages/webrtc/src/media/rtpReceiver.ts:294)、TWCC は [packages/webrtc/src/media/receiver/receiverTwcc.ts:177](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:177)
+- 鍵の入れ替わりの検知: 統計と NACK は [packages/webrtc/src/media/rtpReceiver.ts:294](review-diff:packages/webrtc/src/media/rtpReceiver.ts:295)、TWCC は [packages/webrtc/src/media/receiver/receiverTwcc.ts:177](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:177)
 - NACK の位置と RTX の扱い: [packages/webrtc/src/media/receiver/nack.ts:213](review-diff:packages/webrtc/src/media/receiver/nack.ts:213)
-- 32,768 を超えて先へ跳んだかの判定: [packages/webrtc/src/media/receiver/statistics.ts:135](review-diff:packages/webrtc/src/media/receiver/statistics.ts:135)
+- 32,768 以上先へ跳んだかの判定: [packages/webrtc/src/media/receiver/statistics.ts:135](review-diff:packages/webrtc/src/media/receiver/statistics.ts:136)
 - 追い越された 1 個目を期待数に入れる処理: [packages/webrtc/src/media/receiver/statistics.ts:92](review-diff:packages/webrtc/src/media/receiver/statistics.ts:92)
 - 符号付きの累積損失: [packages/rtp/src/rtcp/rr.ts:126](review-diff:packages/rtp/src/rtcp/rr.ts:126)
 - SR の octet count: [packages/webrtc/src/media/sender/senderStats.ts:196](review-diff:packages/webrtc/src/media/sender/senderStats.ts:196)
 - 送信側の時計: [packages/webrtc/src/utils.ts:73](review-diff:packages/webrtc/src/utils.ts:73)
 - feedback を区切る判定: [packages/webrtc/src/media/receiver/receiverTwcc.ts:257](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:257)
-- RR の組み立て: [packages/webrtc/src/media/rtpReceiver.ts:1034](review-diff:packages/webrtc/src/media/rtpReceiver.ts:1034)
+- RR の組み立て: [packages/webrtc/src/media/rtpReceiver.ts:1034](review-diff:packages/webrtc/src/media/rtpReceiver.ts:1035)
 
 **確認方法**
 
-- 実際の SRTP で暗号化・復号したパケットから RR を作り、参照モデル、実際に失った数、到着の揺らぎと比べる PBT（鍵の入れ替え、再開、長い欠落を含む）: [packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:277](review-diff:packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:277)
+- 実際の SRTP で暗号化・復号したパケットから RR を作り、参照モデル、実際に失った数、到着の揺らぎと比べる PBT（鍵の入れ替え、再開、長い欠落を含む）: [packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:277](review-diff:packages/webrtc/tests/pbt/receiverReport/receiverReportProperty.test.ts:278)
 - 実際の DTLS 再起動の後に、後ろの番号から再開しても損失と jitter が増えない: [packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:69](review-diff:packages/webrtc/tests/transport/dtlsPeerRestart.test.ts:69)
 - 再開、追い越し、欠落のどこで RR を送っても、損失率と累積損失が実際に失った数と一致することの PBT。同じ鍵で後ろへ戻ると SRTP が捨て、RR が変わらないことも確かめる: 同じファイルの `a restart neither adds loss to any report nor hides a real one`
-- 同じ鍵のまま先へ跳ぶ場合と、後ろへ戻って SRTP に捨てられる場合（実際の `SrtpSession`）: [packages/webrtc/tests/media/statistics.test.ts:223](review-diff:packages/webrtc/tests/media/statistics.test.ts:223)、[packages/webrtc/tests/media/statistics.test.ts:260](review-diff:packages/webrtc/tests/media/statistics.test.ts:260)
-- 鍵が変わった後の TWCC が、今の相手から届いた分だけを受信済みにすることの PBT（送信履歴まで通す）: [packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:76](review-diff:packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:76)
-- 鍵が変わった後の受信器が、新しく作った受信器と同じ動きをすることの PBT（RTX、RED、パディング、NACK、LSR / DLSR、損失）: [packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:256](review-diff:packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:256)
+- 同じ鍵のまま先へ跳ぶ場合と、後ろへ戻って SRTP に捨てられる場合（実際の `SrtpSession`）: [packages/webrtc/tests/media/statistics.test.ts:223](review-diff:packages/webrtc/tests/media/statistics.test.ts:231)、[packages/webrtc/tests/media/statistics.test.ts:260](review-diff:packages/webrtc/tests/media/statistics.test.ts:324)
+- 鍵が変わった後の TWCC が、今の相手から届いた分だけを受信済みにすることの PBT（送信履歴まで通す）: [packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:76](review-diff:packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:87)
+- 鍵が変わった後の受信器が、新しく作った受信器と同じ動きをすることの PBT（RTX、RED、パディング、未交渉の payload type、NACK、LSR / DLSR、損失。SSRC と RID の経路、2 つの opt-in の有無を含む）: [packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:256](review-diff:packages/webrtc/tests/pbt/receiverRekey/receiverRekeyProperty.test.ts:272)
+- 鍵が変わった後の最初のパケットが未交渉の payload type でも番号がずれないこと（SSRC と RID の経路）: `packages/webrtc/tests/media/unknownPayloadRtp.test.ts` の「SRTP の鍵が変わった後」
+- 前進の幅 32,767、32,768、32,769 の境界: `statistics.test.ts`（実際の `SrtpSession`、1 周目と 2 周目）と `nack.test.ts`
 - 媒体と RTX が別々の replay window を通るとき、NACK が届いていない番号だけをすべて求めることの PBT: [packages/webrtc/tests/pbt/nackPosition/nackPositionProperty.test.ts:59](review-diff:packages/webrtc/tests/pbt/nackPosition/nackPositionProperty.test.ts:59)
-- 遅れた媒体を跳びと誤らない固定の例: [packages/webrtc/tests/media/nack.test.ts:86](review-diff:packages/webrtc/tests/media/nack.test.ts:86)
+- 遅れた媒体を跳びと誤らない固定の例: [packages/webrtc/tests/media/nack.test.ts:86](review-diff:packages/webrtc/tests/media/nack.test.ts:113)
 - DLSR が時刻の補正に影響されないことの PBT: 同じファイルの `DLSR is the time since the last Sender Report`
 - RR と SR の報告ブロックを往復させる PBT: [packages/rtp/tests/pbt/receptionReport/receptionReportProperty.test.ts:35](review-diff:packages/rtp/tests/pbt/receptionReport/receptionReportProperty.test.ts:35)
-- 70 本の SSRC を 31・31・8 個の RR に分けて送る: [packages/webrtc/tests/media/rtpReceiver.test.ts:104](review-diff:packages/webrtc/tests/media/rtpReceiver.test.ts:104)
-- 実際の送信ループで、損失が上限を超えても RR が送られる: [packages/webrtc/tests/media/rtpReceiver.test.ts:71](review-diff:packages/webrtc/tests/media/rtpReceiver.test.ts:71)
+- 70 本の SSRC を 31・31・8 個の RR に分けて送る: [packages/webrtc/tests/media/rtpReceiver.test.ts:104](review-diff:packages/webrtc/tests/media/rtpReceiver.test.ts:109)
+- 実際の送信ループで、損失が上限を超えても RR が送られる: [packages/webrtc/tests/media/rtpReceiver.test.ts:71](review-diff:packages/webrtc/tests/media/rtpReceiver.test.ts:76)
 - 番号の周回: [packages/webrtc/tests/media/statistics.test.ts:178](review-diff:packages/webrtc/tests/media/statistics.test.ts:178)
-- 時計の補正: [packages/webrtc/tests/media/statistics.test.ts:377](review-diff:packages/webrtc/tests/media/statistics.test.ts:377)
+- 時計の補正: [packages/webrtc/tests/media/statistics.test.ts:377](review-diff:packages/webrtc/tests/media/statistics.test.ts:460)
 - 20 秒の停止: [packages/webrtc/tests/media/receiverTwcc.test.ts:233](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:233)
 - 番号の重なり: [packages/webrtc/tests/media/receiverTwcc.test.ts:261](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:261)
 
@@ -408,8 +411,9 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 **ほかの制限**
 
-- **32,768 個以上続く本当の欠落は、損失に数えません**（5章）。再開と区別できないためです。最大番号が追いつくのは、SRTP の番号が最初の 1 周にある間だけです。それ以降の大きな前進は SRTP（RFC 3711 の番号推定）が捨てるので、統計には届きません。develop でも同じです。
-- **鍵が同じまま 32,768 以下だけ先の番号へ跳ぶ再開は、これまでどおり損失に数えます**。本当の欠落と区別できないためです。
+- **32,767 個以上続く本当の欠落（32,768 以上の前進）は、損失に数えません**（5章）。再開と区別できないためです。最大番号が追いつくのは、SRTP の番号が最初の 1 周にある間だけです。それ以降の大きな前進は SRTP（RFC 3711 の番号推定）が捨てるので、統計には届きません。develop でも同じです。
+- **鍵が同じまま 32,768 を超えて先へ跳ぶと、番号が次に一周したところで、その SSRC の受信が鍵の変更まで止まります**。SRTP が最初の 1 周のパケットは通すものの、番号推定の基準を進めないためです（`packages/rtp/src/srtp/context/context.ts` の `commitPacketIndex`）。0〜100 を受信し 101〜39,999 を失う例を実際の `SrtpSession` で再現し、65,535 までは届き、65,536 以降はすべて拒否されました。develop と同じです。SRTP の認証と replay 保護に関わるので、別チケットで扱います。
+- **鍵が同じまま 32,767 以下だけ先の番号へ跳ぶ再開は、これまでどおり損失に数えます**。本当の欠落と区別できないためです。
 - **鍵が同じまま 64,513 以上先へ跳ぶと、遅れたパケットに見えます**。番号が追いつくまで RR の最大番号は動きません。
 - **鍵が変わった前後の間の番号は、損失に数えません**。100 の後に鍵が変わり、106 から届いた場合の 101〜105 です。相手が番号を続けていても、送られなかった番号と区別できないためです。同じ理由で、NACK も求めず、TWCC も報告しません。意図した挙動です。
 - **番号を続ける相手でも、鍵が変わると新しい受信器と同じ状態から始めます**。再起動した相手と区別できないためです。直前の RED の冗長ブロックが二重に届いたり、`filterProbePaddingOnReceiveRtp` の出力番号が、それまでに除いたパディングの分だけ飛んだりすることがあります。
@@ -421,22 +425,23 @@ develop に対するソースの変更は `statistics.ts`、`receiverTwcc.ts`、
 
 ## 検証結果
 
-**最後のソース変更後**（`nack.ts` の NACK の位置、`statistics.ts` の損失率の区間、`rtpReceiver.ts` の SSRC の学習。Node 24.24）
+**最後のソース変更後**（`rtpReceiver.ts` の受信の入口での鍵の確認、`nack.ts` の空の `Set` の確保の省略。Node 24.24）
 
 | 対象 | 結果 |
 | --- | --- |
-| `type`、`sans-io:check`、`doc:check`、`test:sim`、`build`、import-test の `test:types` | 成功 |
-| `packages/webrtc` の全テスト（`--retry=0`） | 8469 件成功、218 件スキップ、1 件失敗（`wptJsTest.test.ts`。`third_party/wpt` が未取得のため）。その後に `nack.test.ts` へ 1 件足し、そのファイルの成功を確認 |
-| `pbt:deep`（nackPosition は 10000 シードと、1 件 1,500 パケットの 600 シード。receiver、receiverReport、receiverJitter、receiverRekey、twcc、simulcastRtx は各 1000 シード） | 失敗 0 |
+| `type`、`sans-io:check`、`test:sans-io`、`sans-io:scriptc`、`doc:check`、`test:sim`、`build`、import-test の `test:types` | 成功 |
+| `packages/webrtc` の全テスト（`--retry=0`、3 分割） | 8485 件成功、218 件スキップ、1 件失敗（`wptJsTest.test.ts`。`third_party/wpt` が未取得のため） |
+| `pbt:deep`（receiverRekey、receiverReport、nackPosition、receiver、receiverJitter、twcc、simulcastRtx は各 1000 シード） | 失敗 0 |
 | develop との相互接続（`test:interop-develop`） | 161 件成功 |
 | Chrome の E2E（`npm run e2e`） | 94 件と DTLS 43 件が成功、失敗 0 |
-| 今回の修正を 1 か所ずつ 16 通りに壊して実行 | どれもテストが失敗（最初に検出できなかった 5 通りは、固定のテストを足した） |
+| 修正前のソースで新しいテストを実行 | 固定のテストと receiverRekey の PBT が失敗（不具合を検出できる） |
+| 今回の変更箇所と半周の境界を 1 か所ずつ 6 通りに壊して実行 | どれもテストが失敗 |
 
 **その前の版で確認したもの**（その後のソース変更は `statistics.ts`、`receiverTwcc.ts`、`nack.ts`、`rtpReceiver.ts` だけ）
 
 | 対象 | 結果 |
 | --- | --- |
-| `test:sans-io`、`sans-io:scriptc`、`native:check` | 成功 |
+| `native:check` | 成功 |
 | `packages/rtp` のテストと `test:browser` | 2067 件成功、`test:browser` も成功（`packages/rtp` はその後変わっていない） |
 | `pbt:deep`（bwe、sender、retransmissionHistory は各 1000 シード、receptionReport は 2000 シード） | 失敗 0 |
 | 固定版の WPT（`npm run wpt`）と、WPT を取得した状態の `wptJsTest.test.ts` | 成功 |

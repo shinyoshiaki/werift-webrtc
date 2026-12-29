@@ -141,8 +141,10 @@ export type RestartStep =
 /**
  * Runs of consecutive packets on one stream. Each key starts with a run at a
  * low number, or shortly after the last one; with the same keys the sender may
- * then jump ahead by more than half the number space (SRTP delivers that in
- * the first cycle), and go back behind the replay window (SRTP drops that).
+ * then jump ahead by half the number space or more (SRTP delivers that in
+ * the first cycle), and go back behind the replay window by up to half the
+ * number space from where SRTP counts (it drops that; further back is the same
+ * as ahead into the next cycle).
  * Packets of a run get lost and overtake each other, also its first ones. Half
  * of the seeds lose nothing. A Receiver Report may follow any packet.
  */
@@ -185,17 +187,21 @@ export function randomRestartSteps(
       rng.int(1, 30),
     );
     let highest = next - 1;
+    let lowest = 0;
     if (rng.chance(0.6)) {
+      // 最後の番号からちょうど半分、または半分より先
+      const skipped = rng.pick([0x7fff, rng.int(0x8000, 0xb000)]);
       highest =
-        run(
-          "ahead",
-          next + rng.int(0x8001, 0xb000),
-          rng.pick([1, 2, 3, rng.int(4, 30)]),
-        ) - 1;
+        run("ahead", next + skipped, rng.pick([1, 2, 3, rng.int(4, 30)])) - 1;
+      // ちょうど半分の前進では SRTP の基準 (s_l) も進む。そこから半分を超えて戻る
+      // 番号は、16 bit では次の周への前進と同じで、SRTP も通す
+      if (skipped === 0x7fff) lowest = highest - 0x8000;
     }
     const count = rng.int(1, 30);
     const room = highest - MAX_LATE - count;
-    if (room > 0 && rng.chance(0.4)) run("behind", rng.int(0, room), count);
+    if (room > lowest && rng.chance(0.4)) {
+      run("behind", rng.int(lowest, room), count);
+    }
   }
   return steps;
 }

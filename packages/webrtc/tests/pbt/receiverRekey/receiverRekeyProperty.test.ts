@@ -9,6 +9,7 @@ import {
   defaultPeerConfig,
   RtcpSenderInfo,
   RtcpSrPacket,
+  type RtpPacket,
   TwccFeedbackAdapter,
 } from "../../../src";
 import { ReceiverTWCC } from "../../../src/media/receiver/receiverTwcc";
@@ -23,10 +24,17 @@ import {
 } from "../../media/rtpReceiverTestUtils";
 import { decodeTwccFeedback, twccSentInfo } from "../../media/twccTestUtils";
 import {
+  type ReceiverSetup,
   type ReceiverStep,
   randomReceiverGenerations,
+  randomReceiverSetup,
   randomTwccGenerations,
 } from "./generator";
+
+/** 交渉していない payload type */
+const unknownPayloadType = 110;
+/** RID の経路で使う RID */
+const layerRid = "high";
 
 /**
  * Properties of the receive side after new SRTP keys (the peer restarted its
@@ -38,8 +46,8 @@ import {
  *   the packets of its generation that arrived, never one of an earlier
  *   generation, also when the periodic feedback runs before the first packet;
  * - `RTCRtpReceiver`: after the key change it does what a new receiver does
- *   with the same packets: the packets delivered (RTX, RED, padding filter),
- *   the numbers NACK asks for, LSR / DLSR and the loss in the Receiver Report,
+ *   with the same packets, routed by SSRC or RID: the packets delivered (RTX,
+ *   RED, padding filter, unnegotiated payload types) and their numbers, the numbers NACK asks for, LSR / DLSR and the loss in the Receiver Report,
  *   except that the cumulative loss continues.
  *
  * CI runs `WERIFT_RECEIVER_REKEY_SEEDS` (default 60) seeds from
@@ -69,6 +77,9 @@ describe(
       "loss before the key change": 0,
       "loss after the key change": 0,
       "report between the key change and the next packet": 0,
+      "unknown payload first after the key change, padding before (ssrc)": 0,
+      "unknown payload first after the key change, padding before (rid)": 0,
+      "only unknown payloads before the key change, padding filtered after": 0,
     };
 
     test.each(cases)(
@@ -164,30 +175,31 @@ describe(
     );
 
     /** Arrange: 届いた packet を記録する受信器 */
-    const recordedReceiver = (kind: "video" | "audio") => {
-      const { receiver, track, dtls } = createVideoReceiver(
-        kind === "audio"
-          ? { kind, red: true }
-          : {
-              nack: true,
-              rtx: true,
-              peerConfig: {
-                ...defaultPeerConfig,
-                filterProbePaddingOnReceiveRtp: true,
-              },
-            },
-      );
+    const recordedReceiver = (
+      kind: "video" | "audio",
+      { route, ...options }: ReceiverSetup,
+    ) => {
+      const { receiver, track, dtls } = createVideoReceiver({
+        ...(kind === "audio" ? { kind, red: true } : { nack: true, rtx: true }),
+        peerConfig: { ...defaultPeerConfig, ...options },
+      });
+      receiver.trackByRID[layerRid] = track;
       dtls.srtp = {} as typeof dtls.srtp;
       const delivered: string[] = [];
       track.onReceiveRtp.subscribe(({ header, payload }, _extensions, info) => {
         delivered.push(`${info?.type} ${header.sequenceNumber} ${payload}`);
       });
-      return { receiver, dtls, delivered };
+      /** 媒体の SSRC の packet を、SSRC か RID の経路で渡す */
+      const deliver = (packet: RtpPacket) =>
+        route === "rid"
+          ? receiver.handleRtpByRid(packet, layerRid, {})
+          : receiver.handleRtpBySsrc(packet, {});
+      return { receiver, dtls, delivered, deliver };
     };
 
     /** Act: 1 step を受信器に渡す。payload には世代と番号が入る */
     const receive = (
-      receiver: RTCRtpReceiver,
+      { receiver, deliver }: ReturnType<typeof recordedReceiver>,
       step: ReceiverStep,
       generation: string,
       rtxSeq: number,
@@ -215,28 +227,32 @@ describe(
           });
         }
         red.blocks.push({ block: payload(step.seq), blockPT: 96 });
-        receiver.handleRtpBySsrc(
+        deliver(
           createMediaRtpPacket({
             sequenceNumber: step.seq,
             payloadType: 111,
             payload: red.serialize(),
           }),
-          {},
         );
       } else if (step.kind === "padding") {
-        receiver.handleRtpBySsrc(
-          createPaddingOnlyRtpPacket({ sequenceNumber: step.seq }),
-          {},
+        deliver(createPaddingOnlyRtpPacket({ sequenceNumber: step.seq }));
+      } else if (step.kind === "unknown") {
+        deliver(
+          createMediaRtpPacket({
+            sequenceNumber: step.seq,
+            payloadType: unknownPayloadType,
+            payload: payload(step.seq),
+          }),
         );
       } else if (step.kind === "media" || step.kind === "rtx") {
         const media = createMediaRtpPacket({
           sequenceNumber: step.seq,
           payload: payload(step.seq),
         });
-        receiver.handleRtpBySsrc(
-          step.kind === "rtx" ? createRtxRtpPacket(media, 97, rtxSeq) : media,
-          {},
-        );
+        if (step.kind === "media") deliver(media);
+        // RTX の SSRC は記述 (FID) で媒体と組になっている
+        else
+          receiver.handleRtpBySsrc(createRtxRtpPacket(media, 97, rtxSeq), {});
       }
     };
 
@@ -256,22 +272,20 @@ describe(
       title("a receiver ($kind) continues like a new one"),
       ({ seed, kind }) => {
         // Arrange: 鍵が入れ替わる受信器と、入れ替え後に作った受信器
-        const [before, after] = randomReceiverGenerations(
-          seededRandom(seed),
-          steps,
-          kind,
-        );
+        const rng = seededRandom(seed);
+        const setup = randomReceiverSetup(rng);
+        const [before, after] = randomReceiverGenerations(rng, steps, kind);
         let nowMs = 1_000;
         const clock = vi
           .spyOn(performance, "now")
           .mockImplementation(() => nowMs);
-        const rekeyed = recordedReceiver(kind);
-        const fresh = recordedReceiver(kind);
+        const rekeyed = recordedReceiver(kind, setup);
+        const fresh = recordedReceiver(kind, setup);
         const nack = getReceiverNack(rekeyed.receiver);
         try {
           before.forEach((step, i) => {
             if (step.kind === "wait") nowMs += step.ms;
-            else receive(rekeyed.receiver, step, "old", i);
+            else receive(rekeyed, step, "old", i);
             if (step.kind === "padding") {
               coverage["padding before the key change"]++;
             }
@@ -284,6 +298,29 @@ describe(
             (rekeyed.receiver as any).remoteStreams[defaultVideoSsrc]
               ?.packets_lost ?? 0;
           if (lostBefore > 0) coverage["loss before the key change"]++;
+          const kinds = (steps: ReceiverStep[]) =>
+            steps.flatMap((s) => ("seq" in s ? [s.kind] : []));
+          if (
+            setup.deliverUnknownPayloadRtp &&
+            setup.filterProbePaddingOnReceiveRtp
+          ) {
+            if (
+              kinds(before).includes("padding") &&
+              kinds(after)[0] === "unknown"
+            ) {
+              coverage[
+                `unknown payload first after the key change, padding before (${setup.route})`
+              ]++;
+            }
+            if (
+              kinds(before).every((k) => k === "unknown") &&
+              kinds(after).includes("padding")
+            ) {
+              coverage[
+                "only unknown payloads before the key change, padding filtered after"
+              ]++;
+            }
+          }
           if (nack.lostSeqNumbers.length > 0) {
             coverage["NACK holes at the key change"]++;
           }
@@ -330,8 +367,8 @@ describe(
               // Act: 両方に同じ packet を渡す
               if (step.kind === "rtx" && !media) coverage["RTX before media"]++;
               if (step.kind === "media") media = true;
-              receive(rekeyed.receiver, step, "new", i);
-              receive(fresh.receiver, step, "new", i);
+              receive(rekeyed, step, "new", i);
+              receive(fresh, step, "new", i);
             }
             // Assert: NACK が求める番号は新しい受信器と同じ
             const holes = getReceiverNack(fresh.receiver).lostSeqNumbersOf(

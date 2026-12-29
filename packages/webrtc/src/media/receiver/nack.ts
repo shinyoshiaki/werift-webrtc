@@ -173,7 +173,7 @@ class NackStream {
    * SSRC itself, the reference of {@link extend}.
    */
   private mediaExt?: number;
-  /** Newest 16-bit number when the media jumped ahead by half the numbers. */
+  /** Newest 16-bit number when the media jumped ahead by half the numbers or more. */
   private jumpedFrom?: number;
   /**
    * Extended sequence number and timestamp of the newest packet, RTX included:
@@ -265,15 +265,9 @@ class NackStream {
     // 新しい欠落: 台帳に入るのは末尾 MAX_HOLES 個まで (それ以前は要求も検証もしない)。
     const from = Math.max(this.newestExt + 1, ext - MAX_HOLES);
     let added = false;
-    const received = new Set<number>();
-    for (const early of this.restoredEarly) {
-      const earlyExt = this.extend(early);
-      if (earlyExt > ext) continue;
-      received.add(earlyExt);
-      this.restoredEarly.delete(early);
-    }
+    const received = this.takeRestoredUpTo(ext);
     for (let missing = from; missing < ext; missing++) {
-      if (received.has(missing)) continue;
+      if (received?.has(missing)) continue;
       added = true;
       this.holes.set(missing, {
         sequenceNumber: missing & 0xffff,
@@ -327,6 +321,19 @@ class NackStream {
     const media = this.mediaExt!;
     const delta = (sequenceNumber - media) & 0xffff;
     return media + (delta < 0x8000 ? delta : delta - 0x10000);
+  }
+
+  /** Take the numbers up to `ext` out of {@link restoredEarly}, if any are there. */
+  private takeRestoredUpTo(ext: number) {
+    if (this.restoredEarly.size === 0) return undefined;
+    const received = new Set<number>();
+    for (const early of this.restoredEarly) {
+      const earlyExt = this.extend(early);
+      if (earlyExt > ext) continue;
+      received.add(earlyExt);
+      this.restoredEarly.delete(early);
+    }
+    return received;
   }
 
   private rememberRestored(sequenceNumber: number) {

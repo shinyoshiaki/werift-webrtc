@@ -287,8 +287,9 @@ export class RTCRtpReceiver {
    * packets with earlier ones starts from the next packet, like in a new
    * receiver. The totals of the statistics continue. `retiredSsrcsByRid`
    * stays, too: a peer that restarted picks new SSRCs, and one that did not
-   * still needs the RID of a replaced FID media SSRC. Runs before anything
-   * reads or reports that state. `ReceiverTWCC` does the same for its own.
+   * still needs the RID of a replaced FID media SSRC. Every entry point that
+   * receives, learns or reports runs it first. `ReceiverTWCC` does the same
+   * for its own.
    * @internal
    */
   followSrtpRekey() {
@@ -1263,13 +1264,19 @@ export class RTCRtpReceiver {
     this.onRtcp.execute(packet);
   }
 
+  // The RTP entry points below check the SRTP keys before anything else: also a
+  // packet that is dropped or delivered raw (an unnegotiated payload type)
+  // may read or leave state of its keys
+  // (tests/media/unknownPayloadRtp.test.ts "最初に届く未交渉 PT の番号を、前の鍵の padding の分だけ詰めない").
   handleRtpBySsrc = (packet: RtpPacket, extensions: Extensions) => {
+    this.followSrtpRekey();
     const track = this.trackBySSRC[packet.header.ssrc];
 
     this.handleRTP(packet, extensions, track);
   };
 
   handleRtpByRid = (packet: RtpPacket, rid: string, extensions: Extensions) => {
+    this.followSrtpRekey();
     const track = this.trackByRID[rid];
     const { ssrc } = packet.header;
     if (!track) {
@@ -1343,6 +1350,7 @@ export class RTCRtpReceiver {
     repairedRid: string,
     extensions: Extensions,
   ) => {
+    this.followSrtpRekey();
     if (!this.trackByRID[repairedRid]) {
       log("repaired rid has no track", repairedRid);
       this.rejectedSsrcs.push(packet.header.ssrc);
@@ -1739,7 +1747,6 @@ export class RTCRtpReceiver {
       return;
     }
 
-    this.followSrtpRekey();
     let remoteStream = this.remoteStreams[packet.header.ssrc];
     if (!remoteStream) {
       remoteStream = new StreamStatistics(codec.clockRate);

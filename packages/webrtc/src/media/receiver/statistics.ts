@@ -128,7 +128,8 @@ export class StreamStatistics {
    * Whether `seq` is half the number space or more ahead of `max`, although it
    * compares as behind. SRTP already dropped everything older than its replay
    * window, so a packet that seems further behind can only be ahead. SRTP lets
-   * a jump over half the space through only in the first cycle of the numbers
+   * a jump over half the space through only in the first cycle of the numbers,
+   * and one of exactly half (32,768) only from the lower half of a cycle
    * (RFC 3711 §3.3.1); a stream that goes back with the same keys never gets
    * here.
    */

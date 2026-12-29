@@ -83,6 +83,33 @@ describe("media/nack", () => {
     nack.close();
   });
 
+  test.each([
+    // 32,767 個先までは欠落として、新しいほうから 150 個を求める
+    { ahead: 32767, requested: 150 },
+    { ahead: 32768, requested: 0 },
+    { ahead: 32769, requested: 0 },
+  ])(
+    "媒体が $ahead 個先へ進むと、間の番号を $requested 個求める",
+    ({ ahead, requested }) => {
+      // Arrange: 100 を受信する
+      const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+      nack.addPacket(packet(1, 100));
+
+      // Act: ahead 個先の番号が届く
+      nack.addPacket(packet(1, 100 + ahead));
+
+      // Assert: 番号空間の半分以上の前進だけを新しい位置とする
+      const lost = nack.lostSeqNumbersOf(1);
+      nack.close();
+      expect(lost).toEqual(
+        Array.from(
+          { length: requested },
+          (_, i) => 100 + ahead - requested + i,
+        ),
+      );
+    },
+  );
+
   test("RTX が媒体より先の番号を復元しても、replay window の端で遅れた媒体を跳びと誤らない", () => {
     // Arrange: 媒体の最大は 1024、RTX が 1025 を復元し、1023 が欠落している
     const nack = new NackHandler(new MockRTCRtpReceiver() as any);

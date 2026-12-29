@@ -49,7 +49,7 @@ export function randomNackArrivals(
   while (arrivals.length < length) {
     if (arrivals.length === jumpAt) {
       jumped = true;
-      start = next = highest + 0x8000 + rng.int(0, 0x2000);
+      start = next = highest + rng.pick([0x8000, rng.int(0x8001, 0xa000)]);
       highest = next++;
       arrivals.push({ kind: "media", ext: highest, jump: true });
       continue;
@@ -57,7 +57,10 @@ export function randomNackArrivals(
     if (next > start && rng.chance(0.15)) {
       // 遅れた媒体と重複。窓の境界と直近
       const back = rng.chance(0.5) ? edge() : rng.int(0, 40);
-      arrivals.push({ kind: "media", ext: sent(highest - back) });
+      const ext = sent(highest - back);
+      // まだ何も届いていなければ、これが最初の媒体になる
+      highest = Math.max(highest, ext);
+      arrivals.push({ kind: "media", ext });
       continue;
     }
     if (next > start && rng.chance(0.3)) {

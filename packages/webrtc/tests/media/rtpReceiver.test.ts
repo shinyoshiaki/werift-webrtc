@@ -25,16 +25,21 @@ import {
 import { RTCRtpReceiver } from "../../src/media/rtpReceiver";
 import { createDtlsTransport } from "../fixture";
 import {
+  collectDeliveredRtp,
   collectReceivedRtp,
   createMediaRtpPacket,
   createPaddingOnlyRtpPacket,
   createRtxRtpPacket,
+  createSimulcastMediaPacket,
+  createSimulcastRtxFor,
+  createSimulcastRtxReceiver,
   createVideoReceiver,
   defaultVideoSsrc,
   getReceiverNack,
   invalidRedPayloadNames,
   invalidRedPayloads,
   receiveMediaOrPadding,
+  retransmissionsOf,
 } from "./rtpReceiverTestUtils";
 
 const omitProbePaddingConfig = {
@@ -221,6 +226,30 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
       receiver.stop();
       vi.useRealTimers();
     }
+  });
+
+  test("SRTP の鍵が入れ替わったら、repaired RID の RTX が最初に届いても前の鍵の欠落を復元しない", () => {
+    // Arrange: RID の媒体 SSRC で 11 が欠落している
+    const { router, receiver, dtls } = createSimulcastRtxReceiver();
+    dtls.srtp = {} as typeof dtls.srtp;
+    const delivered = collectDeliveredRtp(receiver.trackByRID.high);
+    for (const sequenceNumber of [10, 12]) {
+      router.routeRtp(
+        createSimulcastMediaPacket({ ssrc: 1000, sequenceNumber, rid: "high" }),
+      );
+    }
+
+    // Act: 鍵が入れ替わり、11 を復元する RTX が最初に届く
+    dtls.srtp = {} as typeof dtls.srtp;
+    router.routeRtp(
+      createSimulcastRtxFor(1000, 11, { rtxSsrc: 1001, rrid: "high" }),
+    );
+    const holes = getReceiverNack(receiver).holeCountOf(1000);
+    receiver.stop();
+
+    // Assert: 前の鍵の欠落の台帳とは照合しない
+    expect(retransmissionsOf(delivered)).toEqual([]);
+    expect(holes).toBe(0);
   });
 
   test("SRTP の鍵が入れ替わった直後に学習した SSRC の MID は、古い番号の packet では更新されない", () => {

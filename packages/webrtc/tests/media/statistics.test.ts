@@ -192,7 +192,10 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     expect(counter.takeReceptionReport().highestSequence).toBe(3);
   });
 
-  /** Arrange: 1 つの鍵の SRTP を通して受信し、受信側が捨てた番号を返す */
+  /**
+   * Arrange: 1 つの鍵の SRTP を通して受信し、受信側が捨てた番号を返す。
+   * `lost` は送信側が先に送り、届かない番号
+   */
   const srtpReceiver = (counter: StreamStatistics) => {
     const key = Buffer.alloc(16, 1);
     const salt = Buffer.alloc(14, 2);
@@ -207,8 +210,12 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     } as const;
     const sender = new SrtpSession(options);
     const receiver = new SrtpSession(options);
-    return (packets: RtpPacket[], firstAt = 0) =>
-      packets.flatMap(({ payload, header }, i) => {
+    return (packets: RtpPacket[], firstAt = 0, lost: number[] = []) => {
+      for (const seq of lost) {
+        const [{ payload, header }] = createRtpPackets(1, seq);
+        sender.encrypt(payload, header);
+      }
+      return packets.flatMap(({ payload, header }, i) => {
         const wire = sender.encrypt(payload, header);
         try {
           counter.add(receiver.decryptPacket(wire), firstAt + i * 0.02);
@@ -218,6 +225,7 @@ describe("packages/webrtc/src/media/statics.ts", () => {
           return [header.sequenceNumber];
         }
       });
+    };
   };
 
   test("a jump of more than half the numbers with the same keys is a new position, not loss or jitter", () => {
@@ -257,6 +265,62 @@ describe("packages/webrtc/src/media/statics.ts", () => {
   });
 
   test.each([
+    // 32,767 個先までは、間の 32,766 個を失った前進
+    { ahead: 32767, rejected: [], packetsLost: 32766, highest: 32867 },
+    // ちょうど半分からは、新しい位置
+    { ahead: 32768, rejected: [], packetsLost: 0, highest: 32868 },
+    { ahead: 32769, rejected: [], packetsLost: 0, highest: 32869 },
+  ])(
+    "in the first cycle, $ahead numbers ahead of 100 with the same keys give the loss $packetsLost",
+    ({ ahead, rejected, packetsLost, highest }) => {
+      // Arrange: 100 を受信する
+      const counter = new StreamStatistics(8000);
+      const receive = srtpReceiver(counter);
+      receive(createRtpPackets(1, 100));
+
+      // Act: 同じ鍵のまま、ahead 個先の番号が届く
+      const dropped = receive(createRtpPackets(1, 100 + ahead), 1);
+
+      // Assert: SRTP を通り、半分以上の前進だけを新しい位置とする
+      expect(dropped).toEqual(rejected);
+      expect(counter.takeReceptionReport()).toMatchObject({
+        packetsLost,
+        highestSequence: highest,
+      });
+    },
+  );
+
+  test.each([
+    {
+      ahead: 32767,
+      rejected: [],
+      packetsLost: 32766,
+      highest: 0x10000 + 32867,
+    },
+    // SRTP の番号推定は、ちょうど半分の前進を周の前半でだけ通す
+    { ahead: 32768, rejected: [], packetsLost: 0, highest: 0x10000 + 32868 },
+    { ahead: 32769, rejected: [32869], packetsLost: 0, highest: 0x10000 + 100 },
+  ])(
+    "in the second cycle, $ahead numbers ahead of 100 with the same keys give the loss $packetsLost",
+    ({ ahead, rejected, packetsLost, highest }) => {
+      // Arrange: 1 周して 2 周目の 100 まで失わずに受信する
+      const counter = new StreamStatistics(8000);
+      const receive = srtpReceiver(counter);
+      receive(createRtpPackets(201, 0x10000 - 100));
+
+      // Act: 間の番号を失い、ahead 個先の番号が届く
+      const dropped = receive(createRtpPackets(1, 100 + ahead), 5, [20000]);
+
+      // Assert: 半分を超える前進は SRTP が捨て、報告は変わらない
+      expect(dropped).toEqual(rejected);
+      expect(counter.takeReceptionReport()).toMatchObject({
+        packetsLost,
+        highestSequence: highest,
+      });
+    },
+  );
+
+  test.each([
     [20000, 15000],
     [30000, 10000],
     [5000, 1900],
@@ -277,6 +341,25 @@ describe("packages/webrtc/src/media/statics.ts", () => {
       expect(counter.takeReceptionReport()).toEqual(before);
     },
   );
+
+  test("a stream that goes back by more than half the numbers with the same keys is ahead in the next cycle", () => {
+    // Arrange: 失わずに 40009 まで受信する
+    const counter = new StreamStatistics(8000);
+    const receive = srtpReceiver(counter);
+    receive(createRtpPackets(10, 20000));
+    receive(createRtpPackets(10, 40000), 1);
+    const { packetsLost } = counter.takeReceptionReport();
+
+    // Act: 39,009 個後ろの 1000 から続ける (16 bit では 26,527 個先と同じ)
+    const rejected = receive(createRtpPackets(2, 1000), 2);
+
+    // Assert: SRTP は次の周として通し、間の番号は損失になる
+    expect(rejected).toEqual([]);
+    expect(counter.takeReceptionReport()).toMatchObject({
+      packetsLost: packetsLost + 26526,
+      highestSequence: 0x10000 + 1001,
+    });
+  });
 
   test.each([
     { name: "at the start of the stream", before: [], from: 100 },

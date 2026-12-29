@@ -272,6 +272,7 @@ describe("the receiver report (property)", propertyOptions(), () => {
     "first packet of a restart overtaken with the same keys": 0,
     "numbers skipped with new keys that continue": 0,
     "restart behind with the same keys": 0,
+    "jump ahead by exactly half the numbers": 0,
   };
 
   test.each(cases)(
@@ -444,6 +445,9 @@ describe("the receiver report (property)", propertyOptions(), () => {
           const skipped = step.sent[0] - lastSent - 1;
           if (restart === "newKeys" && i > 0 && skipped > 0 && skipped < 20) {
             coverage["numbers skipped with new keys that continue"]++;
+          }
+          if (restart === "ahead" && skipped === 0x7fff) {
+            coverage["jump ahead by exactly half the numbers"]++;
           }
           if (restart !== "behind") lastSent = step.sent.at(-1)!;
           // Act: 送った順に暗号化し、届いた順に復号する
