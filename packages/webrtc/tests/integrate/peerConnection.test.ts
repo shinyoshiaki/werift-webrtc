@@ -3,6 +3,7 @@ import { vi } from "vitest";
 
 import { HashAlgorithm } from "../../../dtls/src/cipher/const";
 import { CandidatePairState, type Connection } from "../../../ice/src";
+import { findFreeUdpPortRange } from "../../../ice/tests/utils";
 import { SCTP_STATE } from "../../../sctp/src";
 import {
   createSelfSignedCertificate,
@@ -1229,17 +1230,29 @@ a=ssrc:1001 cname:some
     }
   });
 
-  test.skip("portRange", async () => {
-    const peer = new RTCPeerConnection({ icePortRange: [44444, 44455] });
-    peer.createDataChannel("test");
-    const offer = await peer.createOffer();
-    await peer.setLocalDescription(offer);
+  test("portRange", async () => {
+    // Arrange: 固定ポート範囲を指定する。
+    const [min, max] = await findFreeUdpPortRange(12);
+    const peer = new RTCPeerConnection({
+      icePortRange: [min, max],
+      iceUseDefaultStunServer: false,
+      iceServers: [],
+    });
+    try {
+      // Act: candidate を収集する。
+      peer.createDataChannel("test");
+      await peer.setLocalDescription(await peer.createOffer());
 
-    const candidates = peer.iceTransports[0].localCandidates;
-    for (const candidate of candidates) {
-      expect(candidate.port >= 44444 && candidate.port < 44455).toBeTruthy();
+      // Assert: 全候補のポートが範囲 (両端を含む) に入る。
+      const candidates = peer.iceTransports[0].localCandidates;
+      expect(candidates.length).toBeGreaterThan(0);
+      for (const { port } of candidates) {
+        expect(port).toBeGreaterThanOrEqual(min);
+        expect(port).toBeLessThanOrEqual(max);
+      }
+    } finally {
+      await peer.close();
     }
-    await peer.close();
   });
 
   test("remote offer isLite", async () => {
