@@ -216,7 +216,11 @@ perfect negotiation の polite 側が、DataChannel 付き offer を適用して
   - model PBT の seed 7093 は、RTP の欠落ではなくテスト側の不変条件の誤りでした。交渉済みの方向ではなく、次の交渉への希望である `direction` を見ていました（W3C webrtc-pc 5.4）。
   - 同じ調査で実装側の不具合も見つけて直しました。offer の保留中に `direction` を受信しない値へ変えると、`currentDirection` が `recvonly` でも RTP が届きませんでした。テストは `directionPreference.test.ts` です。
   - leak PBT の seed 1302 もテスト側の不変条件の誤りで、実装は変えていません。`bundlePolicy: "disable"` では m-line ごとに RTP session が分かれるため、同じ SSRC の経路が transport ごとに 1 本ずつあるのが正しい状態です（RFC 3550 8 章）。検査は SSRC ごとに 1 本しか返さない `ssrcTable` を見ていたので、receiver の transport で届く先を調べるようにしました。テストは `ssrcPerRtpSession.test.ts` と model PBT の固定シーン 2 件です。
-- **未修正の既存の不具合**: model / leak PBT の seed 1473 が失敗します。simulcast の session で transceiver の `direction` を `recvonly` に変えた後、`nack pli` のない remote offer を適用すると、確定前なのに PLI を送らない判定に変わります。同じ 2 操作は develop `2c4681452` でも失敗します。原因は未特定です。
+  - model / leak PBT の seed 1473 と、model の旧 seed 2091 は、テスト側の不変条件の誤りでした。`currentDirection` が `sendonly` で何も受信していない m-line に、現行 session の PLI 可否を求めていました。同じ関数の受信表の検査と同様、受信中の m-line だけを検査します。
+  - model PBT の seed 2235 もテスト側の誤りでした。保留中にアプリが足した transceiver は rollback で作成時の transport に戻るため、その transport は確定まで保持されます。検査はこれを孤立と数えていました。確定後に停止することは引き続き検査します。
+  - offer 側が answer の適用前に `stop()` し、その transport を使う m-line がほかにないと接続しませんでした。停止は次の offer で交渉するので、answer の ICE / DTLS パラメータを適用するようにしました（`remoteMediaApplication.ts` の `accept()`）。テストは `iceConnectionStateNegotiation.test.ts` です。
+  - `earlyMediaPolicy: "buffer"` で DTLS の完了待ちの間に相手が ICE restart すると、新しい世代で届いた RTP を古い世代のものとして捨てていました。datagram の受信時に世代を合わせます（`dtls.ts` の `onIceDatagram()`）。restart より前に保留した分は、従来どおり破棄して統計に数えます。テストは `earlyMediaIceRestart.test.ts` です。
+- **別チケットの既存の不具合**: simulcast の m-line の置き換え offer と、停止した m-line の再利用は、チケット `e4bfc125` で扱います。model PBT はこの 2 つの操作を simulcast のシーンでは生成しません。
 - **軽微な残件**: `secureTransportManager.ts` の gathering 状態の仕様リンクが、`holdIceGatheringState()` の上に残っています。`iceConnectionStateNegotiation.test.ts` の共有 Arrange はテストファイル内にあります。
 
 ## 検証結果

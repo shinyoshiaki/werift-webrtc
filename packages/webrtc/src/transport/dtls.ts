@@ -1445,6 +1445,13 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.isTerminated()) return;
     if (this.holdEarlyClientHello(ctx)) return;
     this.syncConnectedAttempt();
+    // A remote ICE restart only advances the generation: a handshake still
+    // waiting for the peer adopts it here, so media of the new generation is
+    // buffered (or counted as dropped) instead of being taken for stale.
+    // Test: tests/integrate/earlyMediaIceRestart.test.ts "RTP that arrives after an ICE restart and before DTLS connects is delivered ($restarts restarts)"
+    if (this.state === "connecting" && this.attempts.current) {
+      this.syncAttemptToIceGeneration();
+    }
     // DTLS / SCTP datagrams also end the replaced association's hold on the
     // previous selected pair, so the flag is updated before the media check.
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を

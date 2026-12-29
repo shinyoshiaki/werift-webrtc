@@ -1003,4 +1003,60 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
       ["b", "answer"],
     ],
   },
+  {
+    name: "a re-offer without nack pli applies at once on an m-line that receives nothing yet",
+    ref: "2.4-T7b 5-7; origin: model / leak seed 1473 (shrunk): the invariant expected the PLI of a session in which the m-line only sends",
+    start: "connected",
+    simulcast: true,
+    ops: [
+      ["a", "direction", { index: 1, direction: "recvonly" }],
+      ["b", "wireOffer", { iceRestart: false, mutation: "noPli" }],
+      ["a", "answer"],
+      ["b", "offer"],
+      ["a", "answer"],
+    ],
+  },
+  {
+    name: "a pranswer without nack pli applies at once on an m-line that receives nothing yet",
+    ref: "2.4-T7b 5-7; origin: model seed 2091 of 67e87e125 (shrunk): the same invariant as seed 1473",
+    start: "unnegotiated",
+    simulcast: true,
+    asymmetric: true,
+    ops: [
+      ["a", "addTrack", { kind: "audio" }],
+      ["a", "offer", { iceRestart: false }],
+      ["b", "rejectApplication"],
+      ["a", "direction", { index: 1, direction: "sendrecv" }],
+      ["a", "splitOffer", { mid: "2" }],
+      ["b", "wireReply", { type: "pranswer", mutation: "noPli" }],
+      ["b", "answer"],
+    ],
+  },
+  ...(
+    [
+      ["stops at the answer", [["a", "answer"]]],
+      [
+        "is used again after a rollback",
+        [
+          ["a", "rollback"],
+          ["a", "offer"],
+          ["b", "answer"],
+        ],
+      ],
+    ] satisfies [string, Op[]][]
+  ).map(([outcome, ops]): Scene & { name: string; ref: string } => ({
+    name: `the transport of a transceiver added while a replaced offer was pending ${outcome}`,
+    ref: "2.9; origin: model seed 2235 (shrunk): the invariant took the transport the rollback returns to for an orphan",
+    start: "unnegotiated",
+    pairing: "byKind",
+    bundle: "disable",
+    ops: [
+      ["b", "offer", { iceRestart: false }],
+      ["b", "addTrack", { kind: "video" }],
+      ["b", "addSendonly", { kind: "video" }],
+      ["a", "addRecvonly", { kind: "video" }],
+      ["b", "replacementOffer", { iceRestart: false }],
+      ...ops,
+    ],
+  })),
 ];

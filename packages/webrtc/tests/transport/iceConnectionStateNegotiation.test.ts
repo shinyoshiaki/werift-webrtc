@@ -218,8 +218,8 @@ describe("iceConnectionState with a rejected m-line", () => {
 });
 
 // stop() only reserves the rejection for a later offer: the answer still
-// accepts the m-line (inactive), so the offerer waits for its transport.
-describe("a transceiver the answerer stopped before its answer", () => {
+// accepts the m-line, so both peers connect its transport.
+describe("a transceiver stopped while the offer is pending", () => {
   const rows = (["max-bundle", "max-compat", "disable"] as const).flatMap(
     (bundlePolicy) =>
       [
@@ -260,6 +260,56 @@ describe("a transceiver the answerer stopped before its answer", () => {
             pc.getTransceivers().map((t) => t.dtlsTransport.state),
           ).toEqual(kinds.map(() => "connected"));
         }
+      } finally {
+        await Promise.all([offerer.close(), answerer.close()]);
+      }
+    },
+  );
+
+  test.each(rows)(
+    "a transceiver the offerer stopped before the answer still connects ($bundlePolicy, $kinds, stops $stops)",
+    async ({ bundlePolicy, kinds, stops }) => {
+      // Arrange: offer を適用し、answerer が全 m-line を受け入れた状態
+      const offerer = createLoopbackPeer({ bundlePolicy });
+      const answerer = createLoopbackPeer({ bundlePolicy });
+      const records = [offerer, answerer].map(recordIceConnectionStates);
+      for (const kind of kinds) {
+        offerer.addTransceiver(kind as "audio" | "video");
+      }
+      try {
+        await offerer.setLocalDescription(await offerer.createOffer());
+        await answerer.setRemoteDescription(offerer.localDescription!);
+        await answerer.setLocalDescription(await answerer.createAnswer());
+
+        // Act: offerer が answer の適用前に transceiver を停止する
+        const stopped = offerer
+          .getTransceivers()
+          .filter((t) => stops.includes(t.kind));
+        for (const transceiver of stopped) transceiver.stop();
+        await offerer.setRemoteDescription(answerer.localDescription!);
+
+        // Assert: 停止はまだ交渉していないので、両側のすべての transport が接続する
+        await waitForConnected(offerer, answerer);
+        for (const [index, pc] of [offerer, answerer].entries()) {
+          expect(records[index].states).toEqual(["checking", "connected"]);
+          expect(
+            pc.getTransceivers().map((t) => t.dtlsTransport.state),
+          ).toEqual(kinds.map(() => "connected"));
+        }
+
+        // Act: 次の offer / answer で停止を交渉する
+        await offerer.setLocalDescription(await offerer.createOffer());
+        await answerer.setRemoteDescription(offerer.localDescription!);
+        await answerer.setLocalDescription(await answerer.createAnswer());
+        await offerer.setRemoteDescription(answerer.localDescription!);
+
+        // Assert: 停止した m-line だけが port 0 になり、停止が確定する
+        expect(
+          offerer.localDescription!.sdp.match(/^m=\S+ 0 /gm) ?? [],
+        ).toHaveLength(stops.length);
+        expect(stopped.map((t) => t.currentDirection)).toEqual(
+          stops.map(() => "stopped"),
+        );
       } finally {
         await Promise.all([offerer.close(), answerer.close()]);
       }

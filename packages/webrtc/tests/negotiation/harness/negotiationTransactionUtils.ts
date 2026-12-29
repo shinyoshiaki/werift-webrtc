@@ -1209,7 +1209,9 @@ function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
       }
     }
     // 実際の PLI 送信判定も、その SSRC の current SDP の codec の RTCP feedback に従う。
-    for (const { ssrc } of media.ssrc) {
+    // 受信表と同じく、current でこの peer が受信する m-line だけを検査する: 受信しない
+    // m-line には守るべき受信中の codec がなく、受信を始める提案の値がすぐ入る。
+    for (const { ssrc } of receivesInCurrent ? media.ssrc : []) {
       if (!transceiver.receiver.trackBySSRC[ssrc]) continue;
       const { payloadType, allowed } =
         transceiver.receiver.pliNegotiation(ssrc);
@@ -1532,6 +1534,14 @@ function assertNoOrphanTransports(pc: RTCPeerConnection) {
       prepared.add(transceiver.dtlsTransport);
     }
     if (baseline.sctp.dtlsTransport) prepared.add(baseline.sctp.dtlsTransport);
+    // transaction 中にアプリが足した transceiver は baseline になく、rollback で作成時の
+    // 状態へ戻る。提案が別の transport へ移しても、作成時の transport は保たれる
+    // (commit で停止し、stable のこの検査で確かめる)。
+    for (const transceiver of pc.getTransceivers()) {
+      if (baseline.transceivers.states.has(transceiver)) continue;
+      const created = transceiver.createdNegotiationState?.dtlsTransport;
+      if (created) prepared.add(created);
+    }
   }
   const seen = seenTransports.get(pc) ?? new Set<DtlsTransport>();
   seenTransports.set(pc, seen);
