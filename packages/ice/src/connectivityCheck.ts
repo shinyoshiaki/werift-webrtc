@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { TCP_CHECK_RESPONSE_TIMEOUT_MS } from "./stun/const";
 
 /**

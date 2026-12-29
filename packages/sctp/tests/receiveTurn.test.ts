@@ -3,11 +3,13 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   type Chunk,
   CookieEchoChunk,
+  type DataChunk,
   SackChunk,
   serializePacket,
 } from "../src/chunk";
 import { SCTP_STATE } from "../src/const";
-import { SCTP, SctpSendResult } from "../src/sctp";
+import { SctpSendResult } from "../src/sctp";
+import { SCTP } from "../src/socket";
 import {
   buildSack,
   createControlledTransport,
@@ -17,6 +19,7 @@ import {
   createHoldableTransport,
   createZeroWindowMockSctp,
   disposeMockSctp,
+  internalsOf,
   outboundQueueOf,
   receiveCookieAck,
   receiveInitAck,
@@ -28,7 +31,7 @@ import {
 
 /** Arrange: `chunks` を 1 パケットにまとめる。 */
 const packetFor = (sctp: SCTP, ...chunks: Chunk[]) =>
-  serializePacket(5001, 5000, (sctp as any).localVerificationTag, chunks);
+  serializePacket(5001, 5000, internalsOf(sctp).localVerificationTag, chunks);
 
 /** Arrange: 順序付きの完結した DATA。TSN 101 が SSN 0。 */
 const messageChunk = (tsn: number) =>
@@ -103,6 +106,33 @@ describe("one packet with several DATA chunks", () => {
     await disposeMockSctp(sctp);
   });
 
+  test("a chunk that throws while a paused packet is finished costs neither the chunks behind it nor the next packet", async () => {
+    // Arrange: 2 件目の DATA の処理だけが例外になる受信側
+    const { sctp, internal } = createEstablishedMockSctp();
+    const received: string[] = [];
+    sctp.onReceive.subscribe((_s, _p, data) => received.push(data.toString()));
+    const unordered = (tsn: number) =>
+      createDataChunk({ tsn, unordered: true, data: `m${tsn}` });
+    const process = internal.receiveDataChunk.bind(internal);
+    let failures = 0;
+    internal.receiveDataChunk = (chunk: DataChunk) => {
+      if (chunk.tsn === 102 && failures++ === 0) throw new Error("broken");
+      return process(chunk);
+    };
+
+    // Act: 3 件の 1 パケットが 1 件目で待つ間に、同じ tick で次のパケットを渡す
+    void internal.handleData(
+      packetFor(sctp, ...[101, 102, 103].map(unordered)),
+    );
+    await internal.handleData(packetFor(sctp, unordered(104)))?.catch(() => {});
+    await settle();
+
+    // Assert: 失敗したチャンクは 1 回だけ処理され、後ろの DATA も次のパケットも順に届く
+    expect(failures).toBe(1);
+    expect(received).toEqual(["m101", "m103", "m104"]);
+    await disposeMockSctp(sctp);
+  });
+
   test("messages after the one whose handler stops the association are not delivered", async () => {
     // Arrange: 1 件目で止める受信側
     const { sctp, internal } = createEstablishedMockSctp();
@@ -125,7 +155,7 @@ describe("one packet with several DATA chunks", () => {
     const { transport, hold, release, heldCount } = createHoldableTransport();
     const sctp = SCTP.client(transport, 5000);
     sctp.setRemotePort(5001);
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     internal.associationState = SCTP_STATE.ESTABLISHED;
     internal.lastReceivedTsn = 100;
     internal.peerAdvertisedRwnd = 1024 * 1024;
@@ -196,7 +226,7 @@ describe("COOKIE ECHO", () => {
         const now = Date.now();
         vi.spyOn(Date, "now").mockReturnValue(now + 3_600_000);
       }
-      const internal = sctp as any;
+      const internal = internalsOf(sctp);
       const lastReceivedTsn = internal.lastReceivedTsn as number;
       const before = control.sent.length;
 
@@ -239,7 +269,7 @@ describe("COOKIE ECHO", () => {
       expect(heldCount()).toBe(1);
 
       // Act: T1 が満了する
-      (sctp as any).timer1Expired();
+      internalsOf(sctp).timer1Expired();
       await settle();
 
       // Assert: 前の送信を待たず、同じ DATA を同梱して再送する
@@ -271,7 +301,7 @@ describe("expired messages in the send queue", () => {
     // Arrange: 送れない相手に、期限なし・期限つき（分割を含む）・期限なしの順に積む
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { sctp } = createZeroWindowMockSctp();
-    const internal = sctp as any;
+    const internal = internalsOf(sctp);
     const results: (SctpSendResult | undefined)[] = [];
     const queue = (size: number, lifetime?: number) => {
       const at = results.push(undefined) - 1;

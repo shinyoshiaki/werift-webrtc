@@ -18,6 +18,76 @@ impl HostCryptoOperation {
     }
 }
 
+/// Whose stream a reset ended: outgoing is our sending side, incoming the peer's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SctpResetDirection {
+    Outgoing = 1,
+    Incoming = 2,
+}
+
+impl SctpResetDirection {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Outgoing),
+            2 => Some(Self::Incoming),
+            _ => None,
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::from_u8(r.u8()?).ok_or(DecodeError::InvalidValue)
+    }
+}
+
+/// How a send ended. sent: handed to the network; the association goes on to deliver it. abandoned: given up by its lifetime or max_retransmits before it was ever sent. discarded: the association closed first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SctpSendResult {
+    Sent = 1,
+    Abandoned = 2,
+    Discarded = 3,
+}
+
+impl SctpSendResult {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Sent),
+            2 => Some(Self::Abandoned),
+            3 => Some(Self::Discarded),
+            _ => None,
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::from_u8(r.u8()?).ok_or(DecodeError::InvalidValue)
+    }
+}
+
+/// State of an SCTP association. It never leaves closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SctpState {
+    Connecting = 1,
+    Connected = 2,
+    Closed = 3,
+}
+
+impl SctpState {
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Connecting),
+            2 => Some(Self::Connected),
+            3 => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::from_u8(r.u8()?).ok_or(DecodeError::InvalidValue)
+    }
+}
+
 /// Result of planning or committing an SRTP / SRTCP packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -111,6 +181,25 @@ impl TurnIgnoreReason {
 
     fn write(&self, out: &mut Vec<u8>) {
         wire::put_u8(out, *self as u8);
+    }
+}
+
+/// Configuration of an SCTP association. The client sends the INIT; port is the local one (WebRTC: 5000). mtu is the largest SCTP packet in bytes; an absent one is the default of werift (1191).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SctpConfig {
+    pub client: bool,
+    pub port: u16,
+    pub mtu: Option<u32>,
+}
+
+impl SctpConfig {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        wire::put_bool(out, self.client);
+        wire::put_u16(out, self.port);
+        wire::put_bool(out, self.mtu.is_some());
+        if let Some(value) = &self.mtu {
+            wire::put_u32(out, *value);
+        }
     }
 }
 
@@ -290,6 +379,41 @@ impl<'a> TurnConfig<'a> {
                 wire::put_u16(out, *item);
             }
         }
+    }
+}
+
+/// One output of an SCTP association.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SctpOutput<'a> {
+    /// An input failed, mostly a malformed packet. The association stays usable.
+    Error { message: &'a str },
+    /// Send this SCTP packet to the peer. One that is lost is retransmitted.
+    Packet { data: &'a [u8] },
+    /// A message from the peer.
+    Message { stream_id: u16, ppid: u32, data: &'a [u8] },
+    /// The state changed.
+    State { state: SctpState },
+    /// The send that returned id ended; one for every send.
+    SendResult { id: f64, result: SctpSendResult },
+    /// A stream was reset; its next message starts a new sequence. One output for each stream. A reset by the peer of a stream we sent on also resets our side of it, as closing a data channel does (RFC 8831), so one reset may be reported in both directions, and more than once.
+    StreamReset { stream_id: u16, direction: SctpResetDirection },
+}
+
+impl<'a> SctpOutput<'a> {
+    /// Reads one encoding; `None` at the end of the batch.
+    pub fn read(r: &mut Reader<'a>) -> Result<Option<Self>, DecodeError> {
+        if r.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(match r.u8()? {
+            1 => Self::Error { message: r.string()? },
+            2 => Self::Packet { data: r.bytes()? },
+            3 => Self::Message { stream_id: r.u16()?, ppid: r.u32()?, data: r.bytes()? },
+            4 => Self::State { state: SctpState::read(r)? },
+            5 => Self::SendResult { id: r.f64()?, result: SctpSendResult::read(r)? },
+            6 => Self::StreamReset { stream_id: r.u16()?, direction: SctpResetDirection::read(r)? },
+            _ => return Err(DecodeError::InvalidValue),
+        }))
     }
 }
 

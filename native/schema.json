@@ -5,6 +5,18 @@
       "doc": "Operation the library asks the host for (hostCrypto).",
       "values": { "aes128Ecb": 1 }
     },
+    "SctpResetDirection": {
+      "doc": "Whose stream a reset ended: outgoing is our sending side, incoming the peer's.",
+      "values": { "outgoing": 1, "incoming": 2 }
+    },
+    "SctpSendResult": {
+      "doc": "How a send ended. sent: handed to the network; the association goes on to deliver it. abandoned: given up by its lifetime or max_retransmits before it was ever sent. discarded: the association closed first.",
+      "values": { "sent": 1, "abandoned": 2, "discarded": 3 }
+    },
+    "SctpState": {
+      "doc": "State of an SCTP association. It never leaves closed.",
+      "values": { "connecting": 1, "connected": 2, "closed": 3 }
+    },
     "SrtpStatus": {
       "doc": "Result of planning or committing an SRTP / SRTCP packet.",
       "values": {
@@ -35,6 +47,10 @@
     }
   },
   "structs": {
+    "SctpConfig": {
+      "doc": "Configuration of an SCTP association. The client sends the INIT; port is the local one (WebRTC: 5000). mtu is the largest SCTP packet in bytes; an absent one is the default of werift (1191).",
+      "fields": [["client", "bool"], ["port", "u16"], ["mtu", "u32?"]]
+    },
     "SrtpPlan": {
       "doc": "How the host has to run the cipher on one SRTP / SRTCP packet. The other fields are 0 unless status is ok.",
       "fields": [
@@ -82,6 +98,41 @@
     }
   },
   "unions": {
+    "SctpOutput": {
+      "doc": "One output of an SCTP association.",
+      "variants": {
+        "error": {
+          "tag": 1,
+          "doc": "An input failed, mostly a malformed packet. The association stays usable.",
+          "fields": [["message", "string"]]
+        },
+        "packet": {
+          "tag": 2,
+          "doc": "Send this SCTP packet to the peer. One that is lost is retransmitted.",
+          "fields": [["data", "bytes"]]
+        },
+        "message": {
+          "tag": 3,
+          "doc": "A message from the peer.",
+          "fields": [["streamId", "u16"], ["ppid", "u32"], ["data", "bytes"]]
+        },
+        "state": {
+          "tag": 4,
+          "doc": "The state changed.",
+          "fields": [["state", "SctpState"]]
+        },
+        "sendResult": {
+          "tag": 5,
+          "doc": "The send that returned id ended; one for every send.",
+          "fields": [["id", "f64"], ["result", "SctpSendResult"]]
+        },
+        "streamReset": {
+          "tag": 6,
+          "doc": "A stream was reset; its next message starts a new sequence. One output for each stream. A reset by the peer of a stream we sent on also resets our side of it, as closing a data channel does (RFC 8831), so one reset may be reported in both directions, and more than once.",
+          "fields": [["streamId", "u16"], ["direction", "SctpResetDirection"]]
+        }
+      }
+    },
     "TurnInput": {
       "doc": "One input of a TURN / STUN server session. A batch is the encodings back to back. A client is its transport and address: connect at most one listening socket per transport to a session, since two would mix up clients with the same address.",
       "variants": {
@@ -175,12 +226,13 @@
   },
   "emit": {
     "ts": {
-      "encode": ["SrtpPlan", "SrtpSessionKeys", "TurnOutput"],
-      "decode": ["TurnConfig"]
+      "encode": ["SctpOutput", "SrtpPlan", "SrtpSessionKeys", "TurnOutput"],
+      "decode": ["SctpConfig", "TurnConfig"]
     },
     "rust": {
-      "encode": ["TurnConfig", "TurnInput", "TurnOutput"],
+      "encode": ["SctpConfig", "TurnConfig", "TurnInput", "TurnOutput"],
       "decode": [
+        "SctpOutput",
         "SrtpPlan",
         "SrtpSessionKeys",
         "TurnConfig",

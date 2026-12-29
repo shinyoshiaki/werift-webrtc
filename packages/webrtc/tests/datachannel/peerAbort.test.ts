@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 
 import { AbortChunk, ErrorChunk } from "../../../sctp/src/chunk";
+import { internalsOf } from "../../../sctp/tests/internals";
 import { type RTCDataChannel, RTCError, RTCErrorEvent } from "../../src";
 import { closed, openChannelPair } from "./dataChannelFlowUtils";
 
@@ -91,7 +92,7 @@ test("the cause code of the peer's ABORT becomes sctpCauseCode", async () => {
     abort.params = [[ErrorChunk.CODE.UserInitiatedAbort, Buffer.alloc(0)]];
 
     // Act: User-Initiated Abort (12) 付きの ABORT を受け取る
-    await (pair.remote.sctp.sctp as any).receiveChunk(abort);
+    await internalsOf(pair.remote.sctp.sctp).receiveChunk(abort);
 
     // Assert: error の sctpCauseCode は 12
     expect(record.events).toEqual(["onerror", "error", "close"]);
