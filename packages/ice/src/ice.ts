@@ -502,6 +502,8 @@ export class Connection implements IceConnection {
     isGathering: (generation) => this.isGathering(generation),
     closing: () => this.closing.signal,
     generationEnd: () => this.generationEnd.signal,
+    remoteCandidates: () => this.remoteCandidates,
+    selecting: () => !this.nominated && !this.checkListDone,
     ensureProtocol: (protocol) => this.ensureProtocol(protocol),
     pairLocalProtocol: (protocol) => this.pairLocalProtocol(protocol),
     appendLocalCandidate: (candidate) => this.appendLocalCandidate(candidate),
@@ -525,6 +527,11 @@ export class Connection implements IceConnection {
    * @see tests/ice/check-list-before-candidates-end.test.ts "repeated waits in one generation leave no registration behind"
    */
   private generationWaitReleases = new Set<() => void>();
+  /**
+   * Remote candidates whose path may still get a wildcard socket
+   * (`openUncoveredPath`): the scheduling of checks does not end before that.
+   */
+  private readonly openingPaths = new Set<Candidate>();
   /** ICE restart generation checked beside the selected current pair. */
   private readonly provisionalChecklist = new ProvisionalChecklist({
     closed: () => this.closed,
@@ -2409,7 +2416,12 @@ export class Connection implements IceConnection {
     // # if we expect more candidates, keep going: remote ones until
     // end-of-candidates, local ones until this generation's gathering ends
     // (a relay candidate of an ICE restart can follow the remote ones).
-    if (!this.remoteCandidatesEnd || !this.localCandidatesEnd) {
+    // The socket of an uncovered path may still be opening, too.
+    if (
+      !this.remoteCandidatesEnd ||
+      !this.localCandidatesEnd ||
+      this.isOpeningPath()
+    ) {
       return !this.checkListDone;
     }
 
@@ -4102,15 +4114,7 @@ export class Connection implements IceConnection {
             this.protocols.includes(protocol) &&
             this.remoteCandidates.includes(remoteCandidate)
           ) {
-            this.tryPair(protocol, remoteCandidate, this.admitsPair(), true);
-            this.sortCheckList();
-            const pair = this.findPair(protocol, remoteCandidate);
-            if (
-              this.schedulingStopped &&
-              pair?.state === CandidatePairState.WAITING
-            ) {
-              pair.handle = this.checkStart(pair);
-            }
+            this.pairUncoveredPath(protocol, remoteCandidate);
           }
         });
       return;
@@ -4139,6 +4143,52 @@ export class Connection implements IceConnection {
       pair.updateState(CandidatePairState.WAITING);
       this.addPair(pair);
     }
+  }
+
+  /** Pair a wildcard socket with a candidate whose path no host socket covers. */
+  private pairUncoveredPath(protocol: Protocol, remoteCandidate: Candidate) {
+    this.tryPair(protocol, remoteCandidate, this.admitsPair(), true);
+    this.sortCheckList();
+    const pair = this.findPair(protocol, remoteCandidate);
+    if (this.schedulingStopped && pair?.state === CandidatePairState.WAITING) {
+      pair.handle = this.checkStart(pair);
+    }
+  }
+
+  /**
+   * The IPv4 wildcard socket may not have been gathered
+   * (`IceOptions.wildcardStunSocket`); open it when `remoteCandidate` needs it
+   * (`CandidateGatherer.openForRemotePath`).
+   */
+  private openUncoveredPath(remoteCandidate: Candidate) {
+    if (this.openingPaths.has(remoteCandidate)) return;
+    const opening = this.gatherer.openForRemotePath(remoteCandidate);
+    if (!opening) return;
+    this.openingPaths.add(remoteCandidate);
+    void opening
+      .catch((error) => {
+        log("failed to open a socket for a remote path", error);
+        return undefined;
+      })
+      .then((protocol) => {
+        this.openingPaths.delete(remoteCandidate);
+        // A restart or close replaced the candidate.
+        if (this.closed || !this.remoteCandidates.includes(remoteCandidate)) {
+          return;
+        }
+        if (protocol && !this.nominated && !this.checkListDone) {
+          this.pairUncoveredPath(protocol, remoteCandidate);
+        }
+      });
+  }
+
+  private isOpeningPath() {
+    return (
+      this.openingPaths.size > 0 &&
+      this.remoteCandidates.some((candidate) =>
+        this.openingPaths.has(candidate),
+      )
+    );
   }
 
   /** See `tryPair`: undefined admits every pair. */
@@ -4550,6 +4600,7 @@ export class Connection implements IceConnection {
     for (const protocol of this.protocols) {
       this.tryPair(protocol, remoteCandidate);
     }
+    this.openUncoveredPath(remoteCandidate);
   };
 
   /** A connectivity check from this agent (`buildCheckRequest`). */
