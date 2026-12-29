@@ -49,8 +49,8 @@ import {
  * - when the sender restarts its numbers, with new or the same keys, and
  *   packets overtake each other or a report is built at any position, every
  *   report states exactly the loss known from the numbers really sent: nothing
- *   for a run without loss, and no real loss before or after the restart is
- *   hidden. Going back with the same keys never passes SRTP and changes nothing;
+ *   for a run without loss, and no real loss is hidden, except that new keys
+ *   start the interval of the loss fraction again. Going back with the same keys never passes SRTP and changes nothing;
  * - DLSR is the time since the last Sender Report, whatever the system clock
  *   is corrected to.
  *
@@ -82,6 +82,8 @@ class ReportModel {
 
   rekey() {
     this.newKeys = true;
+    // 損失の区間は、新しい鍵からやり直す
+    this.prior = { expected: this.expected, received: this.received };
   }
 
   /** 最大番号が前進したか、再開で動いたか、動かなかったか */
@@ -156,13 +158,23 @@ class SentRuns {
     run.received++;
   }
 
-  report() {
+  /** 鍵が入れ替わると、損失の区間をやり直す。累積は続く */
+  rekey() {
+    this.prior = this.total();
+  }
+
+  private total() {
     let expected = 0;
     let received = 0;
     for (const run of this.runs) {
       expected += run.high - run.low + 1;
       received += run.received;
     }
+    return { expected, received };
+  }
+
+  report() {
+    const { expected, received } = this.total();
     const interval = expected - this.prior.expected;
     const lost = interval - (received - this.prior.received);
     this.prior = { expected, received };
@@ -425,6 +437,7 @@ describe("the receiver report (property)", propertyOptions(), () => {
             // Act: 両側の SRTP の鍵を入れ替える
             path.rekey();
             dtls.srtp = path.receiver;
+            sent.rekey();
             return;
           }
           const { restart, arrivals } = step;

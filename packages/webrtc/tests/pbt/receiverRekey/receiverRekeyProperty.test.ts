@@ -66,7 +66,9 @@ describe(
       "padding before the key change": 0,
       "Sender Report before the key change": 0,
       "RED block recovered after the key change": 0,
+      "loss before the key change": 0,
       "loss after the key change": 0,
+      "report between the key change and the next packet": 0,
     };
 
     test.each(cases)(
@@ -277,8 +279,11 @@ describe(
               coverage["Sender Report before the key change"]++;
             }
           });
-          // 前の区間を報告で締め、累積の損失を控える
-          const lostBefore = readReport(rekeyed.receiver)?.packetsLost ?? 0;
+          // 累積の損失を控える。報告はまだしていない損失が残っていることもある
+          const lostBefore: number =
+            (rekeyed.receiver as any).remoteStreams[defaultVideoSsrc]
+              ?.packets_lost ?? 0;
+          if (lostBefore > 0) coverage["loss before the key change"]++;
           if (nack.lostSeqNumbers.length > 0) {
             coverage["NACK holes at the key change"]++;
           }
@@ -317,7 +322,8 @@ describe(
                   coverage["loss after the key change"]++;
                 }
               } else if (actual) {
-                // Assert: 新しい鍵で何も届く前は、前の区間の損失を繰り返さない
+                coverage["report between the key change and the next packet"]++;
+                // Assert: 新しい鍵で何も届く前は、前の区間の損失を伝えない
                 expect(actual.fractionLost, at).toBe(0);
               }
             } else {

@@ -223,6 +223,26 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
     }
   });
 
+  test("SRTP の鍵が入れ替わった直後に学習した SSRC の MID は、古い番号の packet では更新されない", () => {
+    // Arrange: 前の鍵で受信している
+    const { receiver, dtls } = createVideoReceiver();
+    dtls.srtp = {} as typeof dtls.srtp;
+    receiver.handleRtpBySsrc(createMediaRtpPacket({ sequenceNumber: 1 }), {});
+
+    // Act: 鍵が入れ替わり、最初の packet で SSRC を学習してから受信する
+    dtls.srtp = {} as typeof dtls.srtp;
+    receiver.bindFallbackSsrc(5, 96, { sequenceNumber: 500, mid: true });
+    receiver.handleRtpBySsrc(
+      createMediaRtpPacket({ ssrc: 5, sequenceNumber: 500 }),
+      {},
+    );
+    const older = receiver.observeFallbackPacket(5, 499)?.midMayUpdate;
+    receiver.stop();
+
+    // Assert: 学習したときの番号が残る
+    expect(older).toBe(false);
+  });
+
   // 52770 は 20000 から番号空間のほぼ半分の位置で、前の番号を基準にすると前後が逆になる
   test.each([5000, 52770])(
     "SRTP の鍵が入れ替わったら、後ろの番号 (%i) の MID でも学習した SSRC を付け替えられる",

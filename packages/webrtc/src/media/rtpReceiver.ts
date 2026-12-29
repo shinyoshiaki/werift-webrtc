@@ -285,7 +285,9 @@ export class RTCRtpReceiver {
    * After an SRTP re-key (the peer restarted DTLS) the peer may continue every
    * SSRC from any sequence number, and its clock may differ: whatever compares
    * packets with earlier ones starts from the next packet, like in a new
-   * receiver. Only the totals of the statistics continue. Runs before anything
+   * receiver. The totals of the statistics continue. `retiredSsrcsByRid`
+   * stays, too: a peer that restarted picks new SSRCs, and one that did not
+   * still needs the RID of a replaced FID media SSRC. Runs before anything
    * reads or reports that state. `ReceiverTWCC` does the same for its own.
    * @internal
    */
@@ -422,6 +424,7 @@ export class RTCRtpReceiver {
     payloadType: number,
     from: { sequenceNumber: number; mid: boolean } | FallbackStream,
   ) {
+    this.followSrtpRekey();
     const codec = deliveredTrackCodec(
       this.kind,
       this.codecs[payloadType],

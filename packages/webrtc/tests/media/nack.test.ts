@@ -83,6 +83,86 @@ describe("media/nack", () => {
     nack.close();
   });
 
+  test("RTX が媒体より先の番号を復元しても、replay window の端で遅れた媒体を跳びと誤らない", () => {
+    // Arrange: 媒体の最大は 1024、RTX が 1025 を復元し、1023 が欠落している
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+    nack.addPacket(packet(1, 1022));
+    nack.addPacket(packet(1, 1024));
+    nack.addPacket(packet(1, 1025), true);
+
+    // Act: 媒体の最大から 1023 個前の 1 と、続きの 1026 が届く
+    nack.addPacket(packet(1, 1));
+    const afterLate = nack.lostSeqNumbersOf(1);
+    nack.addPacket(packet(1, 1026));
+
+    // Assert: 1023 だけを求め続ける
+    expect(afterLate).toEqual([1023]);
+    expect(nack.lostSeqNumbersOf(1)).toEqual([1023]);
+    nack.close();
+  });
+
+  test("RTX が媒体より先でも、媒体の最大から 32,768 を超える跳びを新しい位置とする", () => {
+    // Arrange: 媒体の最大は 1000、RTX が 2000 を復元している
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+    nack.addPacket(packet(1, 1000));
+    nack.addPacket(packet(1, 2000), true);
+
+    // Act: 媒体が 33,024 個先へ跳ぶ
+    nack.addPacket(packet(1, 34024));
+
+    // Assert: 跳んだ間の番号を求めない
+    expect(nack.lostSeqNumbersOf(1)).toEqual([]);
+    nack.close();
+  });
+
+  test("ずっと古い番号の RTX は、一周した後の欠落を隠さない", () => {
+    // Arrange: 45,000 個前の番号 5000 を RTX が復元する
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+    nack.addPacket(packet(1, 50000));
+    nack.addPacket(packet(1, 5000), true);
+
+    // Act: 媒体が一周し、次の周の 5000 が欠落する
+    nack.addPacket(packet(1, 4999));
+    nack.addPacket(packet(1, 5001));
+
+    // Assert: 次の周の 5000 を求める
+    expect(nack.lostSeqNumbersOf(1)).toContain(5000);
+    nack.close();
+  });
+
+  test("跳んだ後、跳ぶ前の番号の RTX は一周した後の欠落を隠さない", () => {
+    // Arrange: 3000 から 60000 へ跳んだ後、跳ぶ前の 2000 を RTX が復元する
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+    nack.addPacket(packet(1, 3000));
+    nack.addPacket(packet(1, 60000));
+    nack.addPacket(packet(1, 2000), true);
+
+    // Act: 媒体が一周し、次の周の 2000 が欠落する
+    nack.addPacket(packet(1, 1999));
+    nack.addPacket(packet(1, 2001));
+
+    // Assert: 次の周の 2000 を求める
+    expect(nack.lostSeqNumbersOf(1)).toContain(2000);
+    nack.close();
+  });
+
+  test("跳んで一周した後は、媒体よりずっと先の RTX の番号を求めない", () => {
+    // Arrange: 3000 から 60000 へ跳び、100 まで進む
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+    nack.addPacket(packet(1, 3000));
+    nack.addPacket(packet(1, 60000));
+    nack.addPacket(packet(1, 100));
+
+    // Act: 1,400 個先の 1500 を RTX が復元し、媒体が追い越す
+    nack.addPacket(packet(1, 1500), true);
+    nack.addPacket(packet(1, 1502));
+
+    // Assert: 届いた 1500 は求めず、届いていない 1501 は求める
+    expect(nack.lostSeqNumbersOf(1)).not.toContain(1500);
+    expect(nack.lostSeqNumbersOf(1)).toContain(1501);
+    nack.close();
+  });
+
   test("NACK は欠落した SSRC 宛てに送られ、復元で解消される", async () => {
     // Arrange
     vi.useFakeTimers();

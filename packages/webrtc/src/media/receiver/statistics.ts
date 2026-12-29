@@ -101,10 +101,14 @@ export class StreamStatistics {
 
   /**
    * The sender may continue from any sequence number and timestamp (its SRTP
-   * keys changed): the next packet is a new position, not loss or jitter.
+   * keys changed): the next packet is a new position, not loss or jitter. The
+   * loss interval starts again, because the loss before says nothing about the
+   * path to the new sender; the cumulative loss continues.
    */
   restart() {
     this.restarted = true;
+    this.expected_prior = this.packets_expected;
+    this.received_prior = this.packets_received;
   }
 
   /**

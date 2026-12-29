@@ -39,6 +39,8 @@
  *             (loss and sequence fields of Receiver Reports against a model)
  *   receiverRekey tests/pbt/receiverRekey/receiverRekeyProperty.test.ts, 300 seeds x 200 steps
  *             (receivers and TWCC feedback after new SRTP keys against a new receiver)
+ *   nackPosition tests/pbt/nackPosition/nackPositionProperty.test.ts, 300 seeds x 200 arrivals
+ *             (numbers NACK asks for with FID RTX, media and RTX behind their own SRTP replay window)
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
  *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
  *             300 seeds x 300 steps (a fifth of them per sender seed)
@@ -72,7 +74,7 @@
  *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
  *             (WPT browser-compatible PeerConnection config)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,receiverRekey,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,receiverRekey,nackPosition,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,headerExtensionNegotiation,headerExtensionMode,headerExtensionForwarding,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
@@ -437,6 +439,10 @@ const config: DeepSearchConfig = {
     receiverReport: {
       file: "tests/pbt/receiverReport/receiverReportProperty.test.ts",
       prefix: "WERIFT_RECEIVER_REPORT",
+    },
+    nackPosition: {
+      file: "tests/pbt/nackPosition/nackPositionProperty.test.ts",
+      prefix: "WERIFT_NACK_POSITION",
     },
     receiverRekey: {
       file: "tests/pbt/receiverRekey/receiverRekeyProperty.test.ts",

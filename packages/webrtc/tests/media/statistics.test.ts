@@ -306,6 +306,24 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     },
   );
 
+  test("after restart() the loss interval starts again and the cumulative loss continues", () => {
+    // Arrange: 報告の後に 102 を失っている
+    const counter = new StreamStatistics(8000);
+    createRtpPackets(2, 100).forEach((p) => counter.add(p));
+    counter.takeReceptionReport();
+    createRtpPackets(1, 103).forEach((p) => counter.add(p));
+
+    // Act: 鍵が入れ替わり、最初の packet の前と後に報告を読む
+    counter.restart();
+    const before = counter.takeReceptionReport();
+    createRtpPackets(1, 5).forEach((p) => counter.add(p));
+    const after = counter.takeReceptionReport();
+
+    // Assert: 新しい送信元に、前の区間の損失率を伝えない
+    expect(before).toMatchObject({ fractionLost: 0, packetsLost: 1 });
+    expect(after).toMatchObject({ fractionLost: 0, packetsLost: 1 });
+  });
+
   test("new keys with continuing numbers do not count the numbers between as loss", () => {
     // Arrange: 95 から 100 を受信する
     const counter = new StreamStatistics(8000);
