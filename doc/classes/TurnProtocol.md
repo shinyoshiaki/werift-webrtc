@@ -260,10 +260,15 @@ readonly \[`string`, `number`\] \| `undefined`
 
 > **close**(): `Promise`\<`void`\>
 
-Release the client: its transactions, refresh timer and socket. Known
-constraint (as in develop): the allocation is not deleted on the server
-(no Refresh with lifetime 0), so the server keeps it until its lifetime
-ends.
+Release the client. Its transactions, refresh timer and data end at once.
+An allocation the server may still hold is then deleted with a Refresh of
+LIFETIME 0 (RFC 8656 §8.1), so the same 5-tuple can allocate again, and
+the socket closes when the server answered, the request could not be
+sent, or after 500 ms at most. The deletion is best effort: its failure
+does not reject. Every call shares the first one's completion.
+
+Known constraint: an allocation whose Allocate response was not processed
+before `close()` is not deleted; the server keeps it until it expires.
 
 #### Returns
 

@@ -410,7 +410,7 @@ Use [TurnServerOptions.transport](../type-aliases/TurnServerOptions.md#transport
 
 ### turnUdpFamily?
 
-> `optional` **turnUdpFamily?**: `4` \| `6`
+> `optional` **turnUdpFamily?**: `6` \| `4`
 
 Preferred IP family of a TURN/UDP socket, applied (to every TURN server)
 only when the server is a hostname. Ignored for an IP literal server,

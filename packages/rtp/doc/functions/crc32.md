@@ -12,7 +12,7 @@
 
 ### input
 
-`Input`
+`CrcInput`
 
 ### seed?
 

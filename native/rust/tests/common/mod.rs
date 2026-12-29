@@ -246,6 +246,11 @@ impl Session {
 pub struct Random(pub u64);
 
 impl Random {
+    /// Neighboring seeds give unrelated numbers.
+    pub fn seeded(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
     pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;

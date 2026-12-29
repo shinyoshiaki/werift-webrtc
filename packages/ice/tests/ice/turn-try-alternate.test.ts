@@ -211,12 +211,26 @@ describe("TURN Allocate follows 300 (Try Alternate)", () => {
           .addFingerprint(),
       );
       await allocation;
+      const allocateCount = sent.length;
       await turn.close();
 
-      // Assert: 送信先は A, A, B, B の順
-      expect(recording.sentTo).toEqual([serverA, serverA, serverB, serverB]);
+      // Assert: Allocate の送信先は A, A, B, B の順
+      expect(recording.sentTo.slice(0, allocateCount)).toEqual([
+        serverA,
+        serverA,
+        serverB,
+        serverB,
+      ]);
+      // Assert: close() の削除 (Refresh) は allocation のある B にだけ送る
+      const releases = sent.slice(allocateCount);
+      expect(releases.length).toBeGreaterThan(0);
+      for (const [i, release] of releases.entries()) {
+        expect(release.messageMethod).toBe(methods.REFRESH);
+        expect(release.getAttributeValue("LIFETIME")).toBe(0);
+        expect(recording.sentTo[allocateCount + i]).toEqual(serverB);
+      }
       // Assert: B への最初の Allocate は新しいトランザクション ID で、A の認証情報を含まない
-      const ids = sent.map((m) => m.transactionIdHex);
+      const ids = sent.slice(0, allocateCount).map((m) => m.transactionIdHex);
       expect(new Set(ids).size).toBe(4);
       expect(sent[2].getAttributeValue("USERNAME")).toBe(undefined);
       expect(sent[2].getAttributeValue("NONCE")).toBe(undefined);
