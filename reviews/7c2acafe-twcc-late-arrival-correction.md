@@ -16,6 +16,19 @@ ide:
 
 差分の大半は送信側です。受信側の変更は小さく、レビューの重点は 3 章 (`lightweight`) と 4 章 (GCC) にあります。この差分は n0rt0nthec4t さんの #1001 を、#1012 の変更が入った `develop` (`a0573c733`) に合わせて拡張したものです。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/media/twcc.acceptance.test.ts:47](review-file:packages/webrtc/tests/media/twcc.acceptance.test.ts:47) の 5 件です。
+
+| テスト | 確認すること |
+|---|---|
+| [目的](review-file:packages/webrtc/tests/media/twcc.acceptance.test.ts:52) | 実接続の 2 ピアで RTP を 1 個だけ遅らせると、送信側に「未受信」の後に「受信」が 1 回だけ届き、通常の報告は隙間も重複もなく続く |
+| [推定値 (lightweight) × 2 条件](review-file:packages/webrtc/tests/media/twcc.acceptance.test.ts:112) | 1% の packet が遅れて訂正されても、公開値が実レートの 0.8〜1.1 倍に収まる (feedback 損失なし / 30% 損失) |
+| [推定値 (lightweight) 大きなフレーム](review-file:packages/webrtc/tests/media/twcc.acceptance.test.ts:155) | 15 fps × 150 packet で feedback の 30% を失っても、0.9 倍を下回らない |
+| [推定値 (GCC)](review-file:packages/webrtc/tests/media/twcc.acceptance.test.ts:174) | 開始直後の probe packet が 1 個遅れても、1 秒後の値が訂正なしの 0.8 倍以上 |
+
+確認手順: `cd packages/webrtc && npx vitest run tests/media/twcc.acceptance.test.ts`（約 1.5 秒）。`develop` (`a0573c733`) では 5 件とも失敗します。実装を 8 か所、1 か所ずつ壊すと、すべていずれかの件が失敗しました（一覧はチケットの Acceptance test）。推定値の 4 件は模擬時計で動かします。GCC の件だけは、受信側も模擬です。
+
 ## 全体マップ
 
 <style>

@@ -7,7 +7,11 @@ import {
 } from "../../src/media/sender/senderBWE";
 import { milliTime } from "../../src/utils";
 import { pendingFeedback, recordSentPackets } from "../fixture";
-import { bitrateAt, runGccSimulation } from "./gccSimulation";
+import {
+  bitrateAt,
+  lateProbeScenario,
+  runGccSimulation,
+} from "./gccSimulation";
 import {
   disturbFeedback,
   estimateOverPath,
@@ -152,22 +156,7 @@ describe("media/sender/senderBWE", () => {
       let corrections = 0;
       for (let position = 0; position < 40; position++) {
         // Arrange: 5 Mbps・片道 30ms の空いた経路で、遅れる probe packet の位置だけを変える
-        const scenario = {
-          startBps: 300_000,
-          lateMs: (n: number, isProbe: boolean) =>
-            isProbe && n === position ? lateMs : 0,
-          phases: [
-            {
-              durationMs: 5_100,
-              link: {
-                capacityBps: 5_000_000,
-                baseDelayMs: 30,
-                queueLimitBytes: 60_000,
-              },
-              source: "follow" as const,
-            },
-          ],
-        };
+        const scenario = lateProbeScenario(position, lateMs, 5_100);
 
         // Act: 訂正あり・なしで開始を模擬する
         const corrected = runGccSimulation(scenario);

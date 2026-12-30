@@ -86,6 +86,32 @@ type InFlight = {
 const kStartMs = 10_000;
 const kProbePacketBytes = 224;
 
+/**
+ * Arrange: an application follows GCC from 300 kbps on a free 5 Mbps path, and
+ * only the probe packet at `position` arrives `lateMs` late.
+ */
+export function lateProbeScenario(
+  position: number,
+  lateMs: number,
+  durationMs: number,
+): GccScenario {
+  return {
+    startBps: 300_000,
+    lateMs: (n, isProbe) => (isProbe && n === position ? lateMs : 0),
+    phases: [
+      {
+        durationMs,
+        link: {
+          capacityBps: 5_000_000,
+          baseDelayMs: 30,
+          queueLimitBytes: 60_000,
+        },
+        source: "follow",
+      },
+    ],
+  };
+}
+
 /** Act: run the scenario and return the estimator's observable output. */
 export function runGccSimulation(scenario: GccScenario): GccSimulationResult {
   const packetBytes = scenario.packetBytes ?? 1_200;
