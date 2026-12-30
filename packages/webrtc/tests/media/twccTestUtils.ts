@@ -8,6 +8,7 @@ import {
   RTCRtpHeaderExtensionParameters,
   RTCRtpSender,
   RtpHeader,
+  type SendQueueOptions,
   type SentInfo,
   type TwccFeedbackAdapter,
   type TwccPacketFeedback,
@@ -285,6 +286,8 @@ export interface SenderSetupOptions {
   retransmissionHistory?: RetransmissionHistoryOptions;
   /** `RTCRtpSenderOptions.retransmissionBudget` */
   retransmissionBudget?: RetransmissionBudgetOptions;
+  /** `RTCRtpSenderOptions.sendQueue` */
+  sendQueue?: SendQueueOptions;
 }
 
 /**
@@ -302,11 +305,13 @@ export function attachSender(
     muxId = "0",
     retransmissionHistory,
     retransmissionBudget,
+    sendQueue,
   }: SenderSetupOptions = {},
 ) {
   const sender = new RTCRtpSender(kind, {
     retransmissionHistory,
     retransmissionBudget,
+    sendQueue,
   });
   sender.setDtlsTransport(dtls);
   if (estimator) {

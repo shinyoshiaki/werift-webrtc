@@ -66,8 +66,8 @@ export type RetransmissionBudgetStats = {
   /** Retransmissions dropped by `maxPacketAgeMs`. */
   expiredPackets: number;
   /**
-   * Retransmissions not written for another reason: the send queue's caps, a
-   * failed write, a source switch, a renegotiation, an estimator or transport
+   * Retransmissions not written for another reason: an overflow of the send
+   * queue, a failed write, a source switch, a renegotiation, an estimator or transport
    * swap, or stop. Counted without any limit too.
    */
   discardedPackets: number;

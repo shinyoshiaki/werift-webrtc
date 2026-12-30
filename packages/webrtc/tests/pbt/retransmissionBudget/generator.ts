@@ -126,16 +126,17 @@ export function randomBudgetSenderScript(rng: SeededRandom, length: number) {
     } else if (r < 0.55) {
       steps.push({ type: "hold" });
     } else if (r < 0.58) {
-      // 再送を予約した後に大きいフレームを送る。それがペーサーを占める間に待っている
+      // 大きいフレームの前か後ろに再送を予約する。それがペーサーを占める間に待っている
       // 再送の期限が切れ、フレームの先頭だけが送られた時点で、直近のメディアを NACK する
       const backs = Array.from({ length: 25 }, (_, back) => back);
+      const reserve: BudgetSenderStep = { type: "nack", backs };
+      const frame: BudgetSenderStep = {
+        type: "send",
+        count: rng.int(10, 40),
+        payloadBytes: rng.int(600, 1200),
+      };
       steps.push(
-        { type: "nack", backs },
-        {
-          type: "send",
-          count: rng.int(10, 40),
-          payloadBytes: rng.int(600, 1200),
-        },
+        ...(rng.chance(0.5) ? [reserve, frame] : [frame, reserve]),
         { type: "advance", ms: rng.int(50, 600) },
         { type: "nack", backs },
       );

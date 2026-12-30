@@ -23,13 +23,13 @@ vi.mock("../../../src/utils", async (original) => ({
  * first, RTX first, RTX first only at times (its limit comes and goes with the
  * estimate) and in arrival order:
  * - every task either runs or is dropped, once;
- * - a dropped one was cancelled, waited too long itself, or left while the
- *   queue was over its packet or byte cap; afterwards no cap is exceeded;
- * - the kind that goes first is never overtaken, and over the packet or byte
- *   cap it is dropped only when nothing else is left;
+ * - a dropped one was cancelled, or a padding task replaced by a newer one, or
+ *   everything that waited was dropped at once by the memory guard and reported;
+ *   packets are never dropped for their number or age;
+ * - the kind that goes first is never overtaken;
  * - media, RTX and padding each run in their own arrival order, and without a
  *   first kind all of them do;
- * - the kind that always goes first runs at least as often as in the plain FIFO.
+ * - the drain rate, the stats and `queuedBytes` match the waiting items.
  *
  * CI runs `WERIFT_OUTGOING_QUEUE_SEEDS` (default 20) seeds from
  * `WERIFT_OUTGOING_QUEUE_SEED` (default 1), `WERIFT_OUTGOING_QUEUE_STEPS`
@@ -41,9 +41,10 @@ const { cases, steps, title, seedSelected } = propertySeeds(
   { seeds: 20, steps: 300 },
 );
 
-const caps = {
-  video: { packets: 48, bytes: 512 * 1024, ms: 500 },
-  audio: { packets: 250, bytes: 64 * 1024, ms: 200 },
+/** メモリ保護の上限と、待ち時間の目標。 */
+const limits = {
+  video: { bytes: 16 * 1024 * 1024, ms: 2000 },
+  audio: { bytes: 1024 * 1024, ms: 200 },
 };
 
 type Item = {
@@ -56,16 +57,13 @@ type Item = {
 };
 
 const coverage = {
-  droppedStaleMedia: 0,
-  droppedStaleRtx: 0,
-  keptRtxBehindStaleMedia: 0,
-  droppedOverPackets: 0,
-  droppedOverBytes: 0,
+  waitedOver500Ms: 0,
+  waitedBehind48: 0,
+  overflowed: 0,
+  replacedPadding: 0,
   droppedCancelled: 0,
   mediaOvertook: 0,
   rtxOvertook: 0,
-  droppedMediaForRtx: 0,
-  droppedRtxForMedia: 0,
   switchedWhileBothWait: 0,
 };
 
@@ -87,18 +85,18 @@ describe("outgoing queue property", propertyOptions(), () => {
   ) {
     const virtual = mockMonotonicClock(1000);
     clock = virtual;
-    const cap = caps[script.kind];
+    const limit = limits[script.kind];
     let first: First = mode === "sometimes" ? undefined : mode;
-    const queue = new OutgoingQueue(
-      script.kind,
-      () => true,
-      () => first,
-    );
+    const overflows: { packets: number; bytes: number }[] = [];
+    const queue = new OutgoingQueue(script.kind, {
+      first: () => first,
+      onOverflow: (dropped) => overflows.push(dropped),
+    });
     const items: Item[] = [];
     const order: Item[] = [];
     let running: { doneAtMs: number; done: () => void } | undefined;
     const waiting = () => items.filter(({ state }) => state === "waiting");
-    const isStale = ({ atMs }: Item) => virtual.nowMs - atMs > cap.ms;
+    const realtime = () => waiting().filter(({ kind }) => kind !== "padding");
     const bytesOf = (list: Item[]) => list.reduce((t, i) => t + i.bytes, 0);
 
     const enqueue = async (kind: OutgoingKind, bytes: number) => {
@@ -117,6 +115,9 @@ describe("outgoing queue property", propertyOptions(), () => {
           // Assert: 実行は 1 回だけで、破棄した項目は実行しない
           expect(item.state).toBe("waiting");
           item.state = "ran";
+          if (kind !== "padding" && virtual.nowMs - item.atMs > 500) {
+            coverage.waitedOver500Ms++;
+          }
           // Assert: 優先する種別が待っている間、ほかの種別は出ない
           if (first && kind !== first) {
             expect(waiting().some((i) => i.kind === first)).toBe(false);
@@ -139,52 +140,53 @@ describe("outgoing queue property", propertyOptions(), () => {
       });
       await flush();
 
-      const left = waiting();
-      // Assert: 積んだ後は、どの上限も超えていない
-      expect(left.length).toBeLessThanOrEqual(cap.packets);
-      expect(bytesOf(left)).toBeLessThanOrEqual(cap.bytes);
-      expect(left.some((i) => i.cancelled || isStale(i))).toBe(false);
-
       const dropped = [...before, item].filter((i) => i.state === "dropped");
-      const forced = dropped.filter((i) => {
-        if (i.cancelled) coverage.droppedCancelled++;
-        else if (isStale(i) && first) {
-          if (i.kind === "media") {
-            coverage.droppedStaleMedia++;
-            if (left.some(({ kind }) => kind === "rtx")) {
-              coverage.keptRtxBehindStaleMedia++;
-            }
-          } else if (i.kind === "rtx") coverage.droppedStaleRtx++;
-        }
-        return !i.cancelled && !isStale(i);
-      });
-      if (forced.length > 0) {
-        // Assert: 自身が古くない項目を捨てたのは、それが残ると個数・バイト数の上限を超えるときだけ。
-        //         既定の FIFO では、時間超過でも padding を先に捨てる
-        const justified = (i: Item) => {
-          const packets = left.length + 1 > cap.packets;
-          const over = bytesOf(left) + i.bytes > cap.bytes;
-          if (packets) coverage.droppedOverPackets++;
-          if (over) coverage.droppedOverBytes++;
-          return packets || over;
-        };
-        const paddingOnly = forced.every(({ kind }) => kind === "padding");
-        expect(
-          forced.some(justified) ||
-            (!first && paddingOnly && dropped.some(isStale)) ||
-            (!first && paddingOnly && before.some(isStale)),
-        ).toBe(true);
-        // Assert: ほかの種別が残っているのに、優先する種別を捨てない
-        if (first && forced.some(({ kind }) => kind === first)) {
-          expect(left.every(({ kind }) => kind === first)).toBe(true);
-        }
-        if (first === "rtx" && forced.some(({ kind }) => kind === "media")) {
-          coverage.droppedMediaForRtx++;
-        }
-        if (first === "media" && forced.some(({ kind }) => kind === "rtx")) {
-          coverage.droppedRtxForMedia++;
-        }
+      const forced = dropped.filter((i) => !i.cancelled);
+      coverage.droppedCancelled += dropped.length - forced.length;
+      const overflow = overflows.shift();
+      if (overflow) {
+        coverage.overflowed++;
+        // Assert: 上限を超えたときだけ、待っていたものをすべて捨てて、その量を 1 回だけ通知する
+        const lost = forced.filter((i) => i.kind !== "padding");
+        expect(overflow.bytes).toBeGreaterThan(limit.bytes);
+        expect(overflow).toEqual({
+          packets: lost.length,
+          bytes: bytesOf(lost),
+        });
+        expect(waiting()).toEqual([]);
+      } else {
+        // Assert: それ以外で消えるのは、新しい padding に置き換わった padding だけ
+        coverage.replacedPadding += forced.length;
+        expect(forced.length).toBeLessThanOrEqual(kind === "padding" ? 1 : 0);
+        expect(forced.every((i) => i.kind === "padding")).toBe(true);
       }
+      expect(overflows).toEqual([]);
+      expect(waiting().some((i) => i.cancelled)).toBe(false);
+      if (waiting().length > 48) coverage.waitedBehind48++;
+      check();
+    };
+
+    /** 集計値は、待っている項目から計算し直した値と同じ。 */
+    const check = () => {
+      const left = realtime();
+      const waits = left.map(({ atMs }) => virtual.nowMs - atMs);
+      const average =
+        waits.reduce((sum, ms) => sum + ms, 0) / Math.max(1, waits.length);
+      const bytes = bytesOf(left);
+      // Assert: 個数・バイト数・最古の待ち時間・流し切る時間
+      expect(queue.queuedBytes).toBe(bytes);
+      expect(queue.getStats(80_000)).toMatchObject({
+        packets: left.length,
+        bytes,
+        oldestWaitMs: Math.max(0, ...waits),
+        drainMs: bytes / 10,
+      });
+      // Assert: 平均の待ちが目標に収まるレート
+      const rate = (bytes * 8000) / Math.max(1, limit.ms - average);
+      expect(queue.drainRateBps() / Math.max(1, rate)).toBeCloseTo(
+        rate > 0 ? 1 : 0,
+        6,
+      );
     };
 
     const advance = async (ms: number) => {
@@ -233,6 +235,7 @@ describe("outgoing queue property", propertyOptions(), () => {
 
     // Assert: すべて実行か破棄で終わり、キューは空く
     expect(waiting()).toEqual([]);
+    check();
     expect(queue.running).toBe(false);
     // Assert: 種別ごとの順序は変わらない。既定では全体が到着順
     for (const kind of ["media", "rtx", "padding"] as const) {
@@ -245,33 +248,25 @@ describe("outgoing queue property", propertyOptions(), () => {
     else if (!inOrder && mode === "media") coverage.mediaOvertook++;
     else if (!inOrder) coverage.rtxOvertook++;
     virtual.restore();
-    const ran = (kind: OutgoingKind) =>
-      order.filter((i) => i.kind === kind).length;
-    return { media: ran("media"), rtx: ran("rtx") };
   }
 
   test.each(cases)(
     title(
-      "捨てるのは無効・時間超過の項目自身か、個数・バイト数の超過を減らすときだけで、種別ごとの順序を保ち、先に出す種別の送れる数は減らない",
+      "個数や待ち時間では捨てず、消えるのは無効な再送・置き換わった padding・上限超過時の全部だけで、種別ごとの順序と集計が正しい",
     ),
     async ({ seed }) => {
       // Arrange: 種別・サイズ・到着・完了の時期が混ざった列
       const script = randomQueueScript(seededRandom(seed), steps);
 
-      // Act: 同じ列を、到着順・メディア優先・再送優先・切り替えありのキューに流す
-      const fifo = await run(script, undefined);
-      const mediaFirst = await run(script, "media");
-      const rtxFirst = await run(script, "rtx");
-      await run(script, "sometimes");
-
-      // Assert: 優先した種別の送れる数は、到着順より減らない
-      expect(mediaFirst.media).toBeGreaterThanOrEqual(fifo.media);
-      expect(rtxFirst.rtx).toBeGreaterThanOrEqual(fifo.rtx);
+      // Act / Assert: 同じ列を、到着順・メディア優先・再送優先・切り替えありのキューに流す
+      for (const mode of [undefined, "media", "rtx", "sometimes"] as const) {
+        await run(script, mode);
+      }
     },
   );
 
   test.skipIf(seedSelected)(
-    "coverage: 時間超過のメディア・再送、その後ろに残る再送、個数・バイト数の超過、取り消し、追い越し、待機中の切り替えを踏む",
+    "coverage: 500 ms・48 個を超える待ち、上限超過、padding の置き換え、取り消し、追い越し、待機中の切り替えを踏む",
     () => {
       // Assert: 各分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(coverage)) {

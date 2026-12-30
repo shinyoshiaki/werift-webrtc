@@ -783,6 +783,20 @@ SCTP outbound packet MTU used for DATA chunk fragmentation.
 
 ***
 
+### sendQueue
+
+> **sendQueue**: [`SendQueueOptions`](../type-aliases/SendQueueOptions.md)
+
+Limits of each new sender's paced (GCC) send queue (werift extension,
+[SendQueueOptions](../type-aliases/SendQueueOptions.md)). Default `{}`. `setConfiguration()` may change
+it; the new value applies to senders created afterwards.
+
+#### See
+
+tests/media/sendQueue.test.ts
+
+***
+
 ### sped?
 
 > `optional` **sped?**: `boolean`

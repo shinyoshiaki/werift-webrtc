@@ -52,7 +52,8 @@ Clamped to 1..32768 (half the 16-bit sequence space).
 
 A packet whose last retransmission was written less than this many ms
 ago, or whose retransmission is still waiting to be written, is not
-retransmitted again for a repeated NACK. Default 0 (always retransmit).
+retransmitted again for a repeated NACK. Default 0 (always retransmit,
+except while one waits in the paced send queue of GCC).
 
 ***
 

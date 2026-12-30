@@ -17,12 +17,12 @@ export type QueueStep =
   | { type: "advance"; ms: number };
 
 /**
- * A queue and `length` operations. The rate is low enough for the packet,
- * byte and duration caps to be exceeded, and high enough to drain at times.
+ * A queue and `length` operations. The rate is low enough for long waits and
+ * (audio, large packets) the memory guard, and high enough to drain at times.
  */
 export function randomQueueScript(rng: SeededRandom, length: number) {
   const kind = rng.pick(["video", "video", "audio"] as const);
-  /** 大きいフレームでは byte 上限、小さいものでは個数・時間の上限に先に達する。 */
+  /** 大きいフレームでは メモリ保護の上限に達し、小さいものでは個数と待ち時間だけが伸びる。 */
   const maxBytes = rng.pick([200, 1300, 20_000]);
   const steps: QueueStep[] = [];
   for (let i = 0; i < length; i++) {

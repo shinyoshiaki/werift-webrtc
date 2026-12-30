@@ -84,7 +84,13 @@ import {
 } from "./sender/bandwidthEstimator";
 import { EstimatorBinding } from "./sender/estimatorBinding";
 import { MediaSourceRegistry } from "./sender/mediaSourceRegistry";
-import { type OutgoingMeta, OutgoingQueue } from "./sender/outgoingQueue";
+import {
+  type OutgoingMeta,
+  OutgoingQueue,
+  type SendQueueOptions,
+  type SendQueueOverflow,
+  type SendQueueStats,
+} from "./sender/outgoingQueue";
 import { PaddingInjector } from "./sender/padding";
 import {
   type PendingRtpOptions,
@@ -108,6 +114,7 @@ import {
 } from "./sender/senderBWE";
 import { SenderStatistics, senderStatsIds } from "./sender/senderStats";
 import { MediaPacer, waitForProbeSendTime } from "./sender/sendPacer";
+import { SendQueueTarget } from "./sender/sendQueueTarget";
 import { WrittenRtpTimeline } from "./sender/writtenTimeline";
 import {
   buildStatsReport,
@@ -122,6 +129,11 @@ import {
   type MediaStreamTrack,
 } from "./track";
 
+export type {
+  SendQueueOptions,
+  SendQueueOverflow,
+  SendQueueStats,
+} from "./sender/outgoingQueue";
 export type { PendingRtpOptions } from "./sender/pendingRtp";
 export type {
   RetransmissionBudgetOptions,
@@ -227,6 +239,11 @@ export type RTCRtpSenderOptions = {
    */
   retransmissionBudget?: RetransmissionBudgetOptions;
   /**
+   * Limits of the paced (GCC) send queue (werift extension).
+   * @see tests/media/sendQueue.test.ts
+   */
+  sendQueue?: SendQueueOptions;
+  /**
    * How the header extensions of given packets are sent. Default
    * `"standard"`. See {@link RtpHeaderExtensionMode}.
    * @see tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
@@ -254,6 +271,7 @@ type WaitingRetransmission = {
 //
 // - estimatorBinding.ts: the bandwidth estimator, its generation and process timer
 // - outgoingQueue.ts / sendPacer.ts: the GCC send FIFO and pacing
+// - sendQueueTarget.ts: encoder bitrate from the estimate and the send FIFO
 // - padding.ts: probe / loss padding drain on the RTX stream
 // - pendingRtp.ts: RTP held until DTLS connects
 // - retransmissionHistory.ts: sent media packets kept for NACK
@@ -315,8 +333,35 @@ export class RTCRtpSender {
    * {@link setBandwidthEstimator} without re-subscribing.
    *
    * Prefer this over `senderBWE.onAvailableBitrate` for application adaptation.
+   * It is the capacity of the path (e.g. to choose a simulcast layer); set the
+   * bitrate of an encoder from {@link onTargetBitrate}.
    */
   readonly onAvailableBitrate = new Event<[number]>();
+
+  /**
+   * Werift extension: the bitrate (**bps**, change-only) an encoder should
+   * produce now. It equals the estimate ({@link onAvailableBitrate}) unless
+   * packets pile up in the paced (GCC) send queue: when the queue needs more
+   * than 300 ms, the target falls at once, to as low as half of the estimate,
+   * before the sender has to exceed the estimate to keep the delay bounded.
+   * Not fired while there is no estimate. A throwing listener is logged.
+   * @see tests/media/sendQueue.test.ts
+   */
+  readonly onTargetBitrate = new Event<[number]>({
+    onListenerError: (error) => log("onTargetBitrate listener failed", error),
+  });
+
+  /**
+   * Werift extension: the paced (GCC) send queue reached its memory guard and
+   * everything waiting was dropped (writing stalled, or far more is sent than
+   * the path carries). Lower the bitrate and send a key frame: the dropped
+   * packets cannot be retransmitted. A throwing listener is logged.
+   * @see tests/media/sendQueue.test.ts
+   */
+  readonly onSendQueueOverflow = new Event<[SendQueueOverflow]>({
+    onListenerError: (error) =>
+      log("onSendQueueOverflow listener failed", error),
+  });
 
   /**
    * Probe cluster configs (target bps / min packets). Bridged from the active
@@ -348,6 +393,9 @@ export class RTCRtpSender {
    * cluster events always enqueue so they cannot share a DTLS write.
    */
   private readonly outgoing: OutgoingQueue;
+  private readonly queueTarget = new SendQueueTarget();
+  /** A refresh of {@link queueTarget} is due at the end of this turn. */
+  private queueTargetScheduled = false;
   /**
    * Set only around post-DTLS {@link maybeInjectProbePadding} so padding can
    * drain on the same FIFO task without deadlock. Must stay false during
@@ -518,6 +566,7 @@ export class RTCRtpSender {
         onAvailableBitrate: (bps) => {
           this.syncRetransmissionBudget();
           this.onAvailableBitrate.execute(bps);
+          this.refreshTargetBitrate();
         },
         onProbeClusterConfig: (cfg) => {
           this.onProbeClusterConfig.execute(cfg);
@@ -530,14 +579,15 @@ export class RTCRtpSender {
         isStopped: () => this.stopped,
       },
     );
-    this.outgoing = new OutgoingQueue(
-      this.kind,
-      () => needsPacedSendPath(this.bwe.estimator),
-      () =>
+    this.outgoing = new OutgoingQueue(this.kind, {
+      ...options.sendQueue,
+      first: () =>
         this.retransmissionBudget.firstInQueue(
           this.bwe.estimator.availableBitrate,
         ),
-    );
+      onChange: () => this.scheduleTargetBitrate(),
+      onOverflow: (dropped) => this.onSendQueueOverflow.execute(dropped),
+    });
     this.padding = this.createPaddingInjector();
     if (typeof trackOrKind !== "string") {
       this.registerTrack(trackOrKind);
@@ -635,6 +685,38 @@ export class RTCRtpSender {
     this.pacer.reset();
     this.pendingUntrackedBytes = 0;
     this.syncRetransmissionBudget();
+    this.refreshTargetBitrate();
+  }
+
+  /** Once per turn: the packets of one frame are usually queued in one. */
+  private scheduleTargetBitrate(): void {
+    if (this.queueTargetScheduled) return;
+    this.queueTargetScheduled = true;
+    queueMicrotask(() => {
+      this.queueTargetScheduled = false;
+      this.refreshTargetBitrate();
+    });
+  }
+
+  private refreshTargetBitrate(): void {
+    if (this.stopped) return;
+    const changed = this.queueTarget.update(
+      this.bwe.estimator.availableBitrate,
+      this.outgoing.queuedBytes,
+      this.pacingBitrateBps,
+    );
+    const { bitrateBps } = this.queueTarget;
+    if (changed && bitrateBps > 0) this.onTargetBitrate.execute(bitrateBps);
+  }
+
+  /** Werift extension: the last value of {@link onTargetBitrate}; 0 without an estimate. */
+  get targetBitrate(): number {
+    return this.queueTarget.bitrateBps;
+  }
+
+  /** Werift extension: state and counters of the paced (GCC) send queue. */
+  getSendQueueStats(): SendQueueStats {
+    return this.outgoing.getStats(this.pacingBitrateBps);
   }
 
   /**
@@ -1214,7 +1296,7 @@ export class RTCRtpSender {
 
   /**
    * Lightweight / disabled estimators neither pace nor probe, so RTP is written
-   * straight through as before the BWE abstraction: no FIFO, no queue limit,
+   * straight through as before the BWE abstraction: no FIFO,
    * and no wait before the DTLS write. Pacing estimators (GCC) go through
    * {@link outgoing}. A FIFO still draining after an estimator swap
    * keeps its order by queuing behind it.
@@ -1332,6 +1414,7 @@ export class RTCRtpSender {
     return (
       (await this.outgoing.enqueue(() => this.padding.drainProbe(), {
         kind: "padding",
+        paddingFor: "probe",
         bytes: this.bwe.estimator.probePaddingPacketBytes,
       })) ?? 0
     );
@@ -1348,6 +1431,7 @@ export class RTCRtpSender {
     return (
       (await this.outgoing.enqueue(() => this.padding.drainLoss(), {
         kind: "padding",
+        paddingFor: "loss",
         bytes: this.bwe.estimator.probePaddingPacketBytes,
       })) ?? 0
     );
@@ -1819,7 +1903,8 @@ export class RTCRtpSender {
   }
 
   /**
-   * Token-bucket wait against {@link pacingBitrateBps} for **media**.
+   * Token-bucket wait against {@link pacingBitrateBps} for **media**, or faster
+   * when the queue behind it would wait too long ({@link OutgoingQueue.drainRateBps}).
    * Probe packets use {@link awaitProbeSendTime} instead.
    * Returns false if the sender is stopped, the estimator is swapped
    * (`generation` changes), the packet's source is replaced/detached or the
@@ -1833,7 +1918,13 @@ export class RTCRtpSender {
   ): Promise<boolean> {
     return this.pacer.acquire(
       packetBytes,
-      this.pacingBitrateBps,
+      () => {
+        const pacingBps = this.pacingBitrateBps;
+        // 0 はペーシングなし。待たせない
+        return pacingBps > 0
+          ? Math.max(pacingBps, this.outgoing.drainRateBps())
+          : 0;
+      },
       () => this.isSendAlive(generation, sourceEpoch) && !isCancelled?.(),
       () => this.sendWaitSignal(sourceEpoch),
     );
@@ -1880,12 +1971,14 @@ export class RTCRtpSender {
     const budget = this.retransmissionBudget;
     // 送られない再送の予約を返してから、新しい再送を判定する
     this.syncRetransmissionBudget();
+    const waitsInQueue = !this.writesDirectly();
     for (const seqNum of lost) {
       const nowMs = performance.now();
       const cached = history.getForRetransmission(
         seqNum,
         nowMs,
         this.stats.pathRoundTripTimeMs,
+        waitsInQueue,
       );
       if (!cached || isPaddingOnlyRtpPacket(cached)) continue;
       const firstSentAtMs = history.sentAtOf(cached) ?? nowMs;

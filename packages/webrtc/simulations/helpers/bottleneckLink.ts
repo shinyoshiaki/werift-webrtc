@@ -315,6 +315,11 @@ export class BottleneckLink {
     return this.uniform() < (loss.randomRate ?? 0);
   }
 
+  /** 上限帯域 (bps) を途中で変える。溜まっているパケットにも効く。 */
+  setCapacity(capacityBps: number) {
+    this.opts.capacityBps = capacityBps;
+  }
+
   private refill(state: DirState, nowMs: number) {
     if (this.opts.capacityBps <= 0) {
       state.tokens = Number.POSITIVE_INFINITY;

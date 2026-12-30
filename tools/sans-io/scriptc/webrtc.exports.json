@@ -134,11 +134,13 @@
   {
     "export": "retransmissionBudgetAllows",
     "symbol": "werift_webrtc_retransmission_budget_allows",
-    "params": [
-      "f64",
-      "f64",
-      "f64"
-    ],
+    "params": ["f64", "f64", "f64"],
+    "returns": "f64"
+  },
+  {
+    "export": "sendQueueTargetBps",
+    "symbol": "werift_webrtc_send_queue_target_bps",
+    "params": ["f64", "f64"],
     "returns": "f64"
   },
   {

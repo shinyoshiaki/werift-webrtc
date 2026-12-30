@@ -156,6 +156,7 @@ describe("retransmission history property", propertyOptions(), () => {
     red: 0,
     lateWrite: 0,
     cancelled: 0,
+    suppressedInQueue: 0,
     staleSettle: 0,
     staleCancel: 0,
     cleared: 0,
@@ -174,6 +175,9 @@ describe("retransmission history property", propertyOptions(), () => {
       } = randomHistoryScript(seededRandom(seed), steps);
       const bounds = resolveRetransmissionHistoryOptions(options);
       const history = new RetransmissionHistory(options);
+      // 送信キューの有無 (推定器の入れ替えで変わる)。台本の乱数列は変えない
+      const queueRng = seededRandom(seed + 1_000_003);
+      let waitsInQueue = queueRng.chance(0.5);
       type ModelEntry = {
         seq: number;
         packet: RtpPacket;
@@ -243,7 +247,9 @@ describe("retransmission history property", propertyOptions(), () => {
       /** Act: sentSeqs[index] (負なら未送信の seq) を NACK する / Assert: 参照モデルどおりに返す。 */
       const nackAt = (index: number) => {
         const seq = index >= 0 ? sentSeqs[index] : (startSeq - 1) & 0xffff;
-        const got = history.getForRetransmission(seq, now, rttMs);
+        if (queueRng.chance(0.1)) waitsInQueue = !waitsInQueue;
+        const inQueue = waitsInQueue;
+        const got = history.getForRetransmission(seq, now, rttMs, inQueue);
         evictModel(now);
         const entry = index >= 0 ? model.find((e) => e.seq === seq) : undefined;
         const interval = intervalOf(bounds, rttMs);
@@ -252,8 +258,8 @@ describe("retransmission history property", propertyOptions(), () => {
           stats.misses++;
           expect(got).toBeUndefined();
         } else if (
-          interval !== undefined &&
-          (entry.pending || now - entry.lastWritten < interval)
+          (entry.pending && (inQueue || interval !== undefined)) ||
+          (interval !== undefined && now - entry.lastWritten < interval)
         ) {
           if (
             !entry.pending &&
@@ -262,11 +268,12 @@ describe("retransmission history property", propertyOptions(), () => {
             modelCoverage.suppressedByRtt++;
           if (entry.pending && interval === 0)
             modelCoverage.suppressedPendingWithoutRtt++;
+          if (interval === undefined) modelCoverage.suppressedInQueue++;
           stats.suppressed++;
           expect(got).toBeUndefined();
         } else {
           stats.hits++;
-          if (interval !== undefined) entry.pending = true;
+          if (inQueue || interval !== undefined) entry.pending = true;
           expect(got).toBe(entry.packet);
           attempts.push(got!);
         }

@@ -64,3 +64,15 @@ How the header extensions of given packets are sent. Default
 #### See
 
 tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
+
+***
+
+### sendQueue?
+
+> `optional` **sendQueue?**: [`SendQueueOptions`](SendQueueOptions.md)
+
+Limits of the paced (GCC) send queue (werift extension).
+
+#### See
+
+tests/media/sendQueue.test.ts

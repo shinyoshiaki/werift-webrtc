@@ -106,6 +106,7 @@ import { TwccFeedbackAdapter } from "../../../packages/webrtc/src/media/sender/e
 import { RetransmissionBudget } from "../../../packages/webrtc/src/media/sender/retransmissionBudget.ts";
 import { RetransmissionHistory } from "../../../packages/webrtc/src/media/sender/retransmissionHistory.ts";
 import { SenderReportHistory } from "../../../packages/webrtc/src/media/sender/senderReportHistory.ts";
+import { SendQueueTarget } from "../../../packages/webrtc/src/media/sender/sendQueueTarget.ts";
 import { WrittenRtpTimeline } from "../../../packages/webrtc/src/media/sender/writtenTimeline.ts";
 import {
   constraintFitnessDistance,
@@ -377,6 +378,16 @@ export function retransmissionBudgetAllows(
   if (budget.isExpired(0, nowMs)) budget.recordExpired();
   const stats = budget.getStats(estimateBps);
   return stats.allowedPackets + (stats.limitBps ?? 0);
+}
+
+export function sendQueueTargetBps(
+  estimateBps: number,
+  queuedBytes: number,
+): number {
+  const target = new SendQueueTarget();
+  return target.update(estimateBps, queuedBytes, estimateBps * 1.1)
+    ? target.bitrateBps
+    : 0;
 }
 
 export function retransmissionHistoryHit(seq: number, nowMs: number): number {

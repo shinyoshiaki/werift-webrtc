@@ -1,6 +1,5 @@
 import { setTimeout } from "node:timers/promises";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { OutgoingQueue } from "../../src/media/sender/outgoingQueue";
 import { mockMonotonicClock } from "../fixture";
 import { budgetStateOf, FixedEstimator } from "./retransmissionBudgetTestUtils";
 import { nack, sendMediaRange } from "./retransmissionHistoryTestUtils";
@@ -12,60 +11,14 @@ vi.mock("../../src/utils", async (original) => ({
   milliTime: () => performance.now(),
 }));
 
-/** 送信キューの時間超過 (映像 500 ms)。他の優先順位は `retransmissionBudget.test.ts`。 */
-describe("送信キューの時間超過と再送", () => {
+/** 送信キューで長く待った項目。キュー全体の動作は `sendQueue.test.ts`。 */
+describe("送信キューでの長い待ちと再送の期限", () => {
   const cleanups: (() => void)[] = [];
   afterEach(() => {
     for (const cleanup of cleanups.splice(0)) cleanup();
   });
 
-  test.each([
-    { first: "media" as const },
-    { first: "rtx" as const },
-    { first: undefined },
-  ])(
-    "先に出す種別 $first: 500 ms を超えたメディアだけを捨て、後から来た再送は残す",
-    async ({ first }) => {
-      // Arrange: 実行中の 1 個の後ろに、510 ms 待ったメディア 3 個と 40 ms 待った再送 5 個
-      const clock = mockMonotonicClock();
-      cleanups.push(clock.restore);
-      const queue = new OutgoingQueue(
-        "video",
-        () => true,
-        () => first,
-      );
-      const started: string[] = [];
-      let release!: () => void;
-      const running = queue.enqueue(
-        () => new Promise<void>((resolve) => (release = resolve)),
-        { kind: "media", bytes: 100 },
-      );
-      const add = (kind: "media" | "rtx", count: number) =>
-        Array.from({ length: count }, () =>
-          queue.enqueue(async () => void started.push(kind), {
-            kind,
-            bytes: 100,
-          }),
-        );
-      const waiting = add("media", 3);
-      clock.advance(470);
-      waiting.push(...add("rtx", 5));
-      clock.advance(40);
-
-      // Act: 新規メディアを積み、キューを流す
-      waiting.push(...add("media", 1));
-      release();
-      await running;
-      await Promise.all(waiting);
-
-      // Assert: 古いメディア 3 個だけが消え、再送 5 個と新規メディアは送られる
-      expect(started.filter((kind) => kind === "rtx")).toHaveLength(5);
-      expect(started.filter((kind) => kind === "media")).toHaveLength(1);
-      expect(started[0]).toBe(first === "media" ? "media" : "rtx");
-    },
-  );
-
-  test("期限を過ぎてからキューの時間超過で捨てられた再送は expiredPackets に入る", async () => {
+  test("キューで期限を過ぎた再送は、次のメディアを積んだときに expiredPackets に入る", async () => {
     // Arrange: 期限 300 ms。DTLS の書き込みを止め、4 個の再送をキューで待たせる
     const clock = mockMonotonicClock();
     cleanups.push(clock.restore);
@@ -85,7 +38,7 @@ describe("送信キューの時間超過と再送", () => {
     const sending = [sendMediaRange(sender, 4, 1)];
     nack(sender, [0, 1, 2, 3]);
 
-    // Act: 510 ms 後に次のメディアを積む (キューの上限を調べる契機)
+    // Act: 510 ms 後に次のメディアを積む (期限を調べる契機)
     clock.advance(510);
     sending.push(sendMediaRange(sender, 5, 1));
     await setTimeout(0);

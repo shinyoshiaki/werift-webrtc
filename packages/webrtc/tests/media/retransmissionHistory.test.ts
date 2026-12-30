@@ -93,7 +93,7 @@ describe("RTCRtpSender retransmissionHistory", () => {
   });
 
   test("codec 再交渉: pacing で待つ再送は捨てられ、待っていたメディアは新しい履歴に入らない", async () => {
-    // Arrange: 速い pacing で 10 個送り、その後 pacing を絞る
+    // Arrange: 速い pacing で 10 個送り、その後 pacing を絞る (1 個 約 200 ms)
     const gcc = new GccBandwidthEstimator(100_000);
     const { sender, sentPackets } = await prepareConnectedSender(gcc, {
       rtx: true,
@@ -102,7 +102,7 @@ describe("RTCRtpSender retransmissionHistory", () => {
     started.push(sender);
     settleGccProbe(gcc, { pacingBps: 50_000_000 });
     await sendMediaRange(sender, 0, 10, 1000);
-    settleGccProbe(gcc, { pacingBps: 8_000 });
+    settleGccProbe(gcc, { pacingBps: 40_000 });
     sentPackets.length = 0;
     const h264 = [
       new RTCRtpCodecParameters({
@@ -228,8 +228,10 @@ describe("RTCRtpSender retransmissionHistory", () => {
     });
     sentPackets.length = 0;
 
-    // Act: seq 10 を 2 回 NACK する
+    // Act: seq 10 を 2 回 NACK する (待機中の再送は重ねないので、書いた後にもう 1 回)
     nack(sender, [10]);
+    await vi.waitFor(() => expect(sentPackets).toHaveLength(1));
+    await setTimeout(0);
     nack(sender, [10]);
     await vi.waitFor(() => expect(sentPackets).toHaveLength(2));
 

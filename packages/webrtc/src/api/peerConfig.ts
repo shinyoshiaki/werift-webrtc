@@ -46,6 +46,7 @@ import type {
   RetransmissionBudgetOptions,
   RetransmissionHistoryOptions,
   RTCRtpSenderOptions,
+  SendQueueOptions,
 } from "../media/rtpSender";
 import type { BandwidthEstimatorOption } from "../media/sender/createBandwidthEstimator";
 import type { BundlePolicy } from "../sdp";
@@ -665,6 +666,13 @@ export interface PeerConfig {
     RTCRtpSenderOptions["retransmissionBudget"]
   >;
   /**
+   * Limits of each new sender's paced (GCC) send queue (werift extension,
+   * {@link SendQueueOptions}). Default `{}`. `setConfiguration()` may change
+   * it; the new value applies to senders created afterwards.
+   * @see tests/media/sendQueue.test.ts
+   */
+  sendQueue: NonNullable<RTCRtpSenderOptions["sendQueue"]>;
+  /**
    * How each new sender sends the header extensions of packets given to
    * `sendRtp()` or received on its track (werift extension,
    * {@link RtpHeaderExtensionMode}). `setConfiguration()` may change it; the
@@ -1130,6 +1138,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     pendingRtp: false,
     retransmissionHistory: {},
     retransmissionBudget: {},
+    sendQueue: {},
     rtpHeaderExtensionMode: "standard",
     mLineReuse: "standard",
     transceiverPairing: "byKind",
@@ -1159,6 +1168,11 @@ function normalizePeerConfiguration(
       input.retransmissionHistory == undefined
         ? {}
         : { ...input.retransmissionHistory };
+  }
+
+  if ("sendQueue" in input) {
+    normalizedConfig.sendQueue =
+      input.sendQueue == undefined ? {} : { ...input.sendQueue };
   }
 
   if ("retransmissionBudget" in input) {
@@ -1306,6 +1320,7 @@ export function clonePeerConfiguration(config: PeerConfig) {
         : config.pendingRtp,
     retransmissionHistory: { ...config.retransmissionHistory },
     retransmissionBudget: { ...config.retransmissionBudget },
+    sendQueue: { ...config.sendQueue },
   };
 }
 

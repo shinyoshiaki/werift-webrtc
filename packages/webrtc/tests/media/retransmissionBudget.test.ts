@@ -305,11 +305,7 @@ describe("OutgoingQueue の優先順位", () => {
     first: "media" | "rtx" | undefined,
     kinds: ("media" | "rtx" | "padding")[],
   ) {
-    const queue = new OutgoingQueue(
-      "video",
-      () => true,
-      () => first,
-    );
+    const queue = new OutgoingQueue("video", { first: () => first });
     let release!: () => void;
     const running = queue.enqueue(
       () => new Promise<void>((resolve) => (release = resolve)),
@@ -364,25 +360,24 @@ describe("OutgoingQueue の優先順位", () => {
     ]);
   });
 
-  test("キュー上限 (48 個) を超えたら、padding → 優先しない種別 → 残り、優先なしは padding → 最古の順に捨てる", async () => {
-    // Arrange: 先頭からメディア 2・再送 1・padding 1 のあとメディアを並べ、上限を 3 個超える
+  test("48 個を超えて待っても、どの種別も捨てない。同じ目的の padding は最後の 1 個だけ残す", async () => {
+    // Arrange: 以前の上限 (48 個) を超える列
     const kinds = [
-      "media",
       "media",
       "rtx",
       "padding",
-      ...Array.from({ length: 47 }, () => "media" as const),
+      ...Array.from({ length: 100 }, () => "media" as const),
+      "padding",
     ] as ("media" | "rtx" | "padding")[];
 
-    // Act
-    const mediaFirst = await drain("media", kinds);
-    const rtxFirst = await drain("rtx", kinds);
-    const fifo = await drain(undefined, kinds);
+    for (const first of ["media", "rtx", undefined] as const) {
+      // Act
+      const { dropped, started } = await drain(first, kinds);
 
-    // Assert
-    expect(mediaFirst.dropped).toEqual(["media0", "rtx2", "padding3"]);
-    expect(rtxFirst.dropped).toEqual(["media0", "media1", "padding3"]);
-    expect(fifo.dropped).toEqual(["media0", "media1", "padding3"]);
+      // Assert: 消えるのは、後ろの padding に置き換わった 1 個だけ
+      expect(dropped).toEqual(["padding2"]);
+      expect(started).toHaveLength(kinds.length - 1);
+    }
   });
 });
 

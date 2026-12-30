@@ -1951,7 +1951,8 @@ Clamped to 1..32768 (half the 16-bit sequence space).
 
 A packet whose last retransmission was written less than this many ms
 ago, or whose retransmission is still waiting to be written, is not
-retransmitted again for a repeated NACK. Default 0 (always retransmit).
+retransmitted again for a repeated NACK. Default 0 (always retransmit,
+except while one waits in the paced send queue of GCC).
 
 ###### retransmissionHistory.minRetransmitIntervalRtt?
 
@@ -2004,6 +2005,20 @@ new value applies to senders created afterwards
 ###### sctp.mtu
 
 > **mtu**: `number`
+
+##### sendQueue
+
+> **sendQueue**: `object`
+
+###### sendQueue.maxQueueTimeMs?
+
+> `optional` **maxQueueTimeMs?**: `number`
+
+Average time (ms) packets may wait. Nothing is dropped for its age: when
+the pacing rate is too low to keep this, the queue is sent faster, above
+the bandwidth estimate. Shorter means less delay and more bursts. Default
+2000 for video; audio uses the smaller of this and 200. An invalid value
+(NaN, ±Infinity, 0, negative, not a number) counts as omitted.
 
 ##### sped?
 

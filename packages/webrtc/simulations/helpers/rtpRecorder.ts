@@ -225,11 +225,13 @@ export function summarizeRtp(
     rtxShare: rtxBytes / Math.max(1, rtxBytes + mediaBytes),
     delayP50: percentile(delays, 0.5),
     delayP95: percentile(delays, 0.95),
+    delayMax: percentile(delays, 1),
     lost: lost.length,
     recoveredInTime: recoveredWithin(deadlineMs),
     recovered: recoveredWithin(Number.MAX_VALUE),
     framesIn200Ms: framesWithin(200),
     framesInTime: framesWithin(deadlineMs),
+    framesIn1000Ms: framesWithin(1000),
     mediaNotSent: source.writtenAtMs.length - firstIndex - media.length,
   };
 }
