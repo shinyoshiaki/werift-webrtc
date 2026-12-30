@@ -5,6 +5,14 @@ ide:
   title: "外部リスナーが発行した Cookie で、DTLS 1.2 サーバーが再送にも耐えて接続できるようにした"
   dock: right
   baseCommit: "50791269e8963eb54e3bc3477dba1b99dad2c679"
+  lineBase:
+    ".": "c72dc448d314cce3f9a203948169d460cc4dae4d"
+    "packages/dtls/README.md": "working@c72dc448d314cce3f9a203948169d460cc4dae4d"
+    "packages/dtls/src/handshake/extensions/cookie.ts": "working@c72dc448d314cce3f9a203948169d460cc4dae4d"
+    "packages/dtls/src/server.ts": "working@c72dc448d314cce3f9a203948169d460cc4dae4d"
+    "packages/dtls/src/socket.ts": "working@c72dc448d314cce3f9a203948169d460cc4dae4d"
+    "packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts": "working@c72dc448d314cce3f9a203948169d460cc4dae4d"
+    "tools/sans-io/scriptc/dtls.entry.mts": "working@c72dc448d314cce3f9a203948169d460cc4dae4d"
 ---
 # 外部リスナーが発行した Cookie で、DTLS 1.2 サーバーが再送にも耐えて接続できるようにした
 
@@ -57,10 +65,10 @@ ide:
 図: 左右とも、外部リスナーが Cookie A を発行し、CH2 を受け入れた直後に Flight4 が失われる、という同じ状況から始まります。分かれるのは ⑤ の CH2 再送を受けたときです。修正前は検証器をもう一度呼び、修正後は呼ばずに Flight4 を再送します。
 
 - **修正前（#937）の問題 1：再送で検証器をもう一度呼ぶ。** 単回使用や短い期限の検証器は 2 回目を `false` にします。すると内部の `flight2` が、サーバー内部の `cookieSecret` で作った Cookie I の HVR を送ります。外部の検証器は Cookie I を知らないので拒否し続け、⑦⑧ が終わりません。
-- **修正後：受け入れ済みの ClientHello と同一の再送だけに、キャッシュ済み Flight4 を返す。** 同一とは、送信元（peerKey）・Cookie・受信したバイト列がすべて一致することです。判定は [packages/dtls/src/server.ts:915](review-file:packages/dtls/src/server.ts:915) にあり、一致しない ClientHello は破棄します。Flight4 は作り直さないので、serverRandom や ECDHE の鍵は最初と同じです。
-- **比較に使う値は受け入れたときに保存します。** 保存先は [packages/dtls/src/context/dtls.ts:72](review-file:packages/dtls/src/context/dtls.ts:72) の `externallyVerifiedClientHello`（`@internal`）です。保存は [packages/dtls/src/server.ts:964](review-file:packages/dtls/src/server.ts:964) で commit と同時に行います。
+- **修正後：受け入れ済みの ClientHello と同一の再送だけに、キャッシュ済み Flight4 を返す。** 同一とは、送信元（peerKey）・Cookie・受信したバイト列がすべて一致することです。判定は [packages/dtls/src/server.ts:945](review-file:packages/dtls/src/server.ts:945) にあり、一致しない ClientHello は破棄します。Flight4 は作り直さないので、serverRandom や ECDHE の鍵は最初と同じです。
+- **比較に使う値は受け入れたときに保存します。** 保存先は [packages/dtls/src/context/dtls.ts:72](review-file:packages/dtls/src/context/dtls.ts:72) の `externallyVerifiedClientHello`（`@internal`）です。保存は [packages/dtls/src/server.ts:816](review-file:packages/dtls/src/server.ts:816) で commit と同時に行います。
 
-この分岐全体は [packages/dtls/src/server.ts:898](review-file:packages/dtls/src/server.ts:898) の `handleExternallyVerifiedClientHello` にまとまっています。差分は [packages/dtls/src/server.ts:898](review-diff:packages/dtls/src/server.ts:898) で確認できます。ClientHello 処理からこの分岐へ入る入口は [packages/dtls/src/server.ts:1097](review-file:packages/dtls/src/server.ts:1097) です。
+この分岐全体は [packages/dtls/src/server.ts:924](review-file:packages/dtls/src/server.ts:924) の `handleExternallyVerifiedClientHello` にまとまっています。ClientHello 処理からこの分岐へ入る入口は [packages/dtls/src/server.ts:1125](review-file:packages/dtls/src/server.ts:1125) です。
 
 ## どの ClientHello を受け入れ、何もしないか
 
@@ -71,63 +79,76 @@ ide:
 | Cookie なし | 内部 Cookie の HVR を返す（外部検証器は通らない） | 破棄する |
 | 検証器が `false` を返す | 内部 Cookie の HVR を返す（図の ⑦⑧ と同じループ） | 破棄する |
 | 検証器が throw する | 例外が `handleHandshakes` の外へ漏れる | catch してログに残し、破棄する |
-| 検証器が Promise・`1`・`"true"` などを返す | truthy なので受け入れる（誤って `async` 関数を渡すと常に通る） | 破棄する。Promise の reject は unhandled にしない |
+| 検証器が Promise・`1`・`"true"`、`then` を読むと throw する値などを返す | truthy なので受け入れる（誤って `async` 関数を渡すと常に通る） | 破棄する。Promise の reject は unhandled にしない |
 | 検証器が同期で `true` を返す | 受け入れる | 受け入れる（commit → pin → Flight4） |
 | 受け入れ後の同一 CH2 の再送 | 検証器をもう一度呼ぶ（図の左） | 検証器を呼ばず、キャッシュ済み Flight4 を再送する（図の右） |
 | 受け入れ後の、Cookie・送信元・内容のどれかが違う ClientHello | 検証器の結果次第 | 検証器を呼ばずに破棄する |
+| 検証器の実行中に、検証器自身が同じサーバーへ渡した ClientHello | 検証器を入れ子で呼ぶ | 破棄する。外側の ClientHello の判定は続ける |
 
-戻り値の判定は [packages/dtls/src/server.ts:835](review-file:packages/dtls/src/server.ts:835) の `acceptsExternalHelloVerifyCookie` にあります。検証器には Cookie と ClientHello の**コピー**を渡します。検証器が渡された Buffer を書き換えても、サーバーの処理には影響しません。ClientHello は再シリアライズしたものではなく、受信したバイト列そのものです。リスナーが CH1 の受信バイト列で作った束縛と、同じものを比べられるようにするためです。
+戻り値の判定は [packages/dtls/src/server.ts:848](review-file:packages/dtls/src/server.ts:848) の `acceptsExternalHelloVerifyCookie` にあります。検証器には Cookie と ClientHello の**コピー**を渡します。検証器が渡された Buffer を書き換えても、サーバーの処理には影響しません。ClientHello は再シリアライズしたものではなく、受信したバイト列そのものです。リスナーが CH1 の受信バイト列で作った束縛と、同じものを比べられるようにするためです。
 
-検証器を呼んだ後、commit する前に、次のどれも起きていないかを確かめます：サーバーの close、RX generation の切り替え、別の ClientHello の commit。この間に `await` はありません（[packages/dtls/src/server.ts:952](review-file:packages/dtls/src/server.ts:952)）。検証器の中でサーバーが閉じられても、閉じたサーバーで接続が進むことはありません。
+検証器を呼んだ後、commit する前に、次のどれも起きていないかを確かめます：サーバーの close、RX generation の切り替え、別の ClientHello の commit。この間に `await` はありません（[packages/dtls/src/server.ts:978](review-file:packages/dtls/src/server.ts:978)）。検証器の中でサーバーが閉じられても、閉じたサーバーで接続が進むことはありません。
 
 ## 使い方と、構成の誤りの検出
 
-オプションは [packages/dtls/src/socket.ts:2583](review-file:packages/dtls/src/socket.ts:2583) の `verifyHelloVerifyCookie` です。検証器に渡す context の型 `Dtls12HelloVerifyCookieContext`（`peerKey` / `clientHello` / `remoteAddress`）は [packages/dtls/src/socket.ts:2616](review-file:packages/dtls/src/socket.ts:2616) にあり、[packages/dtls/src/index.ts](review-diff:packages/dtls/src/index.ts) から export しています。
+オプションは [packages/dtls/src/socket.ts:2710](review-file:packages/dtls/src/socket.ts:2710) の `verifyHelloVerifyCookie` です。検証器に渡す context の型 `Dtls12HelloVerifyCookieContext`（`peerKey` / `clientHello` / `remoteAddress`）は [packages/dtls/src/socket.ts:2743](review-file:packages/dtls/src/socket.ts:2743) にあり、[packages/dtls/src/index.ts](review-diff:packages/dtls/src/index.ts) から export しています。
 
-リスナーは、Cookie を送信元と ClientHello の内容に結び付けて発行します。CH1 と CH2 では Cookie と random だけが違うので、両者を同じバイト列にそろえるヘルパーを公開しました。[packages/dtls/src/handshake/extensions/cookie.ts:175](review-file:packages/dtls/src/handshake/extensions/cookie.ts:175) の `normalizeDtls12ClientHelloForCookie` で、Cookie を空に、random を 0 にした本文を返します。内部の既定の Cookie と同じ規則です。リスナーと検証器の実装例は [packages/dtls/tests/e2e/externalHvrListener.ts](review-file:packages/dtls/tests/e2e/externalHvrListener.ts) にあり、契約は [packages/dtls/README.md:216](review-file:packages/dtls/README.md:216) の節に書きました。
+リスナーは、Cookie を送信元と ClientHello の内容に結び付けて発行します。CH1 と CH2 では Cookie と random だけが違うので、両者を同じバイト列にそろえるヘルパーを公開しました。[packages/dtls/src/handshake/extensions/cookie.ts:179](review-file:packages/dtls/src/handshake/extensions/cookie.ts:179) の `normalizeDtls12ClientHelloForCookie` で、Cookie を空に、random を 0 にした本文を返します。除く 2 項目は内部の既定の Cookie と同じで、それ以外のバイトは受信したまま残すので、ほかの部分が違う ClientHello が同じ値になることはありません。リスナーと検証器の実装例は [packages/dtls/tests/e2e/externalHvrListener.ts](review-file:packages/dtls/tests/e2e/externalHvrListener.ts) にあり、契約は [packages/dtls/README.md:217](review-file:packages/dtls/README.md:217) の節に書きました。
 
-構成の誤りはコンストラクタで throw します（[packages/dtls/src/socket.ts:2708](review-file:packages/dtls/src/socket.ts:2708)）。対象は、関数でない値と、`protocolVersions: [V1_3]` だけでこのオプションを使う場合です。後者を黙って無視すると、外部で検証しているつもりでも何も効かないためです。DTLS 1.2 と 1.3 の両方を受ける構成では、DTLS 1.2 を選んだ ClientHello だけに適用します。リスナーが DTLS 1.3 の ClientHello に HVR を返さないようにする必要があり、これも README に書きました。`DtlsClient` は値の形を確かめるだけで、使いません。
+構成の誤りはコンストラクタで throw します（[packages/dtls/src/socket.ts:2835](review-file:packages/dtls/src/socket.ts:2835)）。対象は、関数でない値と、`protocolVersions: [V1_3]` だけでこのオプションを使う場合です。後者を黙って無視すると、外部で検証しているつもりでも何も効かないためです。DTLS 1.2 と 1.3 の両方を受ける構成では、DTLS 1.2 を選んだ ClientHello だけに適用します。リスナーが DTLS 1.3 の ClientHello に HVR を返さないようにする必要があり、これも README に書きました。`DtlsClient` は値の形を確かめるだけで、使いません。
 
 ## 変わらないもの
 
-- **オプションなしの既定の動作。** 内部 Cookie での HVR、不正な Cookie への再チャレンジ、受け入れ後の再送への Flight4 再送は、すべて従来どおりです。共通化したのは、commit から Flight4 までの処理を [packages/dtls/src/server.ts:771](review-file:packages/dtls/src/server.ts:771) の `commitCookieClientHello` に切り出したことだけです。既定の経路からの呼び出しは [packages/dtls/src/server.ts:1191](review-diff:packages/dtls/src/server.ts:1191) で、差分で元の処理と同じ順序であることを確認できます。
+- **オプションなしの既定の動作。** 内部 Cookie での HVR、不正な Cookie への再チャレンジ、受け入れ後の再送への Flight4 再送は、すべて従来どおりです。共通化したのは、commit から Flight4 までの処理を [packages/dtls/src/server.ts:782](review-file:packages/dtls/src/server.ts:782) の `commitCookieClientHello` に切り出したことだけです。既定の経路からの呼び出しは [packages/dtls/src/server.ts:1216](review-file:packages/dtls/src/server.ts:1216) で、処理の順序は元のままです。
 - **証明書と fingerprint の検証、DTLS 1.3、WebRTC。** このオプションはアドレス検証だけを置き換えます。`packages/webrtc` はこのオプションを渡しません。
 
 ## チケットに記載のない追加対応：ピア再起動
 
-接続後にクライアントが再起動して新しい ClientHello を送る場合（`acceptPeerRestart`）、外部モードのままだとサーバーが内部の HVR を送ってしまい、成立しませんでした。[packages/dtls/src/server.ts:494](review-file:packages/dtls/src/server.ts:494) の `handleExternallyVerifiedPeerRestart` で、Cookie なしの再起動 ClientHello は破棄し、Cookie ありのものは再起動 1 回につき 1 回だけ検証器に渡すようにしました。新しい接続は、そのとき受け入れた ClientHello だけを受け付けます。
+接続後にクライアントが再起動して新しい ClientHello を送る場合（`acceptPeerRestart`）、外部モードのままだとサーバーが内部の HVR を送ってしまい、成立しませんでした。[packages/dtls/src/server.ts:505](review-file:packages/dtls/src/server.ts:505) の `handleExternallyVerifiedPeerRestart` で、Cookie なしの再起動 ClientHello は破棄し、Cookie ありのものは再起動 1 回につき 1 回だけ検証器に渡すようにしました。新しい接続は、そのとき受け入れた ClientHello だけを受け付けます。
+
+## Cookie だけが違う再送には Flight4 を返さない
+
+受け入れ後に Cookie だけが違う CH2 が届いても破棄します。「Flight4 を再送すれば回復するのでは」という案は、試したうえで採りませんでした。
+
+DTLS 1.2 の Finished は、CH2 の Cookie も含むハンドシェイク全体のハッシュを確かめます。サーバーが Cookie A の CH2 を確定した後にクライアントが Cookie B へ乗り換えると、両者のハッシュが食い違います。隔離した複製でこの状況を作ると、再送する版も再送しない版も、同じ `DecryptError` の fatal alert で失敗しました。
+
+- 起きるのは、リスナーが CH1 の再送に別の Cookie を返し、クライアントがそれに乗り換えた場合だけです。werift のクライアントは古い ClientHello への HVR を無視するため、同じ条件で接続できました。
+- リスナーが同じ送信元・同じ ClientHello に同じ Cookie を返せば避けられます。この契約は [packages/dtls/README.md:276](review-file:packages/dtls/README.md:276) と JSDoc に書きました。
 
 ## 検証結果
 
-### 実行して確認したもの
+対象は、develop `6125ff399` を取り込んだ HEAD `c72dc448d` に、今回の追加修正（未コミット）を加えた状態です。2026-12-30 に実行しました。
 
-| 条件 | 期待 | 結果 |
-| --- | --- | --- |
-| `npm run ci`（lint:imports、type:all、doc:check、build、test:small、E2E）。HEAD `93e37b5e9` に、Playwright の回避策を develop の内容へ戻す変更（現在はコミット `50791269e`、内容は同じ）を加えた状態で、2026-12-14 にキューで実行 | 全体が通る | **exit 0**。失敗したテストファイルは 0 件。前回 `EACCES` で落ちた `werift-ice-server` の Chrome E2E も 2 ファイルとも通った |
-| 上の実行に含まれる `packages/dtls` のテスト | 追加テストを含めて通る | 167 ファイルが通過（1 ファイル skip） |
-| `pbt:deep` 全 13 スイート（実装時。develop `8a7db8b41` を baseline） | 新しい失敗がない | confirmed / flaky の失敗 0 件 |
-| `npm run test:types --workspace import-test`（実装時とレビュー時） | 公開型が tarball で壊れない | エラー 0 |
-| サーバー側のチェックを意図的に壊す（実装時） | テストが失敗する | e2e と property の両方が失敗した。テストが実際に効いていることを確認 |
+| 条件 | 結果 |
+| --- | --- |
+| `npm run ci` | 全 15 ステップのうち 14 が通過。`doc:check` だけ失敗した。この検査は未コミットの `doc/` があると必ず落ちる |
+| `npm run doc:check`（同じ内容をコミットした複製） | 通過 |
+| `npm run sans-io:scriptc` / `test:sans-io` | 通過。修正前は scriptc が 1 件失敗していた |
+| dtls の `pbt:deep` 全 15 スイート（baseline なし） | 失敗 0、flaky 0 |
+| `npm run test:pion:docker` | 2 件とも通過。修正前はイメージのビルドで失敗していた |
+| 今回追加したテストを修正前のコードで実行 | 3 件とも失敗した。テストが効いていることを確認 |
 
-追加したテスト：
-- [packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:97](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:97) は図の状況そのもので、Flight4 を落とし、単回使用の検証器で CH2 の再送から接続できることを確かめます。
-- 同じファイルの [:53](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:53) は、実 UDP のリスナー経由での接続とアプリケーションデータの双方向通信を確かめます。
-- [:254](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:254) は、表の「`true` 以外の戻り値」をまとめて確かめます。
-- [:341](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:341) は、受け入れ後に別の ClientHello を破棄することを確かめます。
-- property test は [packages/dtls/tests/pbt/externalCookie/externalCookieProperty.test.ts](review-file:packages/dtls/tests/pbt/externalCookie/externalCookieProperty.test.ts) で、`tests/pbt/suites.ts` に登録しています。
+主なテスト：
+- [packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:98](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:98) は図の状況そのもので、Flight4 を落とし、単回使用の検証器で CH2 の再送から接続できることを確かめます。
+- [:54](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:54) は、実 UDP のリスナー経由での接続と双方向通信を確かめます。
+- [:255](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:255) は、`true` 以外の戻り値をまとめて確かめます。
+- [:351](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:351) は、受け入れ後に別の ClientHello を破棄することを確かめます。
+- [:433](review-file:packages/dtls/tests/e2e/self12_external_cookie_verifier.test.ts:433) は、検証器の中から渡した ClientHello を破棄することを確かめます。
+- property test は [packages/dtls/tests/pbt/externalCookie/externalCookieProperty.test.ts](review-file:packages/dtls/tests/pbt/externalCookie/externalCookieProperty.test.ts) です。
 
-### コードを読んで判断しただけのもの
+### 自動レビューの指摘 5 件への対応
 
-自動レビュー（`/code-review` high）は承認で、残る指摘は nit だけです。どれも未対応で、テストでの再現もしていません。
+1. **Cookie だけが違う再送の破棄**：挙動は変えず、上の節の理由と避け方を文書化しました。
+2. **`then` の判定が try の外にある**：try の中へ移しました（[packages/dtls/src/server.ts:877](review-diff:packages/dtls/src/server.ts:877)）。
+3. **検証器の再入**：実行中フラグで入れ子の ClientHello を破棄します（[packages/dtls/src/server.ts:855](review-diff:packages/dtls/src/server.ts:855)）。
+4. **正規化が受信バイト列と 1 対 1 でない**：受信バイト列から Cookie と random だけを除く実装に変えました（[packages/dtls/src/handshake/extensions/cookie.ts:179](review-diff:packages/dtls/src/handshake/extensions/cookie.ts:179)）。
+5. **テストヘルパーのタイマー**：使った後に clear します。
 
-1. **受け入れ後に Cookie だけが違う CH2 は破棄される。** リスナーが CH1 の再送に別の Cookie を返し（発行時刻の秒が変わった場合など）、クライアントが新しい Cookie の CH2 だけを再送すると、Flight4 が失われていた場合に接続が止まります。既定モードなら回復するケースです。影響を受けるのは、リスナーが同じ送信元と同じ ClientHello に違う Cookie を返す設計の場合だけです。同じ Cookie を返す設計なら起きません。この制約は README / JSDoc にまだ書いていません。
-2. **`then` の判定が try の外にある**（[packages/dtls/src/server.ts:863](review-file:packages/dtls/src/server.ts:863)）。`then` を読むと throw する Proxy を検証器が返すと、例外が呼び出し元の `.catch` まで出ます。接続前なので破棄されるだけで、プロセスは落ちません。
-3. **検証器の中から同じサーバーへ同期でデータを渡すと、検証器が 2 回呼ばれ得る。** commit は直前の再確認で 1 回に抑えられます。
-4. **正規化ヘルパーは parse → serialize を通すため、受信バイト列と厳密に 1 対 1 ではない。** Cookie の発行には送信元アドレスが必要なので、影響は小さいと見ています。
-5. **テストヘルパーの 50 ms タイマーを clear していない**（[packages/dtls/tests/e2e/externalHvrListener.ts:416](review-file:packages/dtls/tests/e2e/externalHvrListener.ts:416)、テストのみ）。
+### develop の取り込みに伴う対応
+
+- `cookie.ts` が Sans-I/O の対象になったため、公開ヘルパーを scriptc の facade から呼ぶようにしました（[tools/sans-io/scriptc/dtls.entry.mts:574](review-diff:tools/sans-io/scriptc/dtls.entry.mts:574)）。
+- pion の Dockerfile の Go を 1.24 から 1.25 に上げました。`go.mod` が 1.25 以上を要求しており、develop でもビルドできない状態でした（[packages/dtls/tests/e2e/pion/Dockerfile](review-diff:packages/dtls/tests/e2e/pion/Dockerfile)）。
 
 ## 未確認のこと
 
-- 今回の `npm run ci` の後は、`pbt:deep` を全スイート・baseline 付きで再実行していません。結果は上の実装時のものです。
-- Firefox E2E（CI の `firefox-e2e` ジョブ）はローカルで実行していません。今回の変更は dtls パッケージの中に閉じており、ブラウザとのやり取りは変えていません。
-- `doc/` の ice の 2 ファイル（`queryServerReflexiveCandidate.md` / `serverReflexiveCandidate.md`）は、型の union の並び順だけが変わっています。最終ソースから再生成した結果なので残しています。
+- ローカルの Firefox E2E と BoringSSL 相互接続は実行していません。

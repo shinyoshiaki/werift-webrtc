@@ -2664,7 +2664,8 @@ export interface Options {
    *   it accepted one (then the association is committed and it is not
    *   called again). Only `true` accepts; `false`, a throw, a Promise (an
    *   `async` function; its rejection is caught) or another truthy value
-   *   rejects. `cookie` and `context.clientHello` are copies.
+   *   rejects. `cookie` and `context.clientHello` are copies. A ClientHello
+   *   handed to this server from inside the function is dropped.
    * - Bind the cookie to `context.peerKey` (or `context.remoteAddress`): reject
    *   a cookie the listener issued to another source.
    * - Bind it to the ClientHello parameters: the cookie-bearing ClientHello
@@ -2678,7 +2679,11 @@ export interface Options {
    * - A retransmission of the accepted ClientHello (same `peerKey`, cookie and
    *   bytes) is answered with the cached server flight without calling it
    *   again, so a single-use or short-lived cookie does not stop it. Any other
-   *   ClientHello after that is dropped without calling it.
+   *   ClientHello after that is dropped without calling it, also one that
+   *   differs only in the cookie: the handshake hash covers the cookie, so
+   *   the committed handshake fails with a client that moved on to another
+   *   one. Answer a repeated first ClientHello with the same cookie where
+   *   possible (e.g. a coarse issue time).
    * - A ClientHello without a cookie or with a rejected cookie is dropped: no
    *   HelloVerifyRequest, no association state, no address pin, no server
    *   flight, and the server is not closed (a forged ClientHello cannot end

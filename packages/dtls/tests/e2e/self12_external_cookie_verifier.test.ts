@@ -5,6 +5,7 @@ import {
   normalizeDtls12ClientHelloForCookie,
 } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
+import { clientHelloBodyForDtls12Cookie } from "../../src/handshake/extensions/cookie";
 import {
   build12ClientHello,
   certPem,
@@ -263,6 +264,15 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
     ["a rejected Promise", () => Promise.reject(new Error("async failure"))],
     ["1", () => 1],
     ['"true"', () => "true"],
+    [
+      "an object whose then getter throws",
+      () => ({
+        // biome-ignore lint/suspicious/noThenProperty: the value under test
+        get then() {
+          throw new Error("then getter failure");
+        },
+      }),
+    ],
   ])(
     "a ClientHello the verifier does not accept with true changes nothing (%s)",
     async (_, verifier) => {
@@ -420,6 +430,37 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
     await server.close();
   });
 
+  test("a ClientHello handed over from inside the verifier is dropped and the outer one commits", async () => {
+    // Arrange: 呼ばれるたびに、同じ CH2 を同じサーバーへ同期で渡し直す検証器を用意する
+    const cookies = createListenerCookies();
+    const { ch2 } = createCookieClientHello(cookies, peerA);
+    const nested: Promise<void>[] = [];
+    let remaining = 3;
+    const { server, transport, calls } = createExternalModeServer({
+      cookies,
+      verifier: (cookie, context) => {
+        if (remaining-- > 0) {
+          nested.push(deliverClientHello(server, ch2, peerA));
+        }
+        return cookies.verify(cookie, context);
+      },
+    });
+
+    // Act: CH2 を 1 回渡す
+    await deliverClientHello(server, ch2, peerA);
+    await Promise.all(nested);
+
+    // Assert: 検証器は 1 回だけ呼ばれ、外側の CH2 が commit されて Flight4 は 1 回だけ送られる
+    expect(calls).toHaveLength(1);
+    expect(nested).toHaveLength(1);
+    expect((server as any).dtls.clientHelloCommitted).toBe(true);
+    expect(
+      sentTypes(transport).filter((t) => t === HandshakeType.server_hello_2),
+    ).toHaveLength(1);
+
+    await server.close();
+  });
+
   test("a ClientHello after close(), from an old RX generation, or while the verifier closes the server changes nothing", async () => {
     // Arrange: close 済み、generation 2 を期待する、検証器の中で close する、検証器の中で generation を進めるサーバー
     const generation = { current: 1 };
@@ -538,9 +579,16 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
       normalizeDtls12ClientHelloForCookie(ch.serialize()),
     );
 
+    const trailing = normalizeDtls12ClientHelloForCookie(
+      Buffer.concat([ch1.serialize(), Buffer.from([0])]),
+    );
+
     // Assert: CH1 と CH2 は一致し、パラメータが異なる CH は一致しない。壊れた入力は throw する
     expect(n1).toEqual(n2);
     expect(n3.equals(n1)).toBe(false);
+    // Assert: cookie と random 以外の受信バイトはそのまま残る（末尾の余分なバイトも区別する）
+    expect(n1).toEqual(clientHelloBodyForDtls12Cookie(ch1.serialize()));
+    expect(trailing).toEqual(Buffer.concat([n1, Buffer.from([0])]));
     expect(() =>
       normalizeDtls12ClientHelloForCookie(Buffer.from([1, 2, 3])),
     ).toThrow();

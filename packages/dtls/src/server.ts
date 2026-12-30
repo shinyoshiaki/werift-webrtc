@@ -285,6 +285,12 @@ export class DtlsServer extends DtlsSocket {
   /** The pending peer-restart successor handshake (at most one). */
   private peerRestart?: PeerRestart;
   /**
+   * `Options.verifyHelloVerifyCookie` is running: a ClientHello it hands to
+   * this server synchronously is dropped.
+   * Test: tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello handed over from inside the verifier is dropped and the outer one commits"
+   */
+  private verifyingExternalCookie = false;
+  /**
    * Epoch-0 context for the stateless HelloVerifyRequest answering a peer
    * restart: the connected association's DtlsContext (epoch 1, counters)
    * stays untouched. Its cookie secret is shared with the successor.
@@ -835,6 +841,8 @@ export class DtlsServer extends DtlsSocket {
    * Ask `Options.verifyHelloVerifyCookie` about a cookie, with copies of the
    * cookie and the received ClientHello body. Only a synchronous `true`
    * accepts: a throw, a Promise or any other value rejects (and is logged).
+   * A ClientHello the verifier itself hands to this server is dropped, so one
+   * ClientHello never asks it twice.
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello the verifier does not accept with true changes nothing (%s)"
    */
   private acceptsExternalHelloVerifyCookie(
@@ -844,6 +852,14 @@ export class DtlsServer extends DtlsSocket {
     peerKey: string,
     remoteAddress: Address | undefined,
   ): boolean {
+    if (this.verifyingExternalCookie) {
+      log(
+        this.dtls.sessionId,
+        "drop a ClientHello received while verifyHelloVerifyCookie runs",
+        { peerKey },
+      );
+      return false;
+    }
     const context: Dtls12HelloVerifyCookieContext = {
       peerKey,
       clientHello: Buffer.from(clientHelloBody),
@@ -852,8 +868,17 @@ export class DtlsServer extends DtlsSocket {
       context.remoteAddress = [remoteAddress[0], remoteAddress[1]];
     }
     let result: unknown;
+    let isThenable = false;
+    this.verifyingExternalCookie = true;
     try {
       result = verify(Buffer.from(cookie), context);
+      if (result === true) return true;
+      // Inside the try: reading `then` may throw as well (a getter, a Proxy).
+      isThenable =
+        result != null &&
+        typeof (result as PromiseLike<unknown>).then === "function";
+      // An async verifier: its rejection must not become unhandled.
+      if (isThenable) Promise.resolve(result).catch(() => {});
     } catch (error) {
       err(
         this.dtls.sessionId,
@@ -861,14 +886,10 @@ export class DtlsServer extends DtlsSocket {
         error,
       );
       return false;
+    } finally {
+      this.verifyingExternalCookie = false;
     }
-    if (result === true) return true;
-    if (
-      result != null &&
-      typeof (result as PromiseLike<unknown>).then === "function"
-    ) {
-      // An async verifier: its rejection must not become unhandled.
-      Promise.resolve(result).catch(() => {});
+    if (isThenable) {
       err(
         this.dtls.sessionId,
         "verifyHelloVerifyCookie must return a boolean synchronously, not a Promise: ClientHello dropped",
@@ -954,9 +975,8 @@ export class DtlsServer extends DtlsSocket {
     ) {
       return false;
     }
-    // The verifier may have closed this server, or (handing a datagram over
-    // synchronously) committed another ClientHello: re-check before the
-    // commit, with no await in between.
+    // The verifier may have closed this server or handed it another datagram:
+    // re-check before the commit, with no await in between.
     if (
       !isActive() ||
       this.handshakeStopped ||

@@ -13,8 +13,10 @@ emptied and its `random` zeroed: the bytes the first ClientHello and the
 cookie-bearing one share (RFC 6347 §4.2.1; some clients send a new random
 with the cookie). An external HelloVerifyRequest listener can bind its
 cookie to them when it mints the cookie and compare them when
-`Options.verifyHelloVerifyCookie` checks it. werift's own cookie
-binds the same normalization. Throws when `clientHello` does not parse.
+`Options.verifyHelloVerifyCookie` checks it. Every other byte is kept as
+received, so ClientHellos that differ anywhere else stay different.
+werift's own cookie leaves out the same two fields. Throws when
+`clientHello` does not parse.
 
 ## Parameters
 

@@ -411,10 +411,17 @@ export const deliverClientHello = async (
     rxGeneration === undefined ? undefined : { rxGeneration },
     recordSequence,
   ) as Promise<void>;
-  await Promise.race([
-    handled,
-    new Promise<void>((resolve) => setTimeout(resolve, 50)),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      handled,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 50);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 /** Association state a dropped ClientHello must not change. */

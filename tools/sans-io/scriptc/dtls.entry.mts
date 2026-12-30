@@ -90,6 +90,7 @@ import {
   mintAddressCookie,
   mintCookie,
   mintDtls12HelloVerifyCookie,
+  normalizeDtls12ClientHelloForCookie,
   peerKeyFromAddr,
   verifyAddressCookie,
   verifyCookie,
@@ -567,6 +568,13 @@ export function dtls12HelloVerifyCookieValid(
       nowSec,
     },
   );
+}
+
+/** ClientHello body an external HelloVerifyRequest listener binds its cookie to. */
+export function dtls12ClientHelloForCookie(
+  clientHelloBody: Uint8Array,
+): Uint8Array {
+  return normalizeDtls12ClientHelloForCookie(Buffer.from(clientHelloBody));
 }
 
 /**

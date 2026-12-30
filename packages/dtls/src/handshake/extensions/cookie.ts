@@ -170,14 +170,26 @@ export function clientHelloBodyForDtls12Cookie(
  * cookie-bearing one share (RFC 6347 §4.2.1; some clients send a new random
  * with the cookie). An external HelloVerifyRequest listener can bind its
  * cookie to them when it mints the cookie and compare them when
- * `Options.verifyHelloVerifyCookie` checks it. werift's own cookie
- * binds the same normalization. Throws when `clientHello` does not parse.
+ * `Options.verifyHelloVerifyCookie` checks it. Every other byte is kept as
+ * received, so ClientHellos that differ anywhere else stay different.
+ * werift's own cookie leaves out the same two fields. Throws when
+ * `clientHello` does not parse.
  * @see tests/e2e/self12_external_cookie_verifier.test.ts "normalizeDtls12ClientHelloForCookie maps the first and the cookie-bearing ClientHello to the same bytes"
  */
 export function normalizeDtls12ClientHelloForCookie(
   clientHello: Buffer,
 ): Buffer {
-  return clientHelloBodyForDtls12Cookie(clientHello);
+  ClientHello.deSerialize(clientHello); // throws when malformed
+  // client_version(2) random(32) session_id<0..32> cookie<0..2^8-1> ...
+  const cookieStart = 35 + clientHello.readUInt8(34);
+  const cookieEnd = cookieStart + 1 + clientHello.readUInt8(cookieStart);
+  return Buffer.concat([
+    clientHello.subarray(0, 2),
+    Buffer.alloc(32),
+    clientHello.subarray(34, cookieStart),
+    Buffer.from([0]),
+    clientHello.subarray(cookieEnd),
+  ]);
 }
 
 /**
