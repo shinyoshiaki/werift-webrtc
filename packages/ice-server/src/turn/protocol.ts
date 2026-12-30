@@ -135,7 +135,7 @@ export interface TurnServerProtocolOptions
    * (RFC 8489 §9.2.4). Default `[SHA256, MD5]`. An empty list turns the
    * "Password algorithms" Security Feature off: the nonce cookie announces no
    * feature and no PASSWORD-ALGORITHMS is sent, for clients that refuse the
-   * feature (werift-ice before 0.29.4).
+   * feature (werift-ice of werift before 0.29.5).
    */
   passwordAlgorithms?: PasswordAlgorithm[];
   now?: () => number;
