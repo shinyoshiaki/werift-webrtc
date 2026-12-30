@@ -502,8 +502,9 @@ export class GccBandwidthEstimator
       this.lostPacketsSinceLastLossUpdate += packetsLost;
       return;
     }
+    // Not `<< 8`: it overflows int32 from 2^23 lost packets.
     const lostQ8 =
-      Math.max(this.lostPacketsSinceLastLossUpdate + packetsLost, 0) << 8;
+      Math.max(this.lostPacketsSinceLastLossUpdate + packetsLost, 0) * 256;
     this.lastFractionLoss = Math.min(Math.floor(lostQ8 / expected), 255);
     this.lostPacketsSinceLastLossUpdate = 0;
     this.expectedPacketsSinceLastLossUpdate = 0;

@@ -62,6 +62,9 @@ last SR
 
 > **packetsLost**: `number`
 
+Cumulative number of packets lost; negative when duplicates outnumber the
+losses. Limited to the signed 24-bit range on the wire (RFC 3550 A.3).
+
 ***
 
 ### ssrc

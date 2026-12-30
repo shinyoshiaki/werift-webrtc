@@ -18,7 +18,7 @@ Optional GCC constructor settings. Probe / RTT / process hooks are on
 > `optional` **clock?**: [`GccClock`](GccClock.md)
 
 Sender clock. Tests may inject a synthetic clock so send / feedback stay
-in one domain. Production omits this (defaults to [milliTime](../variables/milliTime.md)).
+in one domain. Production omits this (defaults to [milliTime](../functions/milliTime.md)).
 
 ***
 
