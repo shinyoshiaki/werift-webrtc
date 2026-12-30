@@ -132,12 +132,21 @@ Requested after #1012 was merged, and done in this worktree on a separate branch
 **What else changes**
 
 - The send side uses the same function. A sender whose own numbers jumped this way kept ROC 0 after the wrap, and used an SRTP index (IV) twice when a number repeated. It now uses ROC 1, as libsrtp does.
-- A sender that sends number 0 first and then a late 65,535 now sends the numbers after it with ROC 1 (it was ROC 0). A libsrtp receiver that got the 65,535 expects this. A receiver that did not get it, or a werift receiver without this fix, rejects those packets.
+- A sender that is given one number far ahead and then continues at the old ones (0, 65535, 1, ... or 1000, 40000, 1001, ...) now protects the following packets as the next cycle, as libsrtp does. Who receives them:
+
+  | Sender | Receiver | The number far ahead arrived | It was lost |
+  | --- | --- | --- | --- |
+  | with the fix | with the fix | received | **rejected** |
+  | with the fix | werift before the fix | **rejected** | **rejected** |
+  | before the fix | either | rejected | received |
+
+  This is kept on purpose. A special case for such senders would use the index (IV) of 65,535 twice in one cycle, and a receiver that got the packet, libsrtp included, would reject the stream. Numbers sent in order never do this.
 
 **Limits that remain**
 
 - After the first cycle, a jump of more than 32,768 is still rejected at once. 16-bit numbers cannot tell it from a late packet (RFC 3711 Appendix A).
 - A stream that goes back by 1,024 to 32,768 with the same keys is still dropped by the replay protection, on purpose.
+- When a receiver moves to another transport and the peer behind it is replaced at the same moment, with the same SSRCs and other numbers, the receiver does not notice the new keys (`setDtlsTransport`): the numbers between can count as loss and be asked for by NACK. `develop` continues the numbers there, too. Not reproduced.
 
 **Tests**
 
@@ -148,9 +157,31 @@ Requested after #1012 was merged, and done in this worktree on a separate branch
 - `receiverReport` property test: its generator assumed that SRTP keeps the old reference after such a jump. Going back by more than 32,768 from there now counts as the next cycle, as everywhere else
 - With the source of `develop`, the new tests fail
 
+**Follow-up of the review**
+
+- `changelog.md` said in another entry that the reception still stops at the next wrap; corrected. It now also states the effect on a sender given one number far ahead
+- The TSDoc of `SentInfo.sendingAtMs` / `sentAtMs` said wall clock. They are `milliTime()`, the monotonic clock. The other times of the estimator API now name their clock, too
+- `packetsSent` of `outbound-rtp` went back to 0 after 2^32 packets. It keeps the full count, and only the Sender Report wraps
+- Receiver Reports of more than 31 streams go out one datagram after another. When the keys changed in between, the rest still described the old keys; it is no longer sent
+- Property `srtpRollover`, second part: a sender is given numbers in any order and any packet is lost; both sides are compared with a model and with the rule before the fix. Fixed scenes check the table above and that no index is used twice
+- New property `senderReport` (`packages/webrtc`): counts of the Sender Report and the stats around multiples of 2^32
+- The numbers NACK remembers have a metric and a bound in the leak property, and `nackPosition` checks both limits after every packet
+
 **Verification (Node 24.18, Linux)**
+
+After the follow-up of the review:
+
+- Passed: `npm run type`, `packages/rtp` tests (2235) and `test:browser`, `npm run sans-io:check`, `npm run test:sans-io`, `npm run sans-io:scriptc`, `npm run native:check`, `npm run test:interop-develop` (161)
+- `npm run native:smoke` passed for C, Rust and Kotlin/JVM (Gradle 8.14.3, JDK 17). Swift was not run
+- `packages/webrtc` tests (3 shards): 8562 passed, 217 skipped, 1 failed (`wptJsTest.test.ts`, WPT submodule not checked out)
+- `pbt:deep`, no failure: `srtp` and `srtpRollover` 2000 seeds; `receiverReport`, `senderReport`, `receiverRekey`, `nackPosition`, `receiver` and `simulcastRtx` 300 seeds; `leak` 24 seeds
+- Docs regenerated with `npm run doc`; a second run changes nothing. `doc:check` compares with the commit, so it passes only once they are committed
+- With the sources from before the follow-up, `senderReport` and the test for the split Receiver Report fail
+- Not run: browser E2E, `npm run wpt`
+
+Before this follow-up:
 
 - Passed: `npm run type`, `packages/rtp` tests (2112) and `test:browser`, `npm run sans-io:check`, `npm run test:sans-io`, `npm run sans-io:scriptc` (241 files, no blocker), `npm run native:check`, `npm run doc:check`, `npm run test:interop-develop` (161)
 - `packages/webrtc` tests: 8499 passed, 217 skipped, 1 failed (`wptJsTest.test.ts`, WPT submodule not checked out)
 - `pbt:deep`, no failure: every suite of `packages/rtp` with 2000 seeds; `receiverReport`, `receiverRekey` and `nackPosition` of `packages/webrtc` with 1000 seeds
-- Not run: browser E2E, `npm run wpt`, `npm run native:smoke`
+- Not run then: browser E2E, `npm run wpt`, `npm run native:smoke`

@@ -269,7 +269,7 @@ estimated throughput R_hat (acked bitrate)
 
 `number`
 
-feedback / wall clock ms
+feedback arrival or process time (`milliTime()` clock)
 
 #### Returns
 

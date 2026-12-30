@@ -167,7 +167,7 @@ export class AimdRateControl {
   /**
    * @param usage overuse detector state
    * @param acknowledgedBitrateBps estimated throughput R_hat (acked bitrate)
-   * @param nowMs feedback / wall clock ms
+   * @param nowMs feedback arrival or process time (`milliTime()` clock)
    */
   update(
     usage: BandwidthUsage,
