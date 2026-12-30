@@ -194,6 +194,32 @@ TCP を始めた後に UDP が**先に**成功した場合は、UDP だけを使
 - 中継どうしの順位だけが変わります。host など他の種類の候補との上下は同じです。
 - `?transport=tcp` や `turns:` を自分で設定した場合にも効きます。`false` でも変わりません。
 
+### RFC との関係
+
+計算式は RFC 8445 5.1.2.1 の推奨式そのままです([packages/ice/src/candidate.ts:263](review-file:packages/ice/src/candidate.ts:263))。
+
+`priority = 2^24 × 種類の優先度 + 2^8 × local preference + (256 − component)`
+
+- **種類の優先度:** 中継は RFC の推奨値 0 のままです。
+- **local preference:** 0〜65535 の範囲で実装が選ぶ値です。RFC は、遅延や損失などを考慮してよいとしています(5.1.2.2)。UDP > TCP > TLS の順は libwebrtc と pion も同じですが、32767 と 16383 という数値は werift が決めたものです。
+- **foundation:** 方式が違えば分けます。libwebrtc も中継の方式を foundation に含めます。
+- **残る差:** RFC は、同じ種類の候補の優先度を互いに違う値にするよう求めています(MUST)。同じサーバーの UDP と TCP は今回から別の値になりました。複数の TURN サーバーを同じ方式で使うと、今回の変更前と同じく同じ値になります。
+
+### 他の実装との互換性
+
+TCP で先に繋がり、後から UDP が使えるようになる場面を、実物を相手に動かしました(2026-12-30)。どの組み合わせでも接続でき、移行の前後でデータの欠落はありませんでした。
+
+| 相手 | werift が controlling | werift が controlled | 移行後に UDP が切れたとき |
+| --- | --- | --- | --- |
+| Chrome 159 | UDP へ移る | UDP へ移る | 両端が TCP へ戻る |
+| Firefox 159 | UDP へ移る | UDP へ移る | **相手が TCP へ戻らない** |
+| pion/ice v4.4.11、v4.0.0、v2.3.38 | UDP へ移る | TCP のまま(正常に通信) | **相手が TCP へ戻らない**(v4.4.11、controlling で確認) |
+| werift 0.29.4(公開版) | UDP へ移る | UDP へ移る | 両端が TCP へ戻る |
+
+- **優先度の差は pion に必要です。** controlled の pion は、今より優先度が高い経路にだけ移ります。以前の同じ値のままなら UDP へ移りません。
+- **pion が controlling なら TCP のままです。** pion は既定では、一度決めた経路を替えません。
+- **pion と Firefox は TCP へ戻りません。** pion では、UDP と TCP の URL を併記して `false` にした場合も同じでした。fallback に固有の問題ではなく、優先度の低い経路へ戻らない相手の動作によるものです。
+
 **確認方法:** 3方式の順位と foundation は [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:548](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:548) で確かめます。
 
 **差分の読み順:** [packages/ice/src/candidateGatherer.ts:1449](review-diff:packages/ice/src/candidateGatherer.ts:1449) → [packages/ice/src/candidateGatherer.ts:1351](review-diff:packages/ice/src/candidateGatherer.ts:1351)
@@ -376,6 +402,7 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 - **既定の動作が変わります。** 設定していない利用者にも効きます。`?transport=udp` を明示した URL も対象です。
 - **サーバーの割り当てが2つになることがあります。** 往復がおよそ250ms 以上の網では、UDP へ移った後も TCP の分が、接続の終了か ICE restart まで残ります。
 - **UDP へ移らないことがあります。** 経路を決める側の相手が選択を変えない場合や、どちらかが ICE-lite の場合は、TCP のまま動きます。
+- **予備の TCP が役に立たない相手があります。** pion と Firefox は、UDP が切れても TCP へ戻りません。pion との測定では、pion が約5〜7秒で `disconnected` になる一方、werift が気づくのは約37秒後でした(早期開始なしで UDP だけなら約5秒)。通信が止まる点は以前と同じですが、werift 側の状態だけで ICE restart を判断すると復旧が遅れます。
 - **移る時点は両端で少しずれます。** 相手の選択に従う側は、UDP でデータを受けてから移ります。その間も両方の経路で受信します。
 - **`"regular"` の利用者は待ちが残ります。** 指定なしなら、UDP 遮断網で約6.4秒かかります。
 - **中止した UDP の割り当てがサーバーに残り得ます。** 応答を処理する前に中止した場合だけで、期限(要求値600秒)まで残ります。
@@ -399,7 +426,8 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 
 **未確認**
 
-- Firefox との E2E と、WPT(ブラウザ標準の適合テスト)は、現在の方式での実行記録を確認していません。
+- 第3章の相互接続は、使い捨てのスクリプトによる確認です。自動テストには入れていません。
+- リポジトリの Firefox E2E と、WPT(ブラウザ標準の適合テスト)は、現在の方式での実行記録を確認していません。
 - チケットに記録されたレビュー承認(2026-12-24)は、旧方式の `a5dd3bf0e` に対するものです。現在の方式への承認ではありません。
 
 利用者向けの説明は [packages/webrtc/README.md:341](review-diff:packages/webrtc/README.md:341)、[packages/ice/README.md:31](review-diff:packages/ice/README.md:31)、[changelog.md:81](review-diff:changelog.md:81) にあります。
