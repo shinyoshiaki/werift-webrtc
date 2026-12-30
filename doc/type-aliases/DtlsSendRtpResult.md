@@ -16,7 +16,7 @@ Result of encrypting and enqueueing one RTP packet on ICE.
 
 > **sendingAtMs**: `number`
 
-Local clock immediately before ICE/UDP enqueue (RFC 8888 send time).
+[milliTime](../functions/milliTime.md) immediately before ICE/UDP enqueue (RFC 8888 send time).
 
 ***
 
