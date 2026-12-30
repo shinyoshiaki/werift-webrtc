@@ -163,3 +163,14 @@ export function sendOnGatheringEnd(pc: RTCPeerConnection) {
 /** Arrange: `sdp` as an answerer without BUNDLE writes it. */
 export const withoutBundle = (sdp: string) =>
   sdp.replace(/^a=group:BUNDLE.*\r\n/m, "");
+
+/** Arrange: the messages `pc` receives on the DataChannels its peer opens. */
+export function recordChannelMessages(pc: RTCPeerConnection) {
+  const messages: (string | Buffer)[] = [];
+  pc.onDataChannel.subscribe((channel) => {
+    channel.onMessage.subscribe((message) => {
+      messages.push(message);
+    });
+  });
+  return messages;
+}

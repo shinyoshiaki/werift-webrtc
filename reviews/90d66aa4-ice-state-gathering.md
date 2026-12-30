@@ -6,6 +6,7 @@ ide:
   dock: right
   baseCommit: "b9c4b6271b56267d0637cc3b6836d0b40736c64c"
   lineBase:
+    "packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts": "working@05cc230cf925acf0b3f8dbdc5c20c9d2b7f8623b"
     ".": "cdcb82a165a0701ebb7f7116515c0cca1f864779"
     "packages/webrtc/src/peerConnection.ts": "working@cdcb82a165a0701ebb7f7116515c0cca1f864779"
     "packages/webrtc/src/sdpManager.ts": "working@cdcb82a165a0701ebb7f7116515c0cca1f864779"
@@ -21,6 +22,20 @@ ide:
 根本原因は `werift-ice` の `gatherCandidates()` 末尾の `setState("completed")` です。ただし、この誤った `completed` に依存していた処理が webrtc 層にあったため、レビューの反復で rollback、集約対象、listener の 3 点も直しています。
 
 この文書は commit `67e87e125` を対象にします（merge-base `b9c4b6271`）。行番号は作成時点の作業ツリーのもので、作業ツリーでは develop（`09e274a6d`）のマージが進行中でした。その後の修正は「レビュアーが確認すべき点・リスク」の「既存の不具合」と「集約の変化」に書いています。
+
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts:21](review-file:packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts:21) の 1 ファイルで、「候補を収集しただけでは接続状態が動かず、answer が届くと `checking → connected` と進んでデータが届く」ことを確かめられます。127.0.0.1 の実ソケットを使い、モックはありません。
+
+| 件 | 確認すること |
+| --- | --- |
+| [(既定の設定 / transport が複数) 7章](review-file:packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts:35) | answer なしで収集を終えても `new` のまま（収集の完了は通知される）→ answer を適用すると、両側とも選択済みペアを得て `connected` になり、データが届く |
+| [(初回の glare) 6章](review-file:packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts:84) | 収集済みの offer を取り下げても、収集の完了が改めて通知され、接続してデータが届く |
+| [(一部を拒否する answer) 7章](review-file:packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts:114) | 拒否された transport が `new` のままでも、両側が `connected` になる |
+
+実行: `cd packages/webrtc && npx vitest run tests/transport/iceConnectionState.acceptance.test.ts --retry=0`（4 件、約 1 秒）。10 回連続で通過しました。
+
+壊して確かめた箇所: 収集後の `completed`、rollback での作り直し、`isIdle()`、`checking` の通知、ペアを得る前の `connected` の 5 つで、どれを壊しても 1 件以上が失敗します。修正前の `b9c4b6271` では 4 件中 3 件が失敗します。glare の件は、この修正で起きうる退行を防ぐもので、修正前でも通過します。内訳はチケットの 8 章にあります。
 
 ## 全体マップ
 

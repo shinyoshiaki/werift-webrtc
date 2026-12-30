@@ -132,6 +132,29 @@ PBT（任意）: `packages/webrtc/tests/pbt/model/oracles.ts` に「`iceConnecti
   - 公開 JSDoc を変えたら `npm run doc:check`
 - [ ] レビュー前に `npm run format` を実行した。
 
+## 8. 受け入れテスト
+
+[`packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts`](../../packages/webrtc/tests/transport/iceConnectionState.acceptance.test.ts)（4 件、合計 1 秒前後、127.0.0.1 の実ソケット、モックなし）。
+
+- **Before → After**: 候補を収集しただけで `iceConnectionState` が `completed` になり、answer のない offer が接続済みに見えていた。修正後は `new` のままで、answer が届くと `checking → connected` と進み、データが届く。
+- 接続後に `completed` にならないのは 3.2 のとおり範囲外なので、期待は `["checking", "connected"]` とした。
+- 実行: `cd packages/webrtc && npx vitest run tests/transport/iceConnectionState.acceptance.test.ts --retry=0`。10 回連続で通過した。
+
+### 検出力の記録
+
+`/tmp` のコピーで 1 か所ずつ壊して実行した（作業中の `src` は変更していない）。壊す前と後の対照は 4 件とも通過した。
+
+| 壊した箇所 | 単一 transport / 複数 transport | 初回の glare | 一部を拒否する answer |
+| --- | --- | --- | --- |
+| `ice.ts` `gatherCandidates()`: 収集後の `setState("completed")` を戻す | 失敗 / 失敗 | 通過 | 失敗 |
+| `transportActivation.ts`: rollback で作り直す条件から `gatheringState !== "new"` を外す | 通過 / 通過 | 失敗（収集完了が再通知されない） | 通過 |
+| `secureTransportManager.ts` `isIdle()`: 常に偽を返す | 通過 / 通過 | 通過 | 失敗（`checking` で止まる） |
+| `transport/ice.ts` `start()`: `checking` を通知しない | 失敗 / 通過 | 通過 | 失敗 |
+| `transport/ice.ts` `start()`: ペアを得る前に `connected` を通知する | 失敗 / 失敗 | 通過 | 通過 |
+| 修正前のリビジョン `b9c4b6271` | 失敗 / 失敗 | 通過 | 失敗 |
+
+初回の glare が修正前でも通過するのは、`completed` をなくしたことで新たに起きうる退行（rollback 後に収集完了が再通知されない）を防ぐ件だからである。
+
 ## 参考
 - 調査時の妥当性確認: 2026-12-11 JST、develop `ddbf9abfbac19a918e8f4545ec76bf2981edbfd1`（静的解析）。2026-12-13 に HEAD `6d3378c7a` で再現を実行して確認。
 - 既存 Issue/PR を ICE completed、gathering、state、offer などで検索したが、同じ問題の起票はなかった。#878 は非同期 gathering の提案で別件。
