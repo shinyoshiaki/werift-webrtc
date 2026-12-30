@@ -28,9 +28,13 @@ export interface SentInfo {
   priorUnackedBytes?: number;
   /** True when this packet is an RTX / retransmission. */
   isRetransmission?: boolean;
-  /** Wall-clock send time in milliseconds. */
+  /**
+   * Send time in epoch milliseconds of the monotonic clock (`milliTime()`).
+   * It does not follow a system clock correction: compare it with
+   * `milliTime()`, not `Date.now()`.
+   */
   sendingAtMs: number;
-  /** Wall-clock time when the send completed in milliseconds. */
+  /** When the send completed, on the same clock as {@link sendingAtMs}. */
   sentAtMs: number;
 }
 
@@ -52,14 +56,20 @@ export interface ProbeClusterConfig {
    * RecommendedMinProbeSize and stored on the BitrateProber cluster.
    */
   minProbeDeltaMs: number;
-  /** pin `requested_at` — queue age for the 5s queued-cluster timeout. */
+  /**
+   * pin `requested_at` — queue age for the 5s queued-cluster timeout
+   * (`milliTime()` clock).
+   */
   requestedAtMs: number;
 }
 
 /** Reservation taken **before** the async send (pin `CurrentCluster`). */
 export interface ProbeReservation {
   clusterId: number;
-  /** Next allowed send time (MinusInfinity → send immediately). */
+  /**
+   * Next allowed send time on the `milliTime()` clock (MinusInfinity →
+   * send immediately).
+   */
   nextSendTimeMs: number;
 }
 
@@ -146,6 +156,7 @@ export interface BandwidthEstimator {
   /**
    * pin `BitrateProber::CurrentCluster` — reserve the active probe cluster
    * **before** the packet is sent (not at send-complete callback).
+   * `nowMs` is `milliTime()`.
    */
   reserveOutgoingProbe(nowMs: number): ProbeReservation | undefined;
 
@@ -177,7 +188,7 @@ export interface BandwidthEstimator {
   setNetworkAvailable(available: boolean): void;
 
   /**
-   * Advance sender-clock estimator state at `nowMs` (milliseconds).
+   * Advance sender-clock estimator state at `nowMs` (`milliTime()`).
    * Does not count as a sent packet — CorrectedRtt timeout only grows on
    * `rtpPacketSent`.
    */

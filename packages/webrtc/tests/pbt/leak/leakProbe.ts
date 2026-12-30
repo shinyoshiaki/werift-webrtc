@@ -19,6 +19,12 @@ import {
 } from "../../../src";
 import { Event } from "../../../src/imports/common";
 import {
+  LOST_SIZE,
+  MAX_HOLES,
+  MAX_NACK_STREAMS,
+} from "../../../src/media/receiver/nack";
+import { getReceiverNack } from "../../media/rtpReceiverTestUtils";
+import {
   gcFunction,
   type MemorySample,
   sampleMemory,
@@ -468,9 +474,16 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
         Object.keys(receiver.mediaSsrcByRid).length +
         Object.keys(receiver.repairedMediaByRtx).length +
         Object.keys(receiver.retiredSsrcsByRid).length +
-        (receiver as unknown as { nack: { ssrcs: number[] } }).nack.ssrcs
-          .length,
+        getReceiverNack(receiver).ssrcs.length,
     ),
+    // NACK が覚える番号 (欠落の台帳と、媒体より先に RTX で届いた番号)。SSRC ごとに上限がある。
+    "receiver.nackNumbers": sum(transceivers, ({ receiver }) => {
+      const nack = getReceiverNack(receiver);
+      return sum(
+        nack.ssrcs,
+        (ssrc) => nack.holeCountOf(ssrc) + nack.restoredCountOf(ssrc),
+      );
+    }),
     // NACK 用の送信履歴 (sender ごとに maxPackets / maxBytes / durationMs で上限、stop で破棄)。
     "sender.retransmissionHistory": sum(
       transceivers,
@@ -1254,6 +1267,11 @@ export const BOUNDED_METRICS: Record<
           total + sender.retransmissionHistory.options.maxPackets,
         0,
       ),
+  // NACK の状態は receiver ごとに MAX_NACK_STREAMS 本の SSRC まで、SSRC ごとに欠落
+  // MAX_HOLES 個と、媒体より先に RTX で届いた番号 LOST_SIZE 個まで。周期には媒体の損失が
+  // ないので、上限に達する場面は nackPosition の PBT が確かめる。
+  "receiver.nackNumbers": ({ pc }) =>
+    pc.getTransceivers().length * MAX_NACK_STREAMS * (MAX_HOLES + LOST_SIZE),
   // 周期的な timer (RTCP、consent、SCTP heartbeat) は、流れた traffic と、ICE 再 gather の
   // STUN 問い合わせの timeout (数秒で消える) によって数が揺れる。最初の 2 回の最大に
   // 余裕 (TIMER_SLACK) を足したものを上限にする。残り続ける増加だけを粗く捕まえ、

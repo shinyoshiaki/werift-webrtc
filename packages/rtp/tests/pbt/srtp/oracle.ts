@@ -2,6 +2,9 @@
  * The SRTP / SRTCP contexts as they were before planning and committing a
  * packet became separate steps (werift 0.29.4): the oracle of the
  * property test. Frozen on purpose; do not follow changes of `src/srtp` here.
+ * One exception: `commitPacketIndex` has the later fix that advances over a jump
+ * of more than half a cycle at ROC=0. `../srtpRollover` checks that
+ * rule on its own, against the indexes really sent.
  */
 import { createHmac, timingSafeEqual } from "crypto";
 import { RTCP_HEADER_SIZE, RtcpHeader } from "../../../src/rtcp/header";
@@ -784,8 +787,7 @@ class Context {
 
   /**
    * Advances the highest accepted index (ROC, s_l) only when the packet is
-   * newer than it. Older packets, duplicates and packets whose ROC was clamped
-   * leave the state unchanged.
+   * newer than it. Older packets and duplicates leave the state unchanged.
    */
   commitPacketIndex(
     sequenceNumber: number,
@@ -801,8 +803,7 @@ class Context {
     const delta =
       packetIndex(rolloverCounter, sequenceNumber) -
       packetIndex(s.rolloverCounter, s.lastSequenceNumber);
-    // A newer packet is at most half a cycle ahead of the highest index.
-    if (delta > 0 && delta <= HalfSequenceNumberCycle) {
+    if (delta > 0) {
       s.rolloverCounter = rolloverCounter;
       s.lastSequenceNumber = sequenceNumber;
     }
