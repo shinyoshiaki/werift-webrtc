@@ -639,9 +639,15 @@ describe("RTCRtpSender retransmissionBudget", () => {
 
     // Act: 直後に推定が 80 kbps (容量 5000 B) に下がる
     estimator.set(80_000);
-    await vi.waitFor(() => expect(budgetStateOf(sender).outstanding).toBe(0), {
-      timeout: 4000,
-    });
+    await vi.waitFor(
+      () => {
+        // ペーシングも止めた時計を見るので、残る 4 個が流れる分だけ少しずつ進める
+        // (進めすぎるとキューの滞留上限 500 ms で捨てられる)
+        clock.advance(10);
+        expect(budgetStateOf(sender).outstanding).toBe(0);
+      },
+      { timeout: 4000 },
+    );
 
     // Assert: 容量に収まる 4 個だけを書き、残りは予算超過に数える
     expect(writes).toHaveLength(4);
@@ -807,11 +813,16 @@ describe("RTCRtpSender retransmissionBudget", () => {
       const { outstanding } = budgetStateOf(sender);
       if (paced) await fail(setup);
       await vi.waitFor(
-        () => expect(budgetStateOf(sender).outstanding).toBe(0),
+        () => {
+          // ペーシング待ちは時計が進まないと解けない。何も書かれないケースは、
+          // 残量が容量で頭打ちになるので時計を進めても下の残量は変わらない
+          if (paced && written === 0) clock.advance(500);
+          expect(budgetStateOf(sender).outstanding).toBe(0);
+        },
         { timeout: 4000 },
       );
 
-      // Assert: 時計を進めていないので、残量は満杯から書き込めた分だけを引いた値に戻る
+      // Assert: 書き込みがあるケースは時計を進めていないので、残量は満杯から書き込めた分だけを引いた値に戻る
       expect(outstanding).toBeGreaterThan(4 * 1168);
       const resent = writes.filter(({ kind }) => kind === "rtx");
       expect(resent).toHaveLength(written);
