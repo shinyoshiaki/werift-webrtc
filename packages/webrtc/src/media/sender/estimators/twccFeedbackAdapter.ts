@@ -353,12 +353,16 @@ export class TwccFeedbackAdapter {
     } else if (step === 1 && !this.feedbackMissing) {
       previous = "correction";
     }
-    const unconfirmed = !reordered && (skipped || this.feedbackMissing);
+    // Without a missing count every report arrived, and skipped numbers are not
+    // a lost loss report: some receivers leave out losses between two feedbacks.
+    const unconfirmed =
+      !reordered &&
+      (this.feedbackMissing || (skipped && previous === "correction"));
     this.unconfirmedSeq = unconfirmed ? first : undefined;
     if (!reordered) this.feedbackMissing = false;
     return {
       forward: true,
-      gap: unconfirmed || reordered,
+      gap: unconfirmed || reordered || skipped,
       unconfirmed,
       previous,
     };

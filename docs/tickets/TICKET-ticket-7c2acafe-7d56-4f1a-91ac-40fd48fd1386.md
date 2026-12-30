@@ -8,9 +8,9 @@ When a feedback has reported a packet as not received and the packet arrives lat
 - New SRTP keys also clear the remembered holes. Otherwise a number lost under the old keys could be reported to the new peer.
 - The receiver property test assumed that one flush sends several feedbacks only for gaps above 8.19 s. It now also checks corrections: only numbers reported as lost, only inside the window, at most once, and the correct final status for every packet.
 - Send side: `TwccFeedbackAdapter` marks late and corrected packets (`TwccPacketFeedback.late` / `correction`) and recognizes a correction whose loss report did not arrive from `fbPktCount` and the reported ranges.
-- The lightweight estimator measures only packets reported in order and leaves out the time of missing feedback, counting whole bursts (video frames) only and publishing after 100 ms of reported send time. Before, one correction could lower `availableBitrate` to about a third of the real rate.
+- The lightweight estimator measures only packets reported in order and leaves out the time of missing feedback, counting whole bursts (video frames) only and publishing after 100 ms of reported send time. Such a measurement leaves out pauses of the source above 500 ms and starts over after 3 s. Before, one correction could lower `availableBitrate` to about a third of the real rate.
 - GCC counts a corrected packet for loss and the acknowledged bitrate, not for probes, delay or RTT. Before, one late probe packet could halve the start bitrate.
-- The bandwidth property test runs reordered paths through `ReceiverTWCC`, with lost and reordered feedback, and compares with and without corrections. It also draws video-like bursts and checks that every published value is finite and, when measured across missing feedback, close to the real rate.
+- The bandwidth property test runs reordered paths through `ReceiverTWCC`, with lost and reordered feedback, and compares with and without corrections. It also draws video-like bursts, with and without pauses of the source, and checks that every published value is finite and, when measured across missing feedback, close to the real rate.
 - Two unit tests (new keys, split corrections), a changelog entry, the `GCC_KNOWN_DIFFERENCES` text, and regenerated docs.
 
 ### Review

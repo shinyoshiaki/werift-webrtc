@@ -347,4 +347,44 @@ describe("media/sender/senderBWE", () => {
     // Assert: probe の結果が反映される
     expect(gcc.availableBitrate).toBeGreaterThan(1_500_000);
   });
+
+  test.each([{ pauseMs: 600 }, { pauseMs: 2_000 }, { pauseMs: 30_000 }])(
+    "feedback が失われた後の計測中に送信が $pauseMs ms 止まっても、停止時間を送信時間に数えない",
+    ({ pauseMs }) => {
+      // Arrange: 11 packet のフレームを 33ms 間隔で送る。2 フレームごとに 1 通報告し、2 通目を失う
+      let nowMs = 10_000;
+      const estimator = new LightweightBandwidthEstimator({
+        clock: () => nowMs,
+      });
+      const published: number[] = [];
+      let seq = 1;
+      const sendAndReport = (count: number, lost = false) => {
+        const base = seq;
+        const receivedAtUs: number[] = [];
+        for (let frame = 0; frame < 2; frame++) {
+          for (let i = 0; i < 11; i++) {
+            estimator.rtpPacketSent(twccSentInfo(seq++, 1_000, nowMs));
+            receivedAtUs.push((nowMs + 20) * 1_000 + i * 250);
+          }
+          nowMs += 33;
+        }
+        if (lost) return;
+        estimator.receiveTWCC(wireTwccFeedback(base, receivedAtUs, count));
+      };
+      sendAndReport(0);
+      sendAndReport(1, true);
+      estimator.onAvailableBitrate.subscribe((bps) => published.push(bps));
+      sendAndReport(2);
+
+      // Act: 送信を止め、再開後の feedback を渡す
+      nowMs += pauseMs;
+      for (let count = 3; count < 10; count++) sendAndReport(count);
+
+      // Assert: 通知値も最後の推定値も、送信中の実レート (約 2.67 Mbps) の 0.7 倍を下回らない
+      const realBps = (11 * 1_000 * 8 * 1_000) / 33;
+      for (const bps of [...published, estimator.availableBitrate]) {
+        expect(bps).toBeGreaterThan(realBps * 0.7);
+      }
+    },
+  );
 });

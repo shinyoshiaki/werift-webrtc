@@ -98,11 +98,17 @@ export function randomReorderedPath(
 /**
  * A video stream of about 10 seconds: each frame is a burst of packets sent
  * every 0 to 0.5ms, on the whole-millisecond clock the sender uses
- * (`milliTime()`), over a link that is faster than the stream.
+ * (`milliTime()`), over a link that is faster than the stream. With `pauses`,
+ * the source also stops for 0.6 to 10 seconds about every 0.2 to 3 seconds.
+ * The pauses come on top of the 10 seconds; `intervalMs` leaves them out.
  */
 export function randomBurstPath(
   rng: SeededRandom,
-  { maxLateRate, maxLossRate }: { maxLateRate: number; maxLossRate: number },
+  {
+    maxLateRate,
+    maxLossRate,
+    pauses = false,
+  }: { maxLateRate: number; maxLossRate: number; pauses?: boolean },
 ): TwccPath {
   const fps = rng.pick([10, 15, 24, 25, 30, 50, 60]);
   const packetsPerFrame = rng.int(3, 40);
@@ -110,11 +116,22 @@ export function randomBurstPath(
   const sizeBytes = rng.int(600, 1_200);
   const frames = fps * 10;
   const streamBps = fps * packetsPerFrame * sizeBytes * 8;
+  const frameAtMs: number[] = [];
+  let pausedMs = 0;
+  let nextPauseMs = pauses ? rng.between(200, 3_000) : Infinity;
+  for (let frame = 0; frame < frames; frame++) {
+    const atMs = (frame * 1_000) / fps;
+    if (atMs >= nextPauseMs) {
+      pausedMs += rng.pick([600, 900, 2_000, 10_000]) * rng.between(1, 1.1);
+      nextPauseMs = atMs + rng.between(200, 3_000);
+    }
+    frameAtMs.push(atMs + pausedMs);
+  }
   const sendOffsetsMs = Array.from(
     { length: frames * packetsPerFrame },
     (_, i) =>
       Math.floor(
-        (Math.floor(i / packetsPerFrame) * 1_000) / fps +
+        frameAtMs[Math.floor(i / packetsPerFrame)]! +
           (i % packetsPerFrame) * spacingMs,
       ),
   );
@@ -131,7 +148,9 @@ export function randomBurstPath(
     packets: sendOffsetsMs.map((ms) => ({
       sizeBytes,
       lateMs:
-        rng.chance(lateRate) && ms < 9_800 ? rng.between(1, maxLateMs) : 0,
+        rng.chance(lateRate) && ms < pausedMs + 9_800
+          ? rng.between(1, maxLateMs)
+          : 0,
       lost: rng.chance(lossRate),
     })),
   };

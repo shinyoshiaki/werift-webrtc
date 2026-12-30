@@ -17,6 +17,10 @@ const SCORE_MAX = 10;
  * estimator must stay backward compatible).
  */
 const kLightweightSentInfoMaxAgeMs = 10_000;
+/** A measurement that got no rate within this time starts over. */
+const kMeasurementTimeoutMs = 1_000;
+/** The same with missing feedback, while enough packets are reported. */
+const kGapMeasurementTimeoutMs = 3_000;
 
 /**
  * Lightweight cumulative min(send, recv) bandwidth estimator (mediasoup-inspired).
@@ -122,10 +126,13 @@ export class LightweightBandwidthEstimator
 
     const elapsedMs = nowMs - this.cumulativeResult.firstPacketSentAtMs;
     // With missing feedback it can take longer until enough time is measured,
-    // although the packets arrive: that is no congestion, measure on.
+    // although the packets arrive: that is no congestion, measure on for a while.
     const { hasGap, addedPackets } = this.cumulativeResult;
-    const stillMeasuring = hasGap && addedPackets >= 20;
-    if (elapsedMs > 1000 && !stillMeasuring) {
+    const timeoutMs =
+      hasGap && addedPackets >= 20
+        ? kGapMeasurementTimeoutMs
+        : kMeasurementTimeoutMs;
+    if (elapsedMs > timeoutMs) {
       this.cumulativeResult.reset();
 
       // Congestion may be occurring.

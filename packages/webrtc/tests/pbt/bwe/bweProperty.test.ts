@@ -182,6 +182,8 @@ describe("bandwidth estimator property", propertyOptions(), () => {
     /** フレームの間を報告する feedback の損失 */
     lostBetweenFrames: 0,
     restartedCount: 0,
+    /** 送信が止まる直前を報告する feedback の損失 */
+    lostBeforePause: 0,
   };
 
   test.each(cases)(
@@ -290,16 +292,22 @@ describe("bandwidth estimator property", propertyOptions(), () => {
     },
   );
 
-  test.each(cases)(
+  test.each(
+    cases.flatMap(({ seed }) => [
+      { seed, source: "途切れない", pauses: false },
+      { seed, source: "停止と再開を繰り返す", pauses: true },
+    ]),
+  )(
     title(
-      "lightweight: フレーム単位のバースト送信で feedback が失われても、通知は有限で、欠落をまたいで計測した値は実レートの 0.25〜2 倍に収まる",
+      "lightweight: $source フレーム単位のバースト送信で feedback が失われても、通知は有限で、欠落をまたいで計測した値は送信中の実レートの 0.25〜2 倍に収まる",
     ),
-    ({ seed }) => {
+    ({ seed, pauses }) => {
       // Arrange: バースト送信・遅着・損失と、損失・入れ替わり・番号の 0 への戻りがある feedback
       const rng = seededRandom(seed);
       const path = randomBurstPath(rng, {
         maxLateRate: 0.05,
         maxLossRate: 0.05,
+        pauses,
       });
       const returnPath = randomReturnPath(rng);
       let sent = receiveOverPath(path);
@@ -316,6 +324,10 @@ describe("bandwidth estimator property", propertyOptions(), () => {
         const last = first + twcc.packetStatusCount - 1;
         if (!delivered.has(twcc) && offsetOf(last) - offsetOf(first) > 10) {
           covered.lostBetweenFrames++;
+        }
+        const next = path.sendOffsetsMs![last + 1 - path.firstSeq];
+        if (!delivered.has(twcc) && next! - offsetOf(last) > 500) {
+          covered.lostBeforePause++;
         }
       }
 
@@ -341,7 +353,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
       expect(
         notified.filter((bps) => !(Number.isFinite(bps) && bps > 0)),
       ).toEqual([]);
-      // Assert: 欠落をまたいだ計測は、フレーム間の時間を落とさず、過去へも伸びない
+      // Assert: 欠落をまたいだ計測は、フレーム間の時間を落とさず、過去にも停止中にも伸びない
       for (const bps of acrossGap) {
         expect(bps).toBeLessThan(pathBps(path) * 2);
         expect(bps).toBeGreaterThan(pathBps(path) * 0.25);
@@ -370,7 +382,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "計測のリセット直後の訂正・1 秒を超える遅着・1 回の送信で複数の訂正・未受信の報告が届いていない訂正・feedback の入れ替わり・probe の遅着・欠落をまたいだ公開・フレーム間の feedback の損失・feedback 番号の 0 への戻りが seed に含まれる",
+    "計測のリセット直後の訂正・1 秒を超える遅着・1 回の送信で複数の訂正・未受信の報告が届いていない訂正・feedback の入れ替わり・probe の遅着・欠落をまたいだ公開・フレーム間の feedback の損失・feedback 番号の 0 への戻り・送信の停止直前の feedback の損失が seed に含まれる",
     () => {
       // Assert: 訂正の性質が空振りしていない
       expect(covered.afterReset).toBeGreaterThan(0);
@@ -382,6 +394,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
       expect(covered.publishedAcrossGap).toBeGreaterThan(0);
       expect(covered.lostBetweenFrames).toBeGreaterThan(0);
       expect(covered.restartedCount).toBeGreaterThan(0);
+      expect(covered.lostBeforePause).toBeGreaterThan(0);
     },
   );
 });

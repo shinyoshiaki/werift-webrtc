@@ -7,6 +7,11 @@ import { int as Int } from "../../imports/rtpSansIo";
  * frame), like the 5ms groups of GCC's `InterArrivalDelta`.
  */
 const BURST_MS = 5;
+/**
+ * A longer time between two packets is a pause of the source
+ * (`replaceTrack(null)`, a still screen share). Next to a gap it does not count.
+ */
+const PAUSE_MS = 500;
 
 /**
  * Bytes over the send / receive time they took (refer by mediasoup).
@@ -15,7 +20,7 @@ const BURST_MS = 5;
  * two segments does not count, since the bytes sent in it are unknown. Next to
  * a gap, only whole bursts with a known distance to the burst before count: the
  * last burst of a segment may be cut off, and the first one only marks where
- * the time starts.
+ * the time starts. A pause of the source then separates two segments, too.
  */
 export class CumulativeResult {
   numPackets = 0;
@@ -42,6 +47,8 @@ export class CumulativeResult {
   private earlierPackets = 0;
 
   private segmentEmpty = true;
+  /** The current segment, measured without a gap so far, contains a pause. */
+  private segmentPaused = false;
   /** Where the counted send / receive time of the current segment starts. */
   private countedSentAtMs = 0;
   private countedReceivedAtMs = 0;
@@ -67,6 +74,10 @@ export class CumulativeResult {
    * @param receivedAtMs
    */
   addPacket(size: number, sentAtMs: number, receivedAtMs: number) {
+    if (!this.segmentEmpty && sentAtMs - this.lastPacketSentAtMs > PAUSE_MS) {
+      if (this.hasGap) this.closeSegment();
+      else this.segmentPaused = true;
+    }
     if (this.segmentEmpty) {
       this.segmentEmpty = false;
       this.inFirstBurst = true;
@@ -125,6 +136,7 @@ export class CumulativeResult {
   closeSegment() {
     const measuredFromStart = !this.hasGap;
     this.hasGap = true;
+    if (this.segmentPaused) this.dropSegment();
     if (this.segmentEmpty) return;
     if (this.inFirstBurst) {
       this.numPackets = this.closedPackets;
@@ -161,6 +173,7 @@ export class CumulativeResult {
 
   private startEmptySegment() {
     this.segmentEmpty = true;
+    this.segmentPaused = false;
     this.lastPacketSentAtMs = 0;
     this.firstPacketReceivedAtMs = 0;
     this.lastPacketReceivedAtMs = 0;

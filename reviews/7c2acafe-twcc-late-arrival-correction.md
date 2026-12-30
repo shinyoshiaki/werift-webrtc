@@ -6,9 +6,9 @@ ide:
   dock: right
   baseCommit: "8afecb6aa615361edbe3bf6b955df8eb27eb2d94"
   lineBase:
-    ".": "7b344f15bc58a8e216f10696b631b35b82d8a642"
-    "changelog.md": "working@7b344f15bc58a8e216f10696b631b35b82d8a642"
-    "packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts": "working@7b344f15bc58a8e216f10696b631b35b82d8a642"
+    ".": "ae51ccb27f37f82275afc918403ccbf89de46d4c"
+    "changelog.md": "working@ae51ccb27f37f82275afc918403ccbf89de46d4c"
+    "packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts": "working@ae51ccb27f37f82275afc918403ccbf89de46d4c"
 ---
 # TWCC: 遅れて届いた packet の「未受信」報告を訂正する (#1001)
 
@@ -76,8 +76,8 @@ ide:
 
 **結論:** 訂正の到着が遅いのは並べ替えのためなので、レート・probe・遅延の測定から外します。
 
-- **訂正の識別:** `TwccFeedbackAdapter` が、報告済みの番号より後ろの packet に `late`、訂正に `correction` を付けます。未受信の報告が失われた場合は、`fbPktCount` の欠落と、次の feedback が番号を飛ばしたことから、直前の feedback が訂正だったと判定します。
-- **`lightweight`:** 順番どおりに報告された packet だけを計測します。訂正を加えると、計測済みの区間へ送信時間だけが伸び、`availableBitrate` が実レートの約 0.3 倍まで下がることがありました。失われた feedback の時間も計測から除きます。欠落の前後では、送信間隔がわかるバースト（映像の 1 フレームなど、5ms 以内の送信）だけを数え、数えた送信時間が 100ms 以上になってから公開します。以前の差分は経過時間で公開を判断したため、映像で feedback が 1 つ失われると実レートの 10 倍を超える値や `NaN` を出すことがありました。
+- **訂正の識別:** `TwccFeedbackAdapter` が、報告済みの番号より後ろの packet に `late`、訂正に `correction` を付けます。未受信の報告が失われた場合は、`fbPktCount` の欠落と、次の feedback が番号を飛ばしたことから、直前の feedback が訂正だったと判定します。`fbPktCount` の欠落がなければ訂正とはみなさないので、境界の損失を報告しない受信側（werift 0.26.0 以前など）の feedback は通常のものとして扱います。
+- **`lightweight`:** 順番どおりに報告された packet だけを計測します。訂正を加えると、計測済みの区間へ送信時間だけが伸び、`availableBitrate` が実レートの約 0.3 倍まで下がることがありました。失われた feedback の時間も計測から除きます。欠落の前後では、送信間隔がわかるバースト（映像の 1 フレームなど、5ms 以内の送信）だけを数え、数えた送信時間が 100ms 以上になってから公開します。以前の差分は経過時間で公開を判断したため、映像で feedback が 1 つ失われると実レートの 10 倍を超える値や `NaN` を出すことがありました。欠落のある計測では、500ms を超える送信の停止も数えず、3 秒で公開できなければ計測をやり直して輻輳の判定に数えます（欠落がなければ従来どおり 1 秒）。
 - **GCC:** 訂正は損失と受信済みレートにだけ使い、probe・遅延検出・RTT には使いません。以前は、開始直後の probe packet が 1 個遅れるだけで推奨ビットレートが 1/4〜1/2 になることがありました。訂正かどうか未確定の feedback は、次の feedback まで probe と遅延検出を保留します。受信時刻のない（自分の packet が全損失の）feedback では、probe の結果を使わずに次へ残します。
 - **`fbPktCount` の数え直し:** 報告が続いたまま番号だけが戻った場合は、受信側の数え直しとみなし、欠落や順序外として扱いません。
 
@@ -127,8 +127,8 @@ wire 形式は変えていません。公開型 `TwccPacketFeedback` には必�
 | この文書の作成時 | `receiverTwcc.test.ts`、`twccFeedbackAdapter.test.ts` | 28 件成功 |
 | 自動レビュー | 上記と `receiver`・`receiverRekey`・`twcc` の PBT | 451 件成功 |
 | 推定器の修正後 | `npm run type`、`test:sans-io`、`sans-io:scriptc`、`test:types`、`test:sim` | 成功 |
-| 推定器の修正後 | `pbt:deep`（`twcc,bwe,sender,receiver,receiverRekey`） | 6,900 件成功、失敗 0 |
-| 推定器の修正後 | `packages/webrtc` の全テスト | 8,706 件成功、1 件失敗（WPT submodule が未取得のため） |
+| 推定器の修正後 | `pbt:deep`（`twcc,bwe,sender,receiver,receiverRekey`） | 7,200 件成功、失敗 0 |
+| 推定器の修正後 | `packages/webrtc` の全テスト | 8,734 件成功、1 件失敗（WPT submodule が未取得のため） |
 | チケット記載 | `npm run type`、`sans-io:check`、`doc:check`、変更ファイルの Biome、`test:sim` | 成功 |
 | チケット記載 | `pbt:deep -- --suite twcc,bwe,sender,receiver,receiverRekey` | 5,400 件成功、失敗 0 |
 | チケット記載 | `packages/webrtc` の全テスト | 39 件失敗（同じ環境の `develop` と同じ件数。独自の比較はしていません） |

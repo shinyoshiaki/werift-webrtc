@@ -239,6 +239,32 @@ describe("TwccFeedbackAdapter", () => {
     // Assert: 2 通目には欠落も順序の乱れもない
     expect(orders[1]).toMatchObject({ gap: false, unconfirmed: false });
   });
+
+  test("feedback が失われていないのに番号を飛ばす受信側では、前の feedback を訂正と判定しない", () => {
+    // Arrange: 境界の損失を報告しない受信側 (各 feedback を受信した最小の番号から始める)
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 9; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+
+    // Act: 3 と 6 を飛ばした feedback を、続いた count で受ける
+    const orders = [1, 4, 7].map((base, count) => {
+      adapter.onFeedback(
+        wireTwccFeedback(base, [1_010_000, 1_011_000], count),
+        1_100,
+      );
+      return adapter.order;
+    });
+
+    // Assert: 飛んだ番号は欠落だが、通常の feedback と確定している
+    for (const order of orders.slice(1)) {
+      expect(order).toMatchObject({
+        gap: true,
+        unconfirmed: false,
+        previous: "regular",
+      });
+    }
+  });
 });
 
 /** Test-only read: the adapter's send history keyed by extended sequence. */
