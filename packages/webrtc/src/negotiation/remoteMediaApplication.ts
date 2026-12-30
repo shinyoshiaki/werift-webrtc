@@ -425,7 +425,12 @@ export class RemoteMediaApplication {
               i,
               codecPlan.get(i) ?? noNegotiatedCodecs(),
               extMapAllowMixed,
-            )
+            ) ||
+            // stop() only reserves the rejection for the next local offer:
+            // this description still accepts the m-line, so its transport
+            // gets the peer's parameters and connects.
+            // Test: tests/transport/iceConnectionStateNegotiation.test.ts "a transceiver the offerer stopped before the answer still connects ($bundlePolicy, $kinds, stops $stops)"
+            (transceiver.stopping && !transceiver.stopped)
           ) {
             accepted.add(entry);
           }

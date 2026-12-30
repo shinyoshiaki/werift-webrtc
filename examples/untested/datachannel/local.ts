@@ -33,18 +33,21 @@ import {
   await pcAnswer.setLocalDescription(answer);
   await pcOffer.setRemoteDescription(pcAnswer.localDescription!);
 
-  await assertIceCompleted(pcOffer, pcAnswer);
+  await assertIceConnected(pcOffer, pcAnswer);
   await assertDataChannelOpen(dc);
 })();
 
-async function assertIceCompleted(
+async function assertIceConnected(
   pc1: RTCPeerConnection,
   pc2: RTCPeerConnection,
 ) {
+  const isConnected = (state: string) =>
+    state === "connected" || state === "completed";
   const wait = (pc: RTCPeerConnection) =>
     new Promise<void>((r) => {
+      if (isConnected(pc.iceConnectionState)) return r();
       pc.iceConnectionStateChange.subscribe((v) => {
-        if (v === "completed") {
+        if (isConnected(v)) {
           r();
         }
       });
@@ -54,6 +57,7 @@ async function assertIceCompleted(
 }
 
 async function assertDataChannelOpen(dc: RTCDataChannel) {
+  if (dc.readyState === "open") return;
   return new Promise<void>((r) => {
     dc.stateChanged.subscribe((v) => {
       if (v === "open") {

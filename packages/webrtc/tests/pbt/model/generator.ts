@@ -27,6 +27,7 @@ import {
   createDuplexSession,
   createPeerPair,
   createSplitOffer,
+  rejectApplicationSection,
   rtxCodec,
 } from "../../negotiation/harness/negotiationTransactionUtils";
 import { ModelOracles } from "./oracles";
@@ -361,8 +362,9 @@ export const STEPS: Record<string, Step> = {
   },
   direction: {
     weight: 1,
+    // offer の保留中に変えた direction は、その交渉の結果を変えない (W3C webrtc-pc 5.4)。
     applies: ({ pc, other }) =>
-      applicationTurn(pc, other) && targets(pc).length > 0,
+      (applicationTurn(pc, other) || offering(pc)) && targets(pc).length > 0,
     draw: (rng, { pc }) => ({
       index: pickIndex(rng, pc, targets(pc)),
       direction: rng.pick(["sendrecv", "sendonly", "recvonly", "inactive"]),
@@ -505,6 +507,31 @@ export const STEPS: Record<string, Step> = {
       await deliver(w, pc, other, mutation as string);
     },
   },
+  // The answerer rejects m=application itself (RFC 8841 10.4), so both peers
+  // agree; only where no association was negotiated before.
+  rejectApplication: {
+    weight: 1,
+    applies: ({ pc }) =>
+      answering(pc) &&
+      !pc.currentRemoteDescription &&
+      pc.signalingState === "have-remote-offer" &&
+      /^m=application [1-9]/m.test(pc.pendingRemoteDescription?.sdp ?? "") &&
+      /^m=(audio|video) [1-9]/m.test(pc.pendingRemoteDescription?.sdp ?? ""),
+    run: async ({ pc, other }, w) => {
+      const { sdp } = await pc.createAnswer();
+      const mid = sdp.match(/^m=application [\s\S]*?^a=mid:(\S+)/m)![1];
+      const rejected = rejectApplicationSection(sdp).replace(
+        /^a=group:BUNDLE ([^\r\n]+)/gm,
+        (_, mids: string) =>
+          `a=group:BUNDLE ${mids
+            .split(" ")
+            .filter((each) => each !== mid)
+            .join(" ")}`,
+      );
+      await w.c.setLocal(pc, { type: "answer", sdp: rejected });
+      await w.c.setRemote(other, pc.localDescription);
+    },
+  },
   pranswer: {
     weight: 2,
     applies: ({ pc }) => answering(pc),
@@ -562,7 +589,8 @@ export const STEPS: Record<string, Step> = {
   createOnly: {
     weight: 1,
     applies: ({ pc }) =>
-      ["stable", "have-local-offer"].includes(pc.signalingState) ||
+      pc.signalingState === "stable" ||
+      pc.signalingState === "have-local-offer" ||
       answering(pc),
     run: async ({ pc }, w) => {
       // offer / answer を作るだけでは何も変わらない。作った offer は後で古い offer になる。
