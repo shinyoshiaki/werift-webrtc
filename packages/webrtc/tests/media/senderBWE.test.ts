@@ -10,7 +10,9 @@ import { bitrateAt, runGccSimulation } from "./gccSimulation";
 import {
   disturbFeedback,
   estimateOverPath,
+  largeFramePath,
   receiveOverPath,
+  START_MS,
 } from "./twccReorderSimulation";
 import { twccSentInfo, wireTwccFeedback } from "./twccTestUtils";
 
@@ -255,6 +257,46 @@ describe("media/sender/senderBWE", () => {
     // Assert: feedback の損失が実際に起きている
     expect(gaps).toBeGreaterThan(0);
   });
+
+  test.each([
+    { fps: 5, packetsPerFrame: 200, lost: 380 },
+    { fps: 10, packetsPerFrame: 100, lost: 400 },
+  ])(
+    "$fps fps × $packetsPerFrame packet で約 4 秒後の報告を 1 通失っても、途中までしか報告されていないフレームを数えない",
+    ({ fps, packetsPerFrame, lost }) => {
+      // Arrange: 実際の ReceiverTWCC の通常報告のうち、4 秒の直後の 1 通だけを失う
+      const path = largeFramePath(fps, packetsPerFrame);
+      const feedbacks = receiveOverPath(path);
+      const lostAtMs = feedbacks[lost]!.atMs;
+      expect(lostAtMs - START_MS).toBeGreaterThan(4_000);
+      expect(lostAtMs - START_MS).toBeLessThan(4_100);
+
+      // Act: 損失後の通知を集める
+      const notified: { atMs: number; bps: number }[] = [];
+      estimateOverPath(
+        path,
+        disturbFeedback(feedbacks, (n) => ({ lost: n === lost })),
+        (clock) => {
+          const estimator = new LightweightBandwidthEstimator({ clock });
+          estimator.onAvailableBitrate.subscribe((bps) => {
+            if (clock() > lostAtMs) notified.push({ atMs: clock(), bps });
+          });
+          return estimator;
+        },
+      );
+
+      // Assert: 欠落をまたいだ計測は実レート (8 Mbps) を通知し、低い値は一度も通知しない
+      const realBps = 8_000_000;
+      expect(notified[0]!.bps).toBeGreaterThan(realBps * 0.9);
+      expect(notified[0]!.bps).toBeLessThan(realBps * 1.1);
+      expect(Math.min(...notified.map((n) => n.bps))).toBeGreaterThan(
+        realBps * 0.9,
+      );
+      // Assert: その後も計測が進み、値を通知し続ける
+      expect(notified.length).toBeGreaterThan(1);
+      expect(notified[0]!.atMs - lostAtMs).toBeLessThan(1_000);
+    },
+  );
 
   test("計測した packet をすべて同じ 1ms 内に送った場合は通知せず、時間が進んでから有限の値を通知する", () => {
     // Arrange: 25 packet のフレームを 100ms 間隔で 2 つ、どちらも同じ時刻に送る

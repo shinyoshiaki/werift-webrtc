@@ -2,7 +2,11 @@ import { vi } from "vitest";
 import type { BandwidthEstimator, TransportWideCC } from "../../src";
 import { ReceiverTWCC } from "../../src/media/receiver/receiverTwcc";
 import { microTime } from "../../src/utils";
-import { decodeTwccFeedback, twccSentInfo } from "./twccTestUtils";
+import {
+  decodeTwccFeedback,
+  twccSentInfo,
+  wireTwccFeedback,
+} from "./twccTestUtils";
 
 /** One packet of a {@link TwccPath}. */
 export type PathPacket = {
@@ -42,7 +46,7 @@ export type PathFeedback = {
 
 const FLUSH_INTERVAL_MS = 100;
 /** Sender clock of the first packet. */
-const START_MS = 10_000;
+export const START_MS = 10_000;
 
 const sentAtMs = (path: TwccPath, index: number) =>
   START_MS + (path.sendOffsetsMs?.[index] ?? index * path.intervalMs);
@@ -133,6 +137,53 @@ export function receiveWithoutCorrections(path: TwccPath): PathFeedback[] {
     f.twcc.fbPktCount = i & 0xff;
   });
   return regular;
+}
+
+/**
+ * Arrange: the feedback of a receiver like werift 0.26 and older. It does not
+ * correct late arrivals and starts each feedback at the first packet it
+ * received, so losses between two feedbacks are not reported.
+ */
+export function receiveFromLegacyReceiver(path: TwccPath): PathFeedback[] {
+  return receiveWithoutCorrections(path).map((f) => {
+    const { packetResults, baseSequenceNumber, fbPktCount } = f.twcc;
+    const first = packetResults.findIndex(({ received }) => received);
+    if (first <= 0) return f;
+    return {
+      ...f,
+      twcc: wireTwccFeedback(
+        baseSequenceNumber + first,
+        packetResults
+          .slice(first)
+          .map((r) => (r.received ? r.receivedAtMs * 1_000 : undefined)),
+        fbPktCount,
+      ),
+    };
+  });
+}
+
+/**
+ * Arrange: 6 seconds of frames of 1,000 byte packets, 0.02ms apart, on the
+ * whole-millisecond clock of the sender over a 40 Mbps link.
+ */
+export function largeFramePath(fps: number, packetsPerFrame: number): TwccPath {
+  const sendOffsetsMs = Array.from(
+    { length: fps * 6 * packetsPerFrame },
+    (_, i) =>
+      Math.floor(
+        (Math.floor(i / packetsPerFrame) * 1_000) / fps +
+          (i % packetsPerFrame) * 0.02,
+      ),
+  );
+  return {
+    firstSeq: 1,
+    intervalMs: 1_000 / (fps * packetsPerFrame),
+    sendOffsetsMs,
+    linkBps: 40_000_000,
+    baseDelayMs: 20,
+    flushPhaseMs: 0,
+    packets: sendOffsetsMs.map(() => ({ sizeBytes: 1_000 })),
+  };
 }
 
 /** What the return path does to the n-th regular / correction feedback. */

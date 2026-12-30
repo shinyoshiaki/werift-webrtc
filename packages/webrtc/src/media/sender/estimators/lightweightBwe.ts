@@ -34,7 +34,8 @@ const kGapMeasurementTimeoutMs = 3_000;
  *
  * Only packets reported in order count toward the rates: a packet that a later
  * feedback corrects to received does not, and the time covered by feedback that
- * did not arrive is left out (see `CumulativeResult`).
+ * did not arrive is left out, with the video frames it cuts off (see
+ * `CumulativeResult`).
  *
  * @see CumulativeResult
  */
@@ -179,9 +180,9 @@ export class LightweightBandwidthEstimator
     if (measuredMs >= 100 && numPackets >= 20) {
       const bitrate = Math.min(sendBitrate, receiveBitrate);
       // All packets sent (or received) at once: measure on until time passes.
-      if (!Number.isFinite(bitrate)) return;
+      if (!Number.isFinite(bitrate) || bitrate <= 0) return;
       this.availableBitrate = bitrate;
-      this.cumulativeResult.reset();
+      this.cumulativeResult.next();
 
       if (this.congestionCounter > -COUNTER_MAX) {
         const maxBonus = Int(COUNTER_MAX / 2) + 1;
@@ -209,6 +210,7 @@ export class LightweightBandwidthEstimator
 
   rtpPacketSent(sentInfo: SentInfo) {
     this.feedbackAdapter.onSent(sentInfo);
+    this.cumulativeResult.packetSent(sentInfo.sendingAtMs);
   }
 
   reset() {

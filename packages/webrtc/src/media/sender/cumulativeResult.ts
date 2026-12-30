@@ -2,70 +2,136 @@
 
 import { int as Int } from "../../imports/rtpSansIo";
 
-/**
- * Packets sent within this time of a burst's first one belong to it (a video
- * frame), like the 5ms groups of GCC's `InterArrivalDelta`.
- */
-const BURST_MS = 5;
+/** A longer time between two packets ends a burst (a video frame). */
+const BURST_GAP_MS = 5;
+/** Sending without such a time in between is measured in units of this length. */
+const UNIT_MS = 100;
 /**
  * A longer time between two packets is a pause of the source
  * (`replaceTrack(null)`, a still screen share). Next to a gap it does not count.
  */
 const PAUSE_MS = 500;
 
+/** Reports of packets sent longer ago do not matter. */
+const SENT_MAX_AGE_MS = 10_000;
+
+/** Packets and the time they took. Never modified, so a copy is a reference. */
+type Totals = {
+  readonly packets: number;
+  /** byte */
+  readonly size: number;
+  readonly sendMs: number;
+  readonly receiveMs: number;
+};
+
+const NOTHING: Totals = { packets: 0, size: 0, sendMs: 0, receiveMs: 0 };
+
+const add = (a: Totals, b: Totals): Totals => ({
+  packets: a.packets + b.packets,
+  size: a.size + b.size,
+  sendMs: a.sendMs + b.sendMs,
+  receiveMs: a.receiveMs + b.receiveMs,
+});
+
+/** State before the first segment. */
+const START = {
+  firstPacketSentAtMs: 0,
+  addedPackets: 0,
+  lastPacketSentAtMs: 0,
+  complete: NOTHING,
+  steady: NOTHING,
+  steadyComplete: NOTHING,
+};
+
 /**
  * Bytes over the send / receive time they took (refer by mediasoup).
  *
- * The packets form segments that were reported without a gap. The time between
- * two segments does not count, since the bytes sent in it are unknown. Next to
- * a gap, only whole bursts with a known distance to the burst before count: the
- * last burst of a segment may be cut off, and the first one only marks where
- * the time starts. A pause of the source then separates two segments, too.
+ * Without missing reports, everything between the first and the last packet
+ * counts. With them ({@link hasGap}) the packets form segments that were
+ * reported without a gap, and the time between two segments does not count,
+ * since the bytes sent in it are unknown. Bytes and time are then only read in
+ * units that are complete:
+ *
+ * - A burst (a video frame) is complete when the next one starts. It counts
+ *   from the end of the burst before it, so the first burst of a segment, whose
+ *   start may be missing, only marks where the time starts. An unfinished burst
+ *   counts neither its bytes nor its time.
+ * - Sending without bursts is complete every {@link UNIT_MS}, also out of
+ *   several segments. When bursts were sent within {@link PAUSE_MS}, it may as
+ *   well be a part of a long one: it then takes two units. The end of a burst
+ *   discards it, also one that the missing reports hide ({@link packetSent}).
+ *
+ * A pause of the source also separates two segments.
  */
 export class CumulativeResult {
-  numPackets = 0;
-  /**byte */
-  totalSize = 0;
   /** Send time of the first packet, also when it does not count. */
   firstPacketSentAtMs = 0;
   /** Packets added, also those that do not count. */
   addedPackets = 0;
-  lastPacketSentAtMs = 0;
-  firstPacketReceivedAtMs = 0;
-  lastPacketReceivedAtMs = 0;
-
   /** Reports were missing before or within the measurement. */
   hasGap = false;
+  /** A segment ended since the measurement started. */
+  private segmentClosed = false;
 
-  /** Totals of the closed segments. */
-  private closedPackets = 0;
-  private closedSize = 0;
-  private closedSendMs = 0;
-  private closedReceiveMs = 0;
-  /** {@link firstPacketSentAtMs} and {@link addedPackets} before the segment. */
-  private earlierSentAtMs = 0;
-  private earlierPackets = 0;
+  /** Every packet, while there is no gap. */
+  private allPackets = 0;
+  private allSize = 0;
+  private firstPacketReceivedAtMs = 0;
+
+  /** Highest times of the current segment (send time: also of the last one). */
+  private lastPacketSentAtMs = 0;
+  private lastPacketReceivedAtMs = 0;
 
   private segmentEmpty = true;
-  /** The current segment, measured without a gap so far, contains a pause. */
-  private segmentPaused = false;
-  /** Where the counted send / receive time of the current segment starts. */
-  private countedSentAtMs = 0;
-  private countedReceivedAtMs = 0;
-  /** Send time of the first packet of the current burst. */
-  private burstSentAtMs = 0;
-  /** The current burst is the first of its segment. */
-  private inFirstBurst = true;
-  /** State before the current burst. */
-  private previousPackets = 0;
-  private previousSize = 0;
-  private previousSentAtMs = 0;
-  private previousReceivedAtMs = 0;
-  /** State at the end of the segment's first burst. */
-  private firstBurstPackets = 0;
-  private firstBurstSize = 0;
-  private firstBurstSentAtMs = 0;
-  private firstBurstReceivedAtMs = 0;
+  /** The end of a burst was seen in the current segment. */
+  private burstEnded = false;
+  /** The unfinished unit: its packets after the origin, and when it started. */
+  private openPackets = 0;
+  private openSize = 0;
+  private unitSentAtMs = 0;
+  private originSentAtMs = 0;
+  private originReceivedAtMs = 0;
+
+  /** Complete units after the end of a burst. */
+  private complete = NOTHING;
+  /** Sending since the last end of a burst, out of the segments before. */
+  private steady = NOTHING;
+  /** The complete units of {@link steady} and the current segment. */
+  private steadyComplete = NOTHING;
+
+  /** When the bursts started that are not measured yet, or were lately. */
+  private burstStartsAtMs: number[] = [];
+  private lastSendAtMs?: number;
+
+  /** State before the current segment, for {@link dropSegment}. */
+  private before = START;
+
+  /**
+   * Note a packet when it is sent, before its report: only this tells where
+   * bursts start when packets or reports are missing. Kept over {@link reset}.
+   */
+  packetSent(sentAtMs: number) {
+    const lastSendAtMs = this.lastSendAtMs ?? sentAtMs;
+    if (sentAtMs - lastSendAtMs > BURST_GAP_MS) {
+      this.burstStartsAtMs.push(sentAtMs);
+      this.forgetBurstStarts(sentAtMs - SENT_MAX_AGE_MS);
+    }
+    this.lastSendAtMs = Math.max(lastSendAtMs, sentAtMs);
+  }
+
+  private forgetBurstStarts(untilMs: number) {
+    while (
+      this.burstStartsAtMs.length > 0 &&
+      this.burstStartsAtMs[0]! < untilMs
+    ) {
+      this.burstStartsAtMs.shift();
+    }
+  }
+
+  /** A burst started after `fromMs`, up to `untilMs`. */
+  private burstStartedWithin(fromMs: number, untilMs: number) {
+    return this.burstStartsAtMs.some((ms) => ms > fromMs && ms <= untilMs);
+  }
 
   /**
    *
@@ -74,146 +140,213 @@ export class CumulativeResult {
    * @param receivedAtMs
    */
   addPacket(size: number, sentAtMs: number, receivedAtMs: number) {
-    if (!this.segmentEmpty && sentAtMs - this.lastPacketSentAtMs > PAUSE_MS) {
-      if (this.hasGap) this.closeSegment();
-      else this.segmentPaused = true;
+    if (this.addedPackets === 0) {
+      this.firstPacketSentAtMs = sentAtMs;
+      this.firstPacketReceivedAtMs = receivedAtMs;
+    } else {
+      this.completeUnits(sentAtMs);
     }
+    this.addedPackets++;
+    this.allPackets++;
+    this.allSize += size;
+
     if (this.segmentEmpty) {
       this.segmentEmpty = false;
-      this.inFirstBurst = true;
-      this.burstSentAtMs = sentAtMs;
-      this.earlierSentAtMs = this.firstPacketSentAtMs;
-      this.earlierPackets = this.addedPackets;
-      if (this.addedPackets === 0) this.firstPacketSentAtMs = sentAtMs;
-      this.firstPacketReceivedAtMs = receivedAtMs;
+      this.unitSentAtMs = sentAtMs;
       this.lastPacketSentAtMs = sentAtMs;
-      this.lastPacketReceivedAtMs = receivedAtMs;
-      this.countedSentAtMs = sentAtMs;
-      this.countedReceivedAtMs = receivedAtMs;
-    } else {
-      if (sentAtMs - this.burstSentAtMs > BURST_MS) {
-        this.burstSentAtMs = sentAtMs;
-        this.previousPackets = this.numPackets;
-        this.previousSize = this.totalSize;
-        this.previousSentAtMs = this.lastPacketSentAtMs;
-        this.previousReceivedAtMs = this.lastPacketReceivedAtMs;
-        if (this.inFirstBurst) {
-          this.inFirstBurst = false;
-          this.firstBurstPackets = this.numPackets;
-          this.firstBurstSize = this.totalSize;
-          this.firstBurstSentAtMs = this.lastPacketSentAtMs;
-          this.firstBurstReceivedAtMs = this.lastPacketReceivedAtMs;
-        }
-      }
-      if (sentAtMs < this.firstPacketSentAtMs)
-        this.firstPacketSentAtMs = sentAtMs;
-      if (receivedAtMs < this.firstPacketReceivedAtMs)
-        this.firstPacketReceivedAtMs = receivedAtMs;
-      if (sentAtMs > this.lastPacketSentAtMs)
-        this.lastPacketSentAtMs = sentAtMs;
-      if (receivedAtMs > this.lastPacketReceivedAtMs)
-        this.lastPacketReceivedAtMs = receivedAtMs;
-    }
-
-    this.addedPackets++;
-    if (!this.hasGap) {
-      this.countedSentAtMs = this.firstPacketSentAtMs;
-      this.countedReceivedAtMs = this.firstPacketReceivedAtMs;
-    } else if (this.inFirstBurst) {
-      // Count from the end of the first burst after a gap.
-      this.countedSentAtMs = this.lastPacketSentAtMs;
-      this.countedReceivedAtMs = this.lastPacketReceivedAtMs;
+      this.lastPacketReceivedAtMs =
+        this.hasGap || this.addedPackets === 1
+          ? receivedAtMs
+          : Math.max(this.lastPacketReceivedAtMs, receivedAtMs);
+      this.moveOrigin();
       return;
     }
-    this.numPackets++;
-    this.totalSize += size;
+    this.openPackets++;
+    this.openSize += size;
+    this.firstPacketSentAtMs = Math.min(this.firstPacketSentAtMs, sentAtMs);
+    this.firstPacketReceivedAtMs = Math.min(
+      this.firstPacketReceivedAtMs,
+      receivedAtMs,
+    );
+    this.lastPacketSentAtMs = Math.max(this.lastPacketSentAtMs, sentAtMs);
+    this.lastPacketReceivedAtMs = Math.max(
+      this.lastPacketReceivedAtMs,
+      receivedAtMs,
+    );
+    if (!this.burstEnded) this.completeSteady();
+  }
+
+  private completeSteady() {
+    const steady = add(this.steady, this.openTotals());
+    if (steady.sendMs < this.steadyComplete.sendMs + UNIT_MS) return;
+    if (
+      steady.sendMs < 2 * UNIT_MS &&
+      this.burstStartedWithin(
+        this.lastPacketSentAtMs - PAUSE_MS,
+        this.lastPacketSentAtMs,
+      )
+    )
+      return;
+    this.steadyComplete = steady;
+  }
+
+  /** Complete what the packets before one sent at `sentAtMs` complete. */
+  private completeUnits(sentAtMs: number) {
+    // Not the time between two reported packets: one in between may be lost.
+    const burstStarted = this.burstStartedWithin(
+      this.lastPacketSentAtMs,
+      sentAtMs,
+    );
+    if (this.segmentEmpty) {
+      if (burstStarted) this.discardSteady();
+      return;
+    }
+    if (burstStarted) {
+      if (this.burstEnded) this.completeOpen();
+      this.discardSteady();
+      this.burstEnded = true;
+      this.moveOrigin();
+      this.unitSentAtMs = sentAtMs;
+      if (sentAtMs - this.lastPacketSentAtMs > PAUSE_MS) {
+        this.startEmptySegment();
+      }
+    } else if (this.burstEnded && sentAtMs - this.unitSentAtMs >= UNIT_MS) {
+      this.completeOpen();
+      this.moveOrigin();
+      this.unitSentAtMs = sentAtMs;
+    }
+  }
+
+  private openTotals(): Totals {
+    return {
+      packets: this.openPackets,
+      size: this.openSize,
+      sendMs: this.lastPacketSentAtMs - this.originSentAtMs,
+      receiveMs: this.lastPacketReceivedAtMs - this.originReceivedAtMs,
+    };
+  }
+
+  private completeOpen() {
+    this.complete = add(this.complete, this.openTotals());
+  }
+
+  private discardSteady() {
+    this.steady = NOTHING;
+    this.steadyComplete = NOTHING;
+  }
+
+  /** The next unit counts from the last packet. */
+  private moveOrigin() {
+    this.originSentAtMs = this.lastPacketSentAtMs;
+    this.originReceivedAtMs = this.lastPacketReceivedAtMs;
+    this.openPackets = 0;
+    this.openSize = 0;
   }
 
   /**
-   * End the current segment without its last burst; the next packet starts
-   * another one, after the gap.
+   * End the current segment without its unfinished burst; the next packet
+   * starts another one, after the gap.
    */
   closeSegment() {
-    const measuredFromStart = !this.hasGap;
     this.hasGap = true;
-    if (this.segmentPaused) this.dropSegment();
-    if (this.segmentEmpty) return;
-    if (this.inFirstBurst) {
-      this.numPackets = this.closedPackets;
-      this.totalSize = this.closedSize;
-      this.startEmptySegment();
-      return;
+    this.segmentClosed = true;
+    if (!this.segmentEmpty && !this.burstEnded) {
+      this.steady = add(this.steady, this.openTotals());
     }
-    this.numPackets = this.previousPackets;
-    this.totalSize = this.previousSize;
-    this.lastPacketSentAtMs = this.previousSentAtMs;
-    this.lastPacketReceivedAtMs = this.previousReceivedAtMs;
-    if (measuredFromStart) {
-      this.numPackets -= this.firstBurstPackets;
-      this.totalSize -= this.firstBurstSize;
-      this.countedSentAtMs = this.firstBurstSentAtMs;
-      this.countedReceivedAtMs = this.firstBurstReceivedAtMs;
-    }
-    this.closedSendMs = this.sendIntervalMs;
-    this.closedReceiveMs = this.receiveIntervalMs;
-    this.closedPackets = this.numPackets;
-    this.closedSize = this.totalSize;
     this.startEmptySegment();
+    this.forgetBurstStarts(this.lastPacketSentAtMs - PAUSE_MS);
+    this.before = {
+      firstPacketSentAtMs: this.firstPacketSentAtMs,
+      addedPackets: this.addedPackets,
+      lastPacketSentAtMs: this.lastPacketSentAtMs,
+      complete: this.complete,
+      steady: this.steady,
+      steadyComplete: this.steadyComplete,
+    };
   }
 
-  /** Forget the packets of the current segment. */
+  /** Forget the packets since the last {@link closeSegment}. */
   dropSegment() {
-    if (this.segmentEmpty) return;
-    this.numPackets = this.closedPackets;
-    this.totalSize = this.closedSize;
-    this.firstPacketSentAtMs = this.earlierSentAtMs;
-    this.addedPackets = this.earlierPackets;
+    this.firstPacketSentAtMs = this.before.firstPacketSentAtMs;
+    this.addedPackets = this.before.addedPackets;
+    this.lastPacketSentAtMs = this.before.lastPacketSentAtMs;
+    this.complete = this.before.complete;
+    this.steady = this.before.steady;
+    this.steadyComplete = this.before.steadyComplete;
     this.startEmptySegment();
   }
 
   private startEmptySegment() {
     this.segmentEmpty = true;
-    this.segmentPaused = false;
-    this.lastPacketSentAtMs = 0;
-    this.firstPacketReceivedAtMs = 0;
-    this.lastPacketReceivedAtMs = 0;
-    this.countedSentAtMs = 0;
-    this.countedReceivedAtMs = 0;
+    this.burstEnded = false;
+    this.openPackets = 0;
+    this.openSize = 0;
+  }
+
+  /**
+   * Start the next measurement after this one gave a rate. After a gap it goes
+   * on from the last complete unit, until one passes without missing reports.
+   */
+  next() {
+    if (!this.hasGap || !this.segmentClosed) {
+      this.reset();
+      return;
+    }
+    this.segmentClosed = false;
+    this.complete = NOTHING;
+    this.discardSteady();
+    this.addedPackets = 0;
+    this.firstPacketSentAtMs = 0;
+    if (this.segmentEmpty) return;
+    if (!this.burstEnded) this.moveOrigin();
+    this.addedPackets = this.openPackets + 1;
+    this.firstPacketSentAtMs = this.originSentAtMs;
   }
 
   reset() {
+    this.forgetBurstStarts(this.lastPacketSentAtMs - PAUSE_MS);
     this.hasGap = false;
-    this.closedPackets = 0;
-    this.closedSize = 0;
-    this.closedSendMs = 0;
-    this.closedReceiveMs = 0;
-    this.numPackets = 0;
-    this.totalSize = 0;
+    this.segmentClosed = false;
     this.firstPacketSentAtMs = 0;
     this.addedPackets = 0;
+    this.lastPacketSentAtMs = 0;
+    this.allPackets = 0;
+    this.allSize = 0;
+    this.complete = NOTHING;
+    this.discardSteady();
     this.startEmptySegment();
+    this.before = START;
   }
 
-  /** Send time the counted packets took, over all segments. */
+  /** What counts: with a gap, only complete units. */
+  private get counted(): Totals {
+    if (this.hasGap) return add(this.complete, this.steadyComplete);
+    return {
+      packets: this.allPackets,
+      size: this.allSize,
+      sendMs: this.lastPacketSentAtMs - this.firstPacketSentAtMs,
+      receiveMs: this.lastPacketReceivedAtMs - this.firstPacketReceivedAtMs,
+    };
+  }
+
+  get numPackets() {
+    return this.counted.packets;
+  }
+
+  /** Send time the counted packets took. */
   get sendIntervalMs() {
-    return this.closedSendMs + this.lastPacketSentAtMs - this.countedSentAtMs;
-  }
-
-  private get receiveIntervalMs() {
-    return (
-      this.closedReceiveMs +
-      this.lastPacketReceivedAtMs -
-      this.countedReceivedAtMs
-    );
+    return this.counted.sendMs;
   }
 
   /** bps; `NaN` when the packets took no time. */
   get receiveBitrate() {
-    return Int((this.totalSize / this.receiveIntervalMs) * 8 * 1000);
+    const { size, receiveMs } = this.counted;
+    return Int((size / receiveMs) * 8 * 1000);
   }
 
   /** bps; `NaN` when the packets took no time. */
   get sendBitrate() {
-    return Int((this.totalSize / this.sendIntervalMs) * 8 * 1000);
+    const { size, sendMs } = this.counted;
+    return Int((size / sendMs) * 8 * 1000);
   }
 }
