@@ -789,8 +789,8 @@ export class IceSpedTransport implements Transport {
    */
   private resolvePreNominationPair(addr?: Address): CandidatePair | undefined {
     if (!this.sendBeforeNomination || !this.applicationReady) return undefined;
-    // Connection.state "completed" only means gathering finished; a selected
-    // pair exists once a pair is nominated (state "connected").
+    // Gathering never moves Connection.state: it becomes "connected" only
+    // once a pair is nominated.
     if (this.ice.nominated || this.ice.state === "connected") {
       this.selectedPairProduced = true;
     }

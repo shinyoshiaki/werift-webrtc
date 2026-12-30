@@ -405,8 +405,13 @@ export class NegotiationTransaction {
       ...this.resources.speculativeTransports,
     ])) {
       if (inUse.has(transport)) continue;
-      if (["new", "closed"].includes(transport.iceTransport.state)) continue;
-      transport.iceTransport.resetRemoteGeneration();
+      const { iceTransport } = transport;
+      if (iceTransport.state === "closed") continue;
+      // Nothing of a remote generation to drop.
+      if (iceTransport.state === "new" && !iceTransport.getRemoteParameters()) {
+        continue;
+      }
+      iceTransport.resetRemoteGeneration();
     }
   }
 

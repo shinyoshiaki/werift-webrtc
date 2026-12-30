@@ -141,8 +141,8 @@ describe("gathering bound to its ICE generation", () => {
       proxy.release();
       await gathering;
 
-      // Assert: 接続確認の結果が出るまで、遅れて終わった gather は state を動かさない
-      expect(states).not.toContain("completed");
+      // Assert: 接続確認の結果が出るまで、遅れて終わった gather は state を一切動かさない
+      expect(states).toEqual([]);
       expect(connection.state).toBe("new");
     } finally {
       await connection.close();

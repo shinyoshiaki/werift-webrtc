@@ -475,6 +475,7 @@ export class RTCPeerConnection extends EventTarget {
       config: this.config,
       sctpManager: this.sctpManager,
       transceiverManager: this.transceiverManager,
+      sdpManager: this.sdpManager,
     });
     this.remoteCandidates = new RemoteCandidates(
       this.sdpManager,
@@ -538,17 +539,27 @@ export class RTCPeerConnection extends EventTarget {
         this.fireEndOfCandidates();
       }
     });
+    // Each notification is isolated: an application listener that throws
+    // must not stop the others nor what triggered it: applying a description,
+    // or the transport state propagation (e.g. SCTP closing after a DTLS
+    // failure).
+    // Test: tests/transport/iceConnectionStateNegotiation.test.ts "iceconnectionstatechange listeners that throw do not stop applying an answer"
     this.secureManager.iceConnectionStateChange.subscribe((state) => {
       if (state === "closed") {
         this.close();
       }
-      this.iceConnectionStateChange.execute(state);
-      this.oniceconnectionstatechange?.();
-      this.emit("iceconnectionstatechange");
+      this.iceConnectionStateChange.executeIsolated(
+        (error) => log("iceConnectionStateChange listener failed", error),
+        state,
+      );
+      notifySafely(log, "oniceconnectionstatechange", () =>
+        this.oniceconnectionstatechange?.(),
+      );
+      this.emitIsolated(
+        (error) => log("iceconnectionstatechange listener failed", error),
+        "iceconnectionstatechange",
+      );
     });
-    // Each notification is isolated: an application listener that throws
-    // must not stop the others nor the transport state propagation that
-    // triggered it (e.g. SCTP closing after a DTLS failure).
     this.secureManager.connectionStateChange.subscribe((state) => {
       this.connectionStateChange.executeIsolated(
         (error) => log("connectionStateChange listener failed", error),
@@ -1263,6 +1274,21 @@ export class RTCPeerConnection extends EventTarget {
     return this.activation.connect();
   }
 
+  /**
+   * Undo the pending description's changes. The transports it discards end
+   * their gathering when they stop, which is no `complete` of this
+   * connection: `iceGatheringState` is updated once, for the transports left.
+   * Whoever calls it checks afterwards that the connection is still open.
+   * Test: tests/transport/iceGatheringRollback.test.ts "a rollback while the first offer gathers returns iceGatheringState to new ($how, $bundlePolicy)"
+   */
+  private rollbackNegotiation() {
+    return this.secureManager.holdIceGatheringState(async () => {
+      await this.negotiation.rollback();
+      if (this.isClosed) return;
+      await this.activation.cleanupInitialProvisional();
+    });
+  }
+
   private findOrCreateTransport(forceNew = false) {
     // A closed connection creates no transport (close() could not stop it).
     this.assertNotClosed();
@@ -1673,9 +1699,7 @@ export class RTCPeerConnection extends EventTarget {
       );
       this.sdpManager.rollbackLocalDescription(this.signalingState);
       this.secureManager.rollbackStagedIceRestart();
-      await this.negotiation.rollback();
-      this.assertOpenAfterYield();
-      await this.activation.cleanupInitialProvisional();
+      await this.rollbackNegotiation();
       this.assertOpenAfterYield();
       this.setSignalingState("stable");
       this.negotiationNeed.discardPendingOffer();
@@ -1816,9 +1840,7 @@ export class RTCPeerConnection extends EventTarget {
           this.signalingState,
         );
         this.secureManager.rollbackStagedIceRestart();
-        await this.negotiation.rollback();
-        this.assertOpenAfterYield();
-        await this.activation.cleanupInitialProvisional();
+        await this.rollbackNegotiation();
         this.assertOpenAfterYield();
         this.setSignalingState("stable");
         // A "stable" handler may close the connection.
@@ -1911,7 +1933,7 @@ export class RTCPeerConnection extends EventTarget {
           this.transceiverManager.prepareTransceiverSend(transceiver);
         }
       }
-      this.commitAnsweredCodecs();
+      this.commitAnsweredCodecs(description);
     }
     if (
       description.type === "pranswer" &&
@@ -1939,7 +1961,7 @@ export class RTCPeerConnection extends EventTarget {
       (description.type === "answer" || description.type === "pranswer") &&
       !this.sdpManager.currentRemoteDescription
     ) {
-      this.commitAnsweredCodecs();
+      this.commitAnsweredCodecs(description);
     }
     for (const transceiver of resolveAfterAnswer) {
       transceiver.codecPreferencesNeedResolution = true;
@@ -2078,6 +2100,9 @@ export class RTCPeerConnection extends EventTarget {
       this.negotiation.settle();
       this.setSignalingState("have-local-pranswer");
     }
+    // The description decides which transports count (`isIdle`,
+    // `isProposedLocally`).
+    this.secureManager.updateIceConnectionState();
     // A signalingstatechange handler may close the connection.
     this.assertOpenAfterYield();
     // W3C: track events fire after signalingstatechange. An answer's commit
@@ -2222,7 +2247,7 @@ export class RTCPeerConnection extends EventTarget {
    * preference, the remote offer or the payload types it uses). Pending
    * descriptions only added receive keys; the commit replaces the tables.
    */
-  private commitAnsweredCodecs() {
+  private commitAnsweredCodecs(answer: SessionDescription) {
     for (const transceiver of this.transceiverManager.getTransceivers()) {
       if (
         !transceiver.mid ||
@@ -2237,7 +2262,12 @@ export class RTCPeerConnection extends EventTarget {
         (media) => media.rtp.muxId === transceiver.mid && media.port !== 0,
       );
       if (remoteMedia && ["audio", "video"].includes(remoteMedia.kind)) {
-        this.transceiverManager.commitAnswerCodecs(transceiver, remoteMedia);
+        this.transceiverManager.commitAnswerCodecs(
+          transceiver,
+          remoteMedia,
+          answer.media.find((media) => media.rtp.muxId === transceiver.mid)
+            ?.direction,
+        );
       }
     }
   }
@@ -2326,9 +2356,7 @@ export class RTCPeerConnection extends EventTarget {
             this.signalingState,
           );
           this.secureManager.rollbackStagedIceRestart();
-          await this.negotiation.rollback();
-          this.assertOpenAfterYield();
-          await this.activation.cleanupInitialProvisional();
+          await this.rollbackNegotiation();
           this.assertOpenAfterYield();
           this.setSignalingState("stable");
           this.negotiationNeed.discardPendingOffer();
@@ -2408,9 +2436,7 @@ export class RTCPeerConnection extends EventTarget {
           );
           this.sdpManager.rollbackLocalDescription(this.signalingState);
           this.secureManager.rollbackStagedIceRestart();
-          await this.negotiation.rollback();
-          this.assertOpenAfterYield();
-          await this.activation.cleanupInitialProvisional();
+          await this.rollbackNegotiation();
           this.assertOpenAfterYield();
           this.negotiationNeed.discardPendingOffer();
           this.negotiationNeed.recheck = true;
@@ -2548,8 +2574,8 @@ export class RTCPeerConnection extends EventTarget {
           if (this.isClosed) throw error;
           if (openedHere) {
             this.secureManager.rollbackStagedIceRestart();
-            await this.negotiation.rollback();
-            await this.activation.cleanupInitialProvisional();
+            await this.rollbackNegotiation();
+            if (this.isClosed) throw error;
             if (this.signalingState !== "stable")
               this.setSignalingState("stable");
           } else {
@@ -2579,6 +2605,10 @@ export class RTCPeerConnection extends EventTarget {
           );
           this.negotiation.settle();
           this.setSignalingState("have-remote-pranswer");
+        }
+        // The answer decides which transports count (`isIdle`).
+        if (remoteSdp.type !== "offer") {
+          this.secureManager.updateIceConnectionState();
         }
         // A signalingstatechange handler may close the connection; otherwise
         // the description's track events fire now (W3C: after

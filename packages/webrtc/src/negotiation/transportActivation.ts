@@ -69,17 +69,23 @@ export class TransportActivation {
   /** Retire a first negotiation's provisional connection without losing app objects. */
   async cleanupInitialProvisional() {
     if (this.sdp.currentLocalDescription || this.sdp.currentRemoteDescription) {
+      // The transports the rolled-back proposal added no longer count.
+      this.secure.updateIceConnectionState();
       return;
     }
     this.connectEpoch++;
     const transports = [...this.secure.dtlsTransports];
-    // A transport the rolled-back proposal connected, or only gave remote
-    // credentials and candidates, is replaced: nothing of it stays live.
+    // A transport the rolled-back proposal connected, only gave remote
+    // credentials and candidates, or only gathered is replaced: nothing of it
+    // stays live, and the next description gathers and announces its own
+    // candidates and their end.
+    // Test: tests/transport/iceConnectionStateNegotiation.test.ts "a description applied after a rollback announces its candidates and their end again (%s)"
     if (
       transports.some(
         (dtls) =>
           dtls.state !== "new" ||
           !["new", "closed"].includes(dtls.iceTransport.state) ||
+          dtls.iceTransport.gatheringState !== "new" ||
           !!dtls.iceTransport.getRemoteParameters(),
       )
     ) {
@@ -296,6 +302,8 @@ export class TransportActivation {
         ) {
           return progressed;
         }
+        // The offer gave it remote parameters, but the answer rejected it.
+        if (this.secure.isIdle(dtlsTransport)) return progressed;
         // The ICE generation awaited below may end meanwhile (restart(),
         // resetRemoteGeneration()) or the transport retire (renegotiation,
         // close()): its outcome then changes no state, whether it failed,
