@@ -12,6 +12,8 @@
  *   receptionReport     tests/pbt/receptionReport/receptionReportProperty.test.ts
  *                       (report blocks of RR / SR, signed 24-bit cumulative loss)
  *   srtp                tests/pbt/srtp/srtpProperty.test.ts
+ *   srtpRollover        tests/pbt/srtpRollover/rolloverProperty.test.ts
+ *                       (jumps and wraps against the packet indexes really sent)
  *
  *   npm run pbt:deep -- --seeds 2000
  */
@@ -50,6 +52,10 @@ const config: DeepSearchConfig = {
     srtp: {
       file: "tests/pbt/srtp/srtpProperty.test.ts",
       prefix: "WERIFT_RTP_SRTP",
+    },
+    srtpRollover: {
+      file: "tests/pbt/srtpRollover/rolloverProperty.test.ts",
+      prefix: "WERIFT_RTP_ROLLOVER",
     },
   },
 };

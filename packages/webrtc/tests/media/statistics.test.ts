@@ -320,6 +320,24 @@ describe("packages/webrtc/src/media/statics.ts", () => {
     },
   );
 
+  test("reception continues over the next wrap after a long jump in the first cycle", () => {
+    // Arrange: 0 から 100 を受信し、101 から 39,999 を失って 40000 が届く
+    const counter = new StreamStatistics(8000);
+    const receive = srtpReceiver(counter);
+    receive(createRtpPackets(101, 0));
+    receive(createRtpPackets(1, 40000), 3, [20000]);
+
+    // Act: 一周して 2 周目の 9 まで失わずに受信する
+    const rejected = receive(createRtpPackets(25_545, 40001), 3.02);
+
+    // Assert: 折り返した後も SRTP が 1 つも捨てず、損失も増えない
+    expect(rejected).toEqual([]);
+    expect(counter.takeReceptionReport()).toMatchObject({
+      packetsLost: 0,
+      highestSequence: 0x10000 + 9,
+    });
+  });
+
   test.each([
     [20000, 15000],
     [30000, 10000],
