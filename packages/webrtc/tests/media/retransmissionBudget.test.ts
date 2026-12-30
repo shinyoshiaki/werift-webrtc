@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   RTCPeerConnection,
   type RTCRtpSender,
+  RTP_EXTENSION_URI,
   type RtpHeader,
 } from "../../src";
 import { OutgoingQueue } from "../../src/media/sender/outgoingQueue";
@@ -84,7 +85,7 @@ describe("RetransmissionBudget", () => {
     // Arrange
     const budget = new RetransmissionBudget(options);
 
-    // Act
+    // Act: 推定値を渡して上限を求める
     const { limitBps } = budget.getStats(estimate);
 
     // Assert: 表どおりの上限 (undefined は無制限)
@@ -330,7 +331,7 @@ describe("OutgoingQueue の優先順位", () => {
   }
 
   test("優先する種別を先に出し、それぞれの中の順序は変えない", async () => {
-    // Act
+    // Act: 同じ列を、メディア優先・再送優先・指定なしのキューに流す
     const kinds = ["rtx", "media", "rtx", "media", "padding"] as const;
     const mediaFirst = await drain("media", [...kinds]);
     const rtxFirst = await drain("rtx", [...kinds]);
@@ -637,7 +638,6 @@ describe("RTCRtpSender retransmissionBudget", () => {
     await vi.waitFor(
       () => {
         // ペーシングも止めた時計を見るので、残る 4 個が流れる分だけ少しずつ進める
-        // (進めすぎるとキューの滞留上限 500 ms で捨てられる)
         clock.advance(10);
         expect(budgetStateOf(sender).outstanding).toBe(0);
       },
@@ -683,6 +683,74 @@ describe("RTCRtpSender retransmissionBudget", () => {
       droppedPackets: 0,
       expiredPackets: 4,
     });
+  });
+
+  describe("再交渉で送れなくなった待機中の再送", () => {
+    const h264 = renegotiationCases(true).cases.find(
+      ({ name }) => name === "H.264 に切替",
+    )!.codecs;
+    const applyH264 = (sender: RTCRtpSender) =>
+      sender.prepareSend({
+        codecs: h264,
+        // TWCC がないとペーシングを通らず、最初の再送がすぐ書き込み中になる
+        headerExtensions: [{ id: 3, uri: RTP_EXTENSION_URI.transportWideCC }],
+        muxId: "0",
+      });
+
+    test.each([
+      { priority: undefined, change: "再交渉" },
+      { priority: "media", change: "再交渉" },
+      { priority: undefined, change: "rollback" },
+      { priority: "media", change: "rollback" },
+    ] as const)(
+      "$change (priority: $priority) すぐにキューと予算から外れ、新しい形式のメディアと再送を待たせない",
+      async ({ priority, change }) => {
+        // Arrange: 容量 5000 B、ペーシング 100 kbps (1 個 約 96 ms)。4 個の再送を待たせる
+        const { sender, estimator, writes } = await arrange({
+          paced: true,
+          estimateBps: 600_000,
+          retransmissionBudget: { maxBitrateBps: 80_000, priority },
+        });
+        const baseline = sender.snapshotSendParams();
+        if (change === "rollback") applyH264(sender);
+        estimator.pacingBps = 50_000_000;
+        await sendMediaRange(sender, 0, 4, 1168);
+        // ペーサーの余りを捨て、最初の再送から待たせる
+        (sender as unknown as { pacer: { reset(): void } }).pacer.reset();
+        estimator.pacingBps = 100_000;
+        nack(sender, [0, 1, 2, 3]);
+        expect(budgetStateOf(sender).outstanding).toBeGreaterThan(4000);
+        writes.length = 0;
+
+        // Act: 送信形式を変える
+        if (change === "rollback") sender.restoreSendParams(baseline);
+        else applyH264(sender);
+
+        // Assert: 同じターンのうちに、キューにも予算にも残らない
+        expect(budgetStateOf(sender).outstanding).toBe(0);
+        expect(sender.getSendQueueStats().packets).toBe(0);
+        expect(sender.getRetransmissionBudgetStats()).toMatchObject({
+          discardedPackets: 4,
+          droppedPackets: 0,
+          expiredPackets: 0,
+        });
+
+        // Act: 新しい形式のメディアを送り、すぐに NACK する
+        const startedAt = performance.now();
+        await sendMediaRange(sender, 4, 1, 1168);
+        const waitedMs = performance.now() - startedAt;
+        nack(sender, [4]);
+        await vi.waitFor(() => expect(writes).toHaveLength(2), {
+          timeout: 4000,
+        });
+
+        // Assert: 待つのはペーシング待ちだった 1 個が抜けるまで (最長 100 ms) と自分の分だけで、
+        // 再送は断られずに書かれる
+        expect(waitedMs).toBeLessThan(400);
+        expect(writes.map(({ kind }) => kind)).toEqual(["media", "rtx"]);
+        expect(sender.getRetransmissionBudgetStats().droppedPackets).toBe(0);
+      },
+    );
   });
 
   test("maxPacketAgeMs: 期限を過ぎた再送は NACK 時・キュー待ち後・ペーシング待ち後のどこでも書き込まれない", async () => {
@@ -777,10 +845,14 @@ describe("RTCRtpSender retransmissionBudget", () => {
           sender.setBandwidthEstimator(new FixedEstimator(0, { paced: true })),
       },
       {
-        name: "キュー上限での破棄",
+        name: "キューのメモリ保護の上限での破棄",
         paced: true,
         fail: async ({ sender }) => {
+          (
+            sender as unknown as { outgoing: { maxBytes: number } }
+          ).outgoing.maxBytes = 10_000;
           for (let i = 0; i < 60; i++) void sender.sendRtp(mediaPacket(10 + i));
+          expect(sender.getSendQueueStats().overflowPackets).toBeGreaterThan(0);
           await setTimeout(0);
           // ペーシング待ちの 1 個はソース切替で放す
           sender.replaceRTP({ sequenceNumber: 9000, timestamp: 0 });

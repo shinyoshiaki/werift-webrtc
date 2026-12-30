@@ -319,6 +319,29 @@ describe("RTCRtpSender の送信キュー", () => {
     expect(sender.targetBitrate).toBe(300_000);
   });
 
+  test("onAvailableBitrate のリスナーが読む targetBitrate は新しく、リスナーが例外を投げても onTargetBitrate は 1 回出る", async () => {
+    // Arrange: 推定 300 kbps。推定値のリスナーは目標値を読んでから例外を投げる
+    const { sender, estimator } = await arrange();
+    const targets = recordTargets(sender);
+    const seen: number[] = [];
+    sender.onAvailableBitrate.subscribe(() => {
+      seen.push(sender.targetBitrate);
+      throw new Error("listener");
+    });
+
+    // Act: 推定が 200 kbps に下がる
+    try {
+      estimator.set(200_000);
+    } catch {
+      // 例外の伝わり方は Event の既定のまま
+    }
+
+    // Assert: リスナーの中でも後でも新しい値で、通知は 1 回
+    expect(seen).toEqual([200_000]);
+    expect(targets).toEqual([200_000]);
+    expect(sender.targetBitrate).toBe(200_000);
+  });
+
   test("停止した後は、待っていた分が消えても目標を通知しない", async () => {
     // Arrange
     const { sender, dtls } = await arrange();

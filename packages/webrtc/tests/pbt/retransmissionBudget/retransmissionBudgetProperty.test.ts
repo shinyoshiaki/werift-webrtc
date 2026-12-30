@@ -315,6 +315,8 @@ describe("retransmission budget property", propertyOptions(), () => {
     revoked: 0,
     stalledOver500Ms: 0,
     nackWhileExpiredWaits: 0,
+    renegotiatedWhileWaiting: 0,
+    rolledBackWhileWaiting: 0,
   };
   const cleanups: (() => void)[] = [];
   afterEach(() => {
@@ -359,6 +361,19 @@ describe("retransmission budget property", propertyOptions(), () => {
         renegotiation.cases.find((c) => c.name === "H.264 に切替")!.codecs,
       ];
       let format = 0;
+      let baseline: ReturnType<RTCRtpSender["snapshotSendParams"]> | undefined;
+      const waitingRtx = () => {
+        const internal = sender as unknown as {
+          waitingRetransmissions: Set<unknown>;
+          outgoing: { queue: { kind: string }[] };
+        };
+        return {
+          tracked: internal.waitingRetransmissions.size,
+          queued: internal.outgoing.queue.filter(({ kind }) => kind === "rtx")
+            .length,
+          reserved: state.waiting.length,
+        };
+      };
       let paced = script.paced;
       let estimator = new FixedEstimator(script.estimate, {
         paced,
@@ -528,6 +543,10 @@ describe("retransmission budget property", propertyOptions(), () => {
           inputSeq = step.seq;
           sender.replaceRTP({ sequenceNumber: step.seq, timestamp: 0 });
         } else if (step.type === "renegotiate") {
+          if (waitingRtx().tracked > 0) {
+            senderCoverage.renegotiatedWhileWaiting++;
+          }
+          baseline = sender.snapshotSendParams();
           format = 1 - format;
           sender.prepareSend({
             codecs: formats[format],
@@ -539,6 +558,17 @@ describe("retransmission budget property", propertyOptions(), () => {
             ],
             muxId: "0",
           });
+          // Assert: 旧形式の再送は書けないので、キューにも予算にもすぐ残らない
+          expect(waitingRtx()).toEqual({ tracked: 0, queued: 0, reserved: 0 });
+        } else if (step.type === "rollback") {
+          if (!baseline) continue;
+          if (waitingRtx().tracked > 0) senderCoverage.rolledBackWhileWaiting++;
+          // Act: 直前の再交渉を取り消す
+          sender.restoreSendParams(baseline);
+          baseline = undefined;
+          format = 1 - format;
+          // Assert: 取り消した形式の再送も残らない
+          expect(waitingRtx()).toEqual({ tracked: 0, queued: 0, reserved: 0 });
         } else {
           await advance(clock, step.ms);
           const oldest = (
@@ -589,7 +619,7 @@ describe("retransmission budget property", propertyOptions(), () => {
   }
 
   test.skipIf(seedSelected)(
-    "sender coverage: RTX あり・なし、キュー経路・直接経路、無制限の期間、拒否・期限切れ・書き込み失敗・破棄・取り消し・500 ms 超の滞留・期限切れが待つ間の NACK を踏む",
+    "sender coverage: RTX あり・なし、キュー経路・直接経路、無制限の期間、拒否・期限切れ・書き込み失敗・破棄・取り消し・500 ms 超の滞留・期限切れが待つ間の NACK・再送が待つ間の再交渉と rollback を踏む",
     () => {
       // Assert: 各分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(senderCoverage)) {

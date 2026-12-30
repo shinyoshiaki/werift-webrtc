@@ -103,7 +103,8 @@ type RetransmissionHistoryOptions = {
    - 既定は、両方を同じ条件で測って決めた (5.6)。
 3. キューの個数・時間による破棄は廃止した (7 章)。残るのはメモリ保護の上限だけで、超えたら待機中のものをすべて捨てて通知する。
 4. `maxPacketAgeMs` は、NACK 受信時、キューからの取り出し時、ペーシング待ちの直後 (書き込み直前) に確認する。待機中に期限が切れた再送は、次の NACK 受信時、推定の変化時、キューへの投入時に取り除き、予算を返す。
-5. 上限が下がったら、新しい容量を超える待機中の再送を新しい側から取り消す (予算超過として数える)。書き込みを始めたものは取り消さない。
+5. 送信コーデックなどの送信形式が変わったら (rollback を含む)、書けなくなった待機中の再送を、その場でキューと予算から外す。ペーシング待ちの 1 個も、書かずに最長 100 ms で抜ける。
+6. 上限が下がったら、新しい容量を超える待機中の再送を新しい側から取り消す (予算超過として数える)。書き込みを始めたものは取り消さない。
 
 専用の「混雑フラグ」は設けない。混雑中の再送は 1 の上限と 4 の期限で抑える。`maxPacketAgeMs` は単独でも使え、その場合は送信順を変えない。
 
@@ -189,6 +190,7 @@ type RetransmissionHistoryOptions = {
 - [x] `priority: "retransmission"` でも、割合だけの指定で推定がない間は到着順のまま。推定の有無が変わると、待機中の項目の順もそれに従う。
 - [x] 期限切れの再送は、キュー待ちやペーシング待ちの後でも書き込まれない。
 - [x] 書き込み失敗、size 0、キュー破棄、ソース切替、再交渉、停止で予約が 1 回だけ返却される。返却で容量を超えない。
+- [x] 再交渉・rollback で送れなくなった待機中の再送は、同じターンのうちにキューと予算から外れ、新しい形式のメディアと再送を妨げない。
 - [x] 極端に低い推定値でも、時間が経てば 1 パケットは再送できる。
 
 ### 5.2 テスト
@@ -557,6 +559,7 @@ GCC の送信キューだけが対象。lightweight / disabled にはキュー�
 - [x] 330 kbps のペースで 30 kB (25 個) を一度に送ると、全部が順番どおりに、加速せずに届く。
 - [x] ペースに収まらない量でも捨てず、平均の待ちが `maxQueueTimeMs` 以内に収まる。
 - [x] 滞留すると同じターンに 1 回だけ `onTargetBitrate` が下がり、流れたら推定値に戻る。`onAvailableBitrate` は発火しない。
+- [x] `onAvailableBitrate` のリスナーが読む `targetBitrate` は更新済みの値で、リスナーが例外を投げても `onTargetBitrate` は出る。
 - [x] 待機中の再送は NACK が繰り返されても 1 個だけで、書いた後の NACK には再び応じる。
 - [x] メモリ保護の上限を超えると 1 回通知し、その後の送信と再送は続く。
 - [x] lightweight では再送の数もキューの統計も変わらず、`targetBitrate` は推定値と同じ。
@@ -601,5 +604,7 @@ werift どうし、遅延 片道 40 ms、1% ランダム損失、シード 1..12
 ### 7.6 検証の状況
 
 - 実施済み (すべて成功): `npm run type`、`packages/webrtc` のテスト (全体の実行で旧動作を固定していた 1 件が失敗し、期待値を新動作に直して `tests/media` を再実行)、`sans-io:check`、`test:sans-io`、`native:check`、`sans-io:scriptc`、`test:interop-develop`、`test:types --workspace import-test`、`pbt:deep` (sender, bwe, twcc, simulcastRtx, retransmissionHistory, retransmissionBudget, outgoingQueue, sendQueue)、`simulations/` の GCC の条件。
+- 再交渉・rollback で待機中の再送をすぐ外す変更と、`onAvailableBitrate` より先に `targetBitrate` を更新する変更の後: `npm run type`、`sans-io:check`、`packages/webrtc` の全テスト、`pbt:deep` (sender, retransmissionHistory, retransmissionBudget, outgoingQueue, sendQueue) が成功。追加したテストは、変更前の `rtpSender.ts` では失敗する。
+- `pbt:deep` の `leak` は 300 シード中 10 個 (20, 44, 57, 88, 113, 175, 266, 270, 287, 291) が `assertNoOrphanTransports` で失敗する。分岐元の `develop` (`a0573c733`) でも同じ 10 個が同じ場所で失敗するため、このチケットの変更によるものではない。
 - 未実施: `e2e` の Chrome シミュレーションとブラウザ E2E、`packages/webrtc` 以外のパッケージの単体テスト (`src` の変更なし)、lightweight の再送予算シミュレーションの測り直し (経路の変更なし)。
 - `doc:check` は未コミットの差分があると失敗するため、生成し直しても文書が変わらないことで代えた。

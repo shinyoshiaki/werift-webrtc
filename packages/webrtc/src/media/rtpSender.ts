@@ -394,6 +394,8 @@ export class RTCRtpSender {
    */
   private readonly outgoing: OutgoingQueue;
   private readonly queueTarget = new SendQueueTarget();
+  /** The last value {@link onTargetBitrate} fired; 0 again without an estimate. */
+  private notifiedTargetBps = 0;
   /** A refresh of {@link queueTarget} is due at the end of this turn. */
   private queueTargetScheduled = false;
   /**
@@ -565,8 +567,13 @@ export class RTCRtpSender {
       {
         onAvailableBitrate: (bps) => {
           this.syncRetransmissionBudget();
-          this.onAvailableBitrate.execute(bps);
-          this.refreshTargetBitrate();
+          // リスナーが読む targetBitrate を先に新しくし、リスナーが例外を投げても通知する
+          this.updateTargetBitrate();
+          try {
+            this.onAvailableBitrate.execute(bps);
+          } finally {
+            this.notifyTargetBitrate();
+          }
         },
         onProbeClusterConfig: (cfg) => {
           this.onProbeClusterConfig.execute(cfg);
@@ -699,14 +706,25 @@ export class RTCRtpSender {
   }
 
   private refreshTargetBitrate(): void {
+    this.updateTargetBitrate();
+    this.notifyTargetBitrate();
+  }
+
+  private updateTargetBitrate(): void {
     if (this.stopped) return;
-    const changed = this.queueTarget.update(
+    this.queueTarget.update(
       this.bwe.estimator.availableBitrate,
       this.outgoing.queuedBytes,
       this.pacingBitrateBps,
     );
+    if (this.queueTarget.bitrateBps === 0) this.notifiedTargetBps = 0;
+  }
+
+  private notifyTargetBitrate(): void {
     const { bitrateBps } = this.queueTarget;
-    if (changed && bitrateBps > 0) this.onTargetBitrate.execute(bitrateBps);
+    if (this.stopped || bitrateBps === this.notifiedTargetBps) return;
+    this.notifiedTargetBps = bitrateBps;
+    this.onTargetBitrate.execute(bitrateBps);
   }
 
   /** Werift extension: the last value of {@link onTargetBitrate}; 0 without an estimate. */
@@ -736,8 +754,9 @@ export class RTCRtpSender {
   }
 
   /**
-   * Take the expired and revoked retransmissions out of the send queue. Their
-   * bytes return to the budget here, not when the queue would reach them.
+   * Take the retransmissions that will not be written (expired, revoked, or
+   * of a replaced send format) out of the send queue. Their bytes return to
+   * the budget here, not when the queue would reach them.
    */
   private dropCancelledRetransmissions(): void {
     let dropped = false;
@@ -854,6 +873,7 @@ export class RTCRtpSender {
     this.sendFormatCommitted = snapshot.sendFormatCommitted;
     if (formatChanged) {
       this.retransmissionHistory.clear();
+      this.dropCancelledRetransmissions();
     }
   }
 
@@ -873,6 +893,8 @@ export class RTCRtpSender {
     this.sendFormatKey = key;
     this.sendFormatEpoch = ++this.sendFormatEpochHighWater;
     this.retransmissionHistory.clear();
+    // 書かれない再送が、新しい形式のメディアと再送を待たせないようにする
+    this.dropCancelledRetransmissions();
   }
 
   private currentSendFormatKey() {
@@ -2022,7 +2044,13 @@ export class RTCRtpSender {
       let finished = false;
       const waiting: WaitingRetransmission = {
         isCancelled: () => {
-          if (finished || reservation?.revoked) return true;
+          if (
+            finished ||
+            reservation?.revoked ||
+            sendFormatEpoch !== this.sendFormatEpoch
+          ) {
+            return true;
+          }
           expired ||= budget.isExpired(firstSentAtMs, performance.now());
           return expired;
         },

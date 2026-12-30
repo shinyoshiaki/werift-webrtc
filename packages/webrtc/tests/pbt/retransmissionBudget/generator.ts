@@ -102,6 +102,8 @@ export type BudgetSenderStep =
   | { type: "switch"; seq: number }
   /** Toggle between two codecs (another send format). */
   | { type: "renegotiate" }
+  /** Return to the send parameters before the last `renegotiate`. */
+  | { type: "rollback" }
   | { type: "advance"; ms: number };
 
 /**
@@ -160,6 +162,15 @@ export function randomBudgetSenderScript(rng: SeededRandom, length: number) {
       steps.push({ type: "switch", seq: rng.int(0, 0x10000) });
     } else if (r < 0.85) {
       steps.push({ type: "renegotiate" });
+      if (rng.chance(0.5)) {
+        // 新しい形式で送ったパケットの再送が待つ間に取り消す (履歴は再交渉で空になる)
+        steps.push(
+          { type: "send", count: rng.int(2, 6), payloadBytes: 600 },
+          { type: "advance", ms: rng.int(50, 300) },
+          { type: "nack", backs: [0, 1, 2, 3, 4, 5] },
+          { type: "rollback" },
+        );
+      }
     } else {
       steps.push({
         type: "advance",
