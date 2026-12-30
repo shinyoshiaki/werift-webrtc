@@ -2,23 +2,28 @@
 ide:
   viewer: review-document
   version: 1
-  title: "NACK 再送の送信側予算（c954e396）"
+  title: "NACK 再送の予算と GCC 送信キュー（c954e396）"
   dock: right
-  baseCommit: "b9c4b6271b56267d0637cc3b6836d0b40736c64c"
+  baseCommit: "a0573c73377dcabb0a7392d1dbf4929941946a03"
   lineBase:
-    ".": "67e05b42dfd629caef9576c9d5a123918a8b2782"
+    ".": "ac9ced5efd8182cc2a8049c161e188f252060826"
 ---
-# NACK 再送に送信側の予算を設ける（チケット c954e396）
+# NACK 再送の予算と、捨てない GCC 送信キュー（チケット c954e396）
 
 ## 概要
 
-NACK 再送が新規メディアを押し出さないように、sender ごとの任意の上限を `werift` に追加した変更です。上限を超える再送は NACK の受信時に断ります。上限があるときに GCC の送信キューから先に出すものは `priority` で選べ、**既定は再送優先**です。上限を指定しなければ、送信順も再送量も従来どおりです。
+`werift` の送信側に、2 つの変更を入れます。
 
-対象は `b9c4b6271`（`develop` との分岐点）から `67e05b42d` までです。途中で取り込んだ `develop` の変更は説明の対象外です。読み手に判断してほしい点は次の 3 つです。
+1. **NACK 再送の予算（任意、既定は無効）。** 再送が新規メディアを押し出さないように、sender ごとに上限を設けます。
+2. **GCC の送信キューがメディアを捨てない（既定動作の変更、追加要件）。** 旧キューは 48 個か 500 ms を超えた映像を捨てていました。今は捨てずに、エンコーダへ早く知らせ、それでも長く待たせそうなら送信を速めます。
 
-- **`priority` の追加と既定の変更は、まだレビューされていません。** 最終の承認は、その前の `f4b681849` に対するものです。チケットの状態は `approved` のままです。
-- **予算は回復率を上げる機能ではありません。** 再送間隔の指定だけでも、期限内に復号できる割合は同程度でした。予算が加えるのは再送量の上限です。
-- **既定を再送優先にした根拠は、werift 同士のシミュレーションです。** Chrome 受信では優劣を確認できていません（「リスク」を参照）。
+lightweight と disabled には送信キューがないため、2 の影響を受けません。
+
+対象は `a0573c733`（`develop` との分岐点）から `ac9ced5ef` までです。読み手に判断してほしい点は次の 3 つです。
+
+- **2 は、設定しなくても GCC 利用者の動作を変えます。** 推定値を超えて送り続けるアプリは、パケットを失う代わりに送出遅延が増えます（「リスク」を参照）。
+- **最後の承認より後の変更は、レビューされていません。** 承認は `f4b681849` に対するもので、`priority` と送信キューの変更を含みません。チケットの状態は `pending` に戻っています。
+- **効果は werift 同士のシミュレーションでだけ測りました。** 送信キューの変更は、Chrome 受信でも実回線でも未確認です。
 
 ## 追加した公開 API
 
@@ -30,8 +35,12 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 | `retransmissionBudget.priority` | 上限があるとき GCC のキューから先に出すもの。`"retransmission"`（既定）か `"media"` |
 | `retransmissionHistory.minRetransmitIntervalRtt` | 同一パケットの再送間隔（RTT の倍数） |
 | `sender.getRetransmissionBudgetStats()` | 許可・超過・期限切れ・その他の件数と、現在の上限 |
+| `sendQueue.maxQueueTimeMs` | GCC のキューで待つ平均時間の上限。既定は映像 2000 ms、音声 200 ms（音声は 200 まで） |
+| `sender.onTargetBitrate` / `targetBitrate` | エンコーダに設定するビットレート（bps） |
+| `sender.getSendQueueStats()` | 待機中の個数・バイト数・最古の待ち時間・流し切る時間と、あふれた量 |
+| `sender.onSendQueueOverflow` | メモリ保護の上限で捨てた個数とバイト数 |
 
-[packages/webrtc/src/media/rtpSender.ts:144](review-diff:packages/webrtc/src/media/rtpSender.ts:171) に sender のオプション、[packages/webrtc/src/api/peerConfig.ts:528](review-diff:packages/webrtc/src/api/peerConfig.ts:635) に `PeerConfig`、[packages/webrtc/src/transceiverManager.ts:589](review-diff:packages/webrtc/src/transceiverManager.ts:669) に配線があります。`PeerConfig` の値は複製し、`setConfiguration()` の変更は以後に作る sender にだけ効きます。
+sender のオプションは [packages/webrtc/src/media/rtpSender.ts:240](review-diff:packages/webrtc/src/media/rtpSender.ts:240) と [packages/webrtc/src/media/rtpSender.ts:245](review-diff:packages/webrtc/src/media/rtpSender.ts:245)、`PeerConfig` は [packages/webrtc/src/api/peerConfig.ts:665](review-diff:packages/webrtc/src/api/peerConfig.ts:665) と [packages/webrtc/src/api/peerConfig.ts:674](review-diff:packages/webrtc/src/api/peerConfig.ts:674)、配線は [packages/webrtc/src/transceiverManager.ts:669](review-diff:packages/webrtc/src/transceiverManager.ts:669) です。`PeerConfig` の値は複製し、`setConfiguration()` の変更は以後に作る sender にだけ効きます。
 
 ## 全体マップ
 
@@ -46,32 +55,32 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 720 250" role="img" aria-label="変更の全体マップ">
+<svg class="flow" viewBox="0 0 720 268" role="img" aria-label="変更の全体マップ">
 <defs><marker id="m0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker></defs>
-<g class="box"><rect x="10" y="10" width="200" height="44" rx="6"/><text x="18" y="28">PeerConfig / options</text><text x="18" y="45">第1章 上限の指定</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1779" tabindex="0"><rect x="260" y="10" width="200" height="44" rx="6"/><text x="268" y="28">RTCRtpSender</text><text x="268" y="45">第1章 retransmit()</text></g>
+<g class="box"><rect x="10" y="10" width="200" height="44" rx="6"/><text x="18" y="28">PeerConfig / options</text><text x="18" y="45">上限とキューの指定</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1969" tabindex="0"><rect x="260" y="10" width="200" height="44" rx="6"/><text x="268" y="28">RTCRtpSender</text><text x="268" y="45">第1章 retransmit()</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193" tabindex="0"><rect x="510" y="10" width="200" height="44" rx="6"/><text x="518" y="28">RetransmissionBudget</text><text x="518" y="45">第1章 新規モジュール</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:203" tabindex="0"><rect x="10" y="100" width="200" height="44" rx="6"/><text x="18" y="118">RetransmissionHistory</text><text x="18" y="135">第4章 再送間隔</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:149" tabindex="0"><rect x="260" y="100" width="200" height="44" rx="6"/><text x="268" y="118">OutgoingQueue</text><text x="268" y="135">第2章 送る順と破棄順</text></g>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1831" tabindex="0"><rect x="510" y="100" width="200" height="44" rx="6"/><text x="518" y="118">isCancelled / finish</text><text x="518" y="135">第3章 期限と取り消し</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/senderStats.ts:149" tabindex="0"><rect x="10" y="170" width="200" height="44" rx="6"/><text x="18" y="188">SenderStatistics</text><text x="18" y="205">第4章 経路の RTT</text></g>
-<g class="box"><rect x="260" y="170" width="200" height="44" rx="6"/><text x="268" y="188">DTLS 書き込み</text><text x="268" y="205">全章の終点</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:207" tabindex="0"><rect x="10" y="100" width="200" height="44" rx="6"/><text x="18" y="118">RetransmissionHistory</text><text x="18" y="135">第4章 再送間隔</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:131" tabindex="0"><rect x="260" y="100" width="200" height="44" rx="6"/><text x="268" y="118">OutgoingQueue</text><text x="268" y="135">第2・5章 順序と滞留</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:2023" tabindex="0"><rect x="510" y="100" width="200" height="44" rx="6"/><text x="518" y="118">isCancelled / finish</text><text x="518" y="135">第3章 期限と取り消し</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/senderStats.ts:149" tabindex="0"><rect x="10" y="190" width="200" height="44" rx="6"/><text x="18" y="208">SenderStatistics</text><text x="18" y="225">第4章 経路の RTT</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/sendPacer.ts:32" tabindex="0"><rect x="260" y="190" width="200" height="44" rx="6"/><text x="268" y="208">MediaPacer</text><text x="268" y="225">第5章 送る速さ</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/sendQueueTarget.ts:41" tabindex="0"><rect x="510" y="190" width="200" height="44" rx="6"/><text x="518" y="208">SendQueueTarget</text><text x="518" y="225">第6章 目標値の通知</text></g>
 <path class="same" d="M210 32H260" marker-end="url(#m0)"/>
 <path class="added" d="M460 32H510" marker-end="url(#m0)"/>
 <path class="same" d="M290 54L150 100" marker-end="url(#m0)"/>
 <path class="same" d="M360 54V100" marker-end="url(#m0)"/>
 <path class="added" d="M430 54L570 100" marker-end="url(#m0)"/>
-<path class="added" d="M110 170V144" marker-end="url(#m0)"/>
-<path class="same" d="M360 144V170" marker-end="url(#m0)"/>
-<line class="same" x1="10" y1="238" x2="34" y2="238"/>
-<text x="40" y="242">変わらない</text>
-<line class="removed" x1="140" y1="238" x2="164" y2="238"/>
-<text x="170" y="242">消えた経路</text>
-<line class="added" x1="270" y1="238" x2="294" y2="238"/>
-<text x="300" y="242">足した経路・緑枠は新規</text>
+<path class="added" d="M110 190V144" marker-end="url(#m0)"/>
+<path class="same" d="M360 144V190" marker-end="url(#m0)"/>
+<path class="added" d="M440 144L560 190" marker-end="url(#m0)"/>
+<line class="same" x1="10" y1="256" x2="34" y2="256"/>
+<text x="40" y="260">変わらない</text>
+<line class="added" x1="270" y1="256" x2="294" y2="256"/>
+<text x="300" y="260">足した経路・緑枠は新規</text>
 </svg>
 
-[packages/webrtc/src/media/rtpSender.ts:1576](review-diff:packages/webrtc/src/media/rtpSender.ts:1779) / [packages/webrtc/src/media/sender/retransmissionBudget.ts:165](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193) / [packages/webrtc/src/media/sender/retransmissionHistory.ts:203](review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:203) / [packages/webrtc/src/media/sender/outgoingQueue.ts:145](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:149) / [packages/webrtc/src/media/rtpSender.ts:1628](review-diff:packages/webrtc/src/media/rtpSender.ts:1831) / [packages/webrtc/src/media/sender/senderStats.ts:149](review-diff:packages/webrtc/src/media/sender/senderStats.ts:149)
+[packages/webrtc/src/media/rtpSender.ts:1969](review-diff:packages/webrtc/src/media/rtpSender.ts:1969) / [packages/webrtc/src/media/sender/retransmissionBudget.ts:193](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193) / [packages/webrtc/src/media/sender/retransmissionHistory.ts:207](review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:207) / [packages/webrtc/src/media/sender/outgoingQueue.ts:131](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:131) / [packages/webrtc/src/media/rtpSender.ts:2023](review-diff:packages/webrtc/src/media/rtpSender.ts:2023) / [packages/webrtc/src/media/sender/senderStats.ts:149](review-diff:packages/webrtc/src/media/sender/senderStats.ts:149) / [packages/webrtc/src/media/sender/sendPacer.ts:32](review-diff:packages/webrtc/src/media/sender/sendPacer.ts:32) / [packages/webrtc/src/media/sender/sendQueueTarget.ts:41](review-diff:packages/webrtc/src/media/sender/sendQueueTarget.ts:41)
 
 ## 第1章 上限を超える再送は、RTX で包む前に断る
 
@@ -90,12 +99,12 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 </style>
 <svg class="flow" viewBox="0 0 720 270" role="img" aria-label="retransmit の Before / After">
 <defs><marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker></defs>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1779" tabindex="0"><rect x="10" y="20" width="150" height="44" rx="6"/><text x="18" y="38">NACK を受信</text><text x="18" y="55">retransmit()</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1969" tabindex="0"><rect x="10" y="20" width="150" height="44" rx="6"/><text x="18" y="38">NACK を受信</text><text x="18" y="55">retransmit()</text></g>
 <g class="box"><rect x="200" y="20" width="150" height="44" rx="6"/><text x="208" y="38">① 履歴を引く</text><text x="208" y="55">getFor...()</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193" tabindex="0"><rect x="390" y="20" width="150" height="44" rx="6"/><text x="398" y="38">② reserve()</text><text x="398" y="55">上限を判定</text></g>
 <g class="box"><rect x="560" y="20" width="150" height="44" rx="6"/><text x="568" y="38">③ wrapRtx()</text><text x="568" y="55">RTX 番号を消費</text></g>
 <g class="box"><rect x="560" y="120" width="150" height="44" rx="6"/><text x="568" y="138">④ dispatch</text><text x="568" y="155">送信キューへ</text></g>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1799" tabindex="0"><rect x="390" y="120" width="150" height="44" rx="6"/><text x="398" y="138">⑤ 断る</text><text x="398" y="155">番号は使わない</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1991" tabindex="0"><rect x="390" y="120" width="150" height="44" rx="6"/><text x="398" y="138">⑤ 断る</text><text x="398" y="155">番号は使わない</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:229" tabindex="0"><rect x="560" y="190" width="150" height="44" rx="6"/><text x="568" y="208">⑥ settle()</text><text x="568" y="225">予約を確定/返却</text></g>
 <path class="same" d="M160 42H200" marker-end="url(#m1)"/>
 <path class="removed" d="M275 20V8H635V20" marker-end="url(#m1)"/>
@@ -114,32 +123,32 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 <text x="300" y="262">足した経路・緑枠は新規</text>
 </svg>
 
-**① 履歴を引く。** 抑制間隔の判定（第4章）を通ったパケットだけが先へ進みます。期限切れはここで `expiredPackets` に数えて外します。[packages/webrtc/src/media/rtpSender.ts:1590](review-diff:packages/webrtc/src/media/rtpSender.ts:1793)
+**① 履歴を引く。** 抑制間隔の判定（第4章）を通ったパケットだけが先へ進みます。期限切れはここで `expiredPackets` に数えて外します。[packages/webrtc/src/media/rtpSender.ts:1985](review-diff:packages/webrtc/src/media/rtpSender.ts:1985)
 
-**② 予約する。** 上限はトークンバケットで、容量は上限レートの 500 ms 分です。1 つの NACK の全パケットは同期的に処理されるため、書き込み後の計上では守れません。そこで受信時に予約します。容量より大きいパケットも、バケットが満杯なら 1 個は通ります。[packages/webrtc/src/media/sender/retransmissionBudget.ts:165](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193)
+**② 予約する。** 上限はトークンバケットで、容量は上限レートの 500 ms 分です。1 つの NACK の全パケットは同期的に処理されるため、書き込み後の計上では守れません。そこで受信時に予約します。容量より大きいパケットも、バケットが満杯なら 1 個は通ります。[packages/webrtc/src/media/sender/retransmissionBudget.ts:193](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193)
 
-上限の決まり方は次のとおりです。[packages/webrtc/src/media/sender/retransmissionBudget.ts:129](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:147)
+上限の決まり方は次のとおりです。[packages/webrtc/src/media/sender/retransmissionBudget.ts:147](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:147)
 
 | 帯域推定 | 割合のみ | 絶対値のみ | 両方 |
 | --- | --- | --- | --- |
 | あり | 推定 × 割合 | 絶対値 | 小さい方 |
 | なし（0） | **制限しない** | 絶対値 | 絶対値 |
 
-**③④ 通常の送信経路へ。** 計上するのは RTP ヘッダとペイロードで、RTX の 2 バイトを含みます。SRTP タグは含みません。[packages/webrtc/src/media/rtpSender.ts:1562](review-diff:packages/webrtc/src/media/rtpSender.ts:1765)
+**③④ 通常の送信経路へ。** 計上するのは RTP ヘッダとペイロードで、RTX の 2 バイトを含みます。SRTP タグは含みません。[packages/webrtc/src/media/rtpSender.ts:1955](review-diff:packages/webrtc/src/media/rtpSender.ts:1955)
 
-**⑤ 断る。** 履歴の保留を解くので、次の NACK で判定し直します。RTX のシーケンス番号は消費しません。[packages/webrtc/src/media/rtpSender.ts:1596](review-diff:packages/webrtc/src/media/rtpSender.ts:1799)
+**⑤ 断る。** 履歴の保留を解くので、次の NACK で判定し直します。RTX のシーケンス番号は消費しません。[packages/webrtc/src/media/rtpSender.ts:1991](review-diff:packages/webrtc/src/media/rtpSender.ts:1991)
 
-**⑥ 精算する。** 書き込めなければ予約を返します。返却しても容量は超えません。[packages/webrtc/src/media/sender/retransmissionBudget.ts:201](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:229)
+**⑥ 精算する。** 書き込めなければ予約を返します。返却しても容量は超えません。[packages/webrtc/src/media/sender/retransmissionBudget.ts:229](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:229)
 
-推定が下がったときは、新しい容量を超える待機中の予約を新しい側から取り消します。[packages/webrtc/src/media/sender/retransmissionBudget.ts:246](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:274) 推定器の交換やリセットはイベントを出さないので、sender 側で明示的に同期します。[packages/webrtc/src/media/rtpSender.ts:498](review-diff:packages/webrtc/src/media/rtpSender.ts:588)
+推定が下がったときは、新しい容量を超える待機中の予約を新しい側から取り消します。[packages/webrtc/src/media/sender/retransmissionBudget.ts:274](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:274) 推定器の交換やリセットはイベントを出さないので、sender 側で明示的に同期します。[packages/webrtc/src/media/rtpSender.ts:727](review-diff:packages/webrtc/src/media/rtpSender.ts:727)
 
-確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:199](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:199)（上限低下）、[packages/webrtc/tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts:169](review-file:packages/webrtc/tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts:169)（上限と返却の不変条件）。
+確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:199](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:199)（上限低下）、[packages/webrtc/tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts:184](review-file:packages/webrtc/tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts:184)（上限と返却の不変条件）。
 
-差分の読み順: [packages/webrtc/src/media/rtpSender.ts:1576](review-diff:packages/webrtc/src/media/rtpSender.ts:1779) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:165](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:145](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:173) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:246](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:274)
+差分の読み順: [packages/webrtc/src/media/rtpSender.ts:1969](review-diff:packages/webrtc/src/media/rtpSender.ts:1969) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:193](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:193) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:173](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:173) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:274](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:274)
 
 ## 第2章 上限があるとき、GCC の送信キューは `priority` の順に出す
 
-`bitrateRatio` か `maxBitrateBps` を指定した sender だけ、キューの順序と破棄順が変わります。既定では待っている再送が先に出ます。lightweight と disabled には送信キューがないため、`priority` は効きません。
+`bitrateRatio` か `maxBitrateBps` を指定した sender だけ、キューから出す順序が変わります。既定では待っている再送が先に出ます。lightweight と disabled には送信キューがないため、`priority` は効きません。
 
 <style>
 .flow{width:100%;height:auto;font-family:var(--review-mono)}
@@ -152,36 +161,29 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 720 260" role="img" aria-label="送信キューの Before / After">
+<svg class="flow" viewBox="0 0 720 180" role="img" aria-label="送信キューの順序の Before / After">
 <defs><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker></defs>
-<g class="box"><rect x="10" y="90" width="170" height="44" rx="6"/><text x="18" y="108">① enqueue()</text><text x="18" y="125">到着順に並べる</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:131" tabindex="0"><rect x="10" y="90" width="170" height="44" rx="6"/><text x="18" y="108">① enqueue()</text><text x="18" y="125">到着順に並べる</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:160" tabindex="0"><rect x="10" y="20" width="170" height="44" rx="6"/><text x="18" y="38">② firstInQueue()</text><text x="18" y="55">先に出す種別を決定</text></g>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:149" tabindex="0"><rect x="250" y="20" width="200" height="44" rx="6"/><text x="258" y="38">③ takeNext()</text><text x="258" y="55">次に出す 1 個</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:183" tabindex="0"><rect x="250" y="160" width="200" height="44" rx="6"/><text x="258" y="178">④ trim()</text><text x="258" y="195">上限超過を捨てる</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1545" tabindex="0"><rect x="530" y="20" width="180" height="44" rx="6"/><text x="538" y="38">⑤ pacing 待ち</text><text x="538" y="55">awaitPacingBudget</text></g>
-<g class="box"><rect x="530" y="160" width="180" height="44" rx="6"/><text x="538" y="178">drop</text><text x="538" y="195">再送なら finish()</text></g>
-<path class="added" d="M180 36H250" marker-end="url(#m2)"/>
-<path class="same" d="M180 100L250 56" marker-end="url(#m2)"/>
-<path class="same" d="M180 124L250 172" marker-end="url(#m2)"/>
-<path class="removed" d="M450 30H530" marker-end="url(#m2)"/>
-<text x="452" y="16">常に先頭</text>
-<path class="added" d="M450 54H530" marker-end="url(#m2)"/>
-<text x="452" y="78">優先種別が先</text>
-<path class="removed" d="M450 172H530" marker-end="url(#m2)"/>
-<text x="452" y="150">padding→最古</text>
-<path class="added" d="M450 196H530" marker-end="url(#m2)"/>
-<text x="452" y="222">padding→非優先→優先</text>
-<line class="same" x1="10" y1="248" x2="34" y2="248"/>
-<text x="40" y="252">変わらない</text>
-<line class="removed" x1="140" y1="248" x2="164" y2="248"/>
-<text x="170" y="252">消えた経路</text>
-<line class="added" x1="270" y1="248" x2="294" y2="248"/>
-<text x="300" y="252">足した経路・緑枠は新規</text>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:249" tabindex="0"><rect x="260" y="20" width="200" height="44" rx="6"/><text x="268" y="38">③ takeNext()</text><text x="268" y="55">次に出す 1 個</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1913" tabindex="0"><rect x="530" y="20" width="180" height="44" rx="6"/><text x="538" y="38">④ pacing 待ち</text><text x="538" y="55">awaitPacingBudget</text></g>
+<path class="added" d="M180 36H260" marker-end="url(#m2)"/>
+<path class="same" d="M180 100L260 56" marker-end="url(#m2)"/>
+<path class="removed" d="M460 30H530" marker-end="url(#m2)"/>
+<text x="464" y="14">常に先頭</text>
+<path class="added" d="M460 54H530" marker-end="url(#m2)"/>
+<text x="464" y="84">優先種別が先</text>
+<line class="same" x1="10" y1="168" x2="34" y2="168"/>
+<text x="40" y="172">変わらない</text>
+<line class="removed" x1="140" y1="168" x2="164" y2="168"/>
+<text x="170" y="172">消えた経路</text>
+<line class="added" x1="270" y1="168" x2="294" y2="168"/>
+<text x="300" y="172">足した経路・緑枠は新規</text>
 </svg>
 
-**① 積む。** 配列は到着順のまま保ちます。このため「先頭が最古」が崩れません。[packages/webrtc/src/media/sender/outgoingQueue.ts:111](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:111)
+**① 積む。** 配列は到着順のまま保ちます。[packages/webrtc/src/media/sender/outgoingQueue.ts:131](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:131)
 
-**② 先に出す種別を決める。** sender がその時点の帯域推定を渡し、キューは取り出しと破棄のたびに尋ねます。推定の有無が変われば、すでに待っている項目の順も変わります。[packages/webrtc/src/media/sender/retransmissionBudget.ts:160](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:160) [packages/webrtc/src/media/rtpSender.ts:480](review-diff:packages/webrtc/src/media/rtpSender.ts:480)
+**② 先に出す種別を決める。** sender がその時点の帯域推定を渡し、キューは取り出すたびに尋ねます。推定の有無が変われば、すでに待っている項目の順も変わります。[packages/webrtc/src/media/sender/retransmissionBudget.ts:160](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:160) [packages/webrtc/src/media/rtpSender.ts:582](review-diff:packages/webrtc/src/media/rtpSender.ts:582)
 
 | 指定 | 推定あり | 推定なし |
 | --- | --- | --- |
@@ -192,17 +194,15 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 
 割合だけの指定で推定がない間は、再送量に上限がありません。そこで再送を先に出すと新規メディアを際限なく待たせるため、到着順に戻します。
 
-**③ 取り出す。** 優先する種別の最初の項目を選びます。メディア同士、再送同士の順序は変えません。[packages/webrtc/src/media/sender/outgoingQueue.ts:149](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:149)
+**③ 取り出す。** 優先する種別の最初の項目を選びます。メディア同士、再送同士の順序は変えません。[packages/webrtc/src/media/sender/outgoingQueue.ts:249](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:249)
 
-**④ 捨てる。** 個数とバイト数の超過は、padding、優先しない種別、残りの順に捨てます。**時間超過（映像 500 ms、音声 200 ms）は、超えた項目そのものを捨てます。** 代わりに別の項目を捨てても、古い項目は若返らないためです。[packages/webrtc/src/media/sender/outgoingQueue.ts:183](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:183)
+**④ 追い越さないもの。** すでに pacing 待ちに入った 1 個は、どちらの優先でもそのまま先に出ます。[packages/webrtc/src/media/rtpSender.ts:1913](review-diff:packages/webrtc/src/media/rtpSender.ts:1913)
 
-時間超過の扱いは初回レビューの指摘で直しました。当時は「再送を優先して捨てる」実装で、送れる再送が 51 個中 15 個まで減る条件がありました。`f4b681849` の修正後、レビューの再測定では 52 個中 44 個です。どちらも新規優先だけだった時点の測定です。
+以前の版にあった「種別ごとの破棄順」は、キューが個数や時間で捨てなくなったためなくなりました（第5章）。
 
-**⑤ 追い越さないもの。** すでに pacing 待ちに入った 1 個は、どちらの優先でもそのまま先に出ます。[packages/webrtc/src/media/rtpSender.ts:1545](review-diff:packages/webrtc/src/media/rtpSender.ts:1545)
+確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:258](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:258)（種別の決定）、[packages/webrtc/tests/media/retransmissionBudget.test.ts:332](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:332)（取り出しの順）、[packages/webrtc/tests/media/retransmissionBudget.test.ts:531](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:531)（sender から出る順）、[packages/webrtc/tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts:253](review-file:packages/webrtc/tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts:253)（到着順・両方の優先・途中の切り替えの不変条件）
 
-確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:258](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:258)（種別の決定）、[packages/webrtc/tests/media/retransmissionBudget.test.ts:302](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:302)（取り出しと破棄の順）、[packages/webrtc/tests/media/retransmissionBudget.test.ts:536](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:536)（sender から出る順）、[packages/webrtc/tests/media/outgoingQueueStale.test.ts:16](review-file:packages/webrtc/tests/media/outgoingQueueStale.test.ts:16)（時間超過）、[packages/webrtc/tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts:74](review-file:packages/webrtc/tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts:74)（到着順・両方の優先・途中の切り替えの不変条件）
-
-差分の読み順: [packages/webrtc/src/media/sender/retransmissionBudget.ts:48](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:48) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:160](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:160) → [packages/webrtc/src/media/rtpSender.ts:476](review-diff:packages/webrtc/src/media/rtpSender.ts:476) → [packages/webrtc/src/media/sender/outgoingQueue.ts:149](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:149) → [packages/webrtc/src/media/sender/outgoingQueue.ts:183](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:183)
+差分の読み順: [packages/webrtc/src/media/sender/retransmissionBudget.ts:48](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:48) → [packages/webrtc/src/media/sender/retransmissionBudget.ts:160](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:160) → [packages/webrtc/src/media/rtpSender.ts:582](review-diff:packages/webrtc/src/media/rtpSender.ts:582) → [packages/webrtc/src/media/sender/outgoingQueue.ts:249](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:249)
 
 ## 第3章 期限切れと取り消しの再送は、書き込み直前まで止める
 
@@ -221,11 +221,11 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 </style>
 <svg class="flow" viewBox="0 0 720 250" role="img" aria-label="期限と取り消しの Before / After">
 <defs><marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker></defs>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:129" tabindex="0"><rect x="10" y="30" width="160" height="44" rx="6"/><text x="18" y="48">① キュー内</text><text x="18" y="65">dropCancelled()</text></g>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1375" tabindex="0"><rect x="200" y="30" width="160" height="44" rx="6"/><text x="208" y="48">② pacing 前後</text><text x="208" y="65">isCancelled</text></g>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1571" tabindex="0"><rect x="390" y="30" width="160" height="44" rx="6"/><text x="398" y="48">③ 書き込み直前</text><text x="398" y="65">isCancelled</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:222" tabindex="0"><rect x="10" y="30" width="160" height="44" rx="6"/><text x="18" y="48">① キュー内</text><text x="18" y="65">dropCancelled()</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1540" tabindex="0"><rect x="200" y="30" width="160" height="44" rx="6"/><text x="208" y="48">② pacing 前後</text><text x="208" y="65">isCancelled</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1765" tabindex="0"><rect x="390" y="30" width="160" height="44" rx="6"/><text x="398" y="48">③ 書き込み直前</text><text x="398" y="65">isCancelled</text></g>
 <g class="box"><rect x="580" y="30" width="130" height="44" rx="6"/><text x="588" y="48">DTLS 書き込み</text><text x="588" y="65">startWrite</text></g>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:1831" tabindex="0"><rect x="200" y="140" width="160" height="44" rx="6"/><text x="208" y="158">④ finish()</text><text x="208" y="175">1 回だけ精算</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:2023" tabindex="0"><rect x="200" y="140" width="160" height="44" rx="6"/><text x="208" y="158">④ finish()</text><text x="208" y="175">1 回だけ精算</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:229" tabindex="0"><rect x="390" y="140" width="160" height="44" rx="6"/><text x="398" y="158">⑤ 予算へ返却</text><text x="398" y="175">settle()</text></g>
 <path class="same" d="M170 40H200" marker-end="url(#m3)"/>
 <path class="same" d="M360 40H390" marker-end="url(#m3)"/>
@@ -245,17 +245,17 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 <text x="300" y="242">足した経路・緑枠は新規</text>
 </svg>
 
-**① キュー内。** 期限切れと取り消し済みの項目は、実行せずにキューから外します。次の NACK、推定の変化、キューへの投入が契機です。[packages/webrtc/src/media/sender/outgoingQueue.ts:125](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:129)
+**① キュー内。** 期限切れと取り消し済みの項目は、実行せずにキューから外します（第5章で時間による破棄をやめた後も残ります）。次の NACK、推定の変化、キューへの投入が契機です。[packages/webrtc/src/media/sender/outgoingQueue.ts:222](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:222)
 
-**②③ 待機の前後。** pacing や probe の待機中にも打ち切り、書き込み直前にもう一度確認します。打ち切った場合は pacing の予算を消費しません。[packages/webrtc/src/media/rtpSender.ts:1269](review-diff:packages/webrtc/src/media/rtpSender.ts:1375) [packages/webrtc/src/media/rtpSender.ts:1378](review-diff:packages/webrtc/src/media/rtpSender.ts:1571)
+**②③ 待機の前後。** pacing や probe の待機中にも打ち切り、書き込み直前にもう一度確認します。打ち切った場合は pacing の予算を消費しません。[packages/webrtc/src/media/rtpSender.ts:1540](review-diff:packages/webrtc/src/media/rtpSender.ts:1540) [packages/webrtc/src/media/rtpSender.ts:1765](review-diff:packages/webrtc/src/media/rtpSender.ts:1765)
 
-**④ 1 回だけ精算する。** 書き込み失敗、キュー破棄、ソース切替、停止など、どの経路でも `finish()` を一度だけ通します。期限切れは `expiredPackets`、その他は `discardedPackets` に数えます。取り消し分は `droppedPackets` に計上済みなので重ねて数えません。[packages/webrtc/src/media/rtpSender.ts:1628](review-diff:packages/webrtc/src/media/rtpSender.ts:1831)
+**④ 1 回だけ精算する。** 書き込み失敗、キューのあふれ、ソース切替、停止など、どの経路でも `finish()` を一度だけ通します。期限切れは `expiredPackets`、その他は `discardedPackets` に数えます。取り消し分は `droppedPackets` に計上済みなので重ねて数えません。[packages/webrtc/src/media/rtpSender.ts:2023](review-diff:packages/webrtc/src/media/rtpSender.ts:2023)
 
-**⑤ 返却する。** [packages/webrtc/src/media/sender/retransmissionBudget.ts:201](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:229)
+**⑤ 返却する。** [packages/webrtc/src/media/sender/retransmissionBudget.ts:229](review-diff:packages/webrtc/src/media/sender/retransmissionBudget.ts:229)
 
-確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:558](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:687)（期限）、[packages/webrtc/tests/media/retransmissionBudget.test.ts:597](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:726)（返却は 1 回）
+確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:688](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:688)（期限）、[packages/webrtc/tests/media/retransmissionBudget.test.ts:727](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:727)（返却は 1 回）
 
-差分の読み順: [packages/webrtc/src/media/rtpSender.ts:1628](review-diff:packages/webrtc/src/media/rtpSender.ts:1831) → [packages/webrtc/src/media/rtpSender.ts:513](review-diff:packages/webrtc/src/media/rtpSender.ts:603) → [packages/webrtc/src/media/sender/outgoingQueue.ts:125](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:129) → [packages/webrtc/src/media/rtpSender.ts:1378](review-diff:packages/webrtc/src/media/rtpSender.ts:1571)
+差分の読み順: [packages/webrtc/src/media/rtpSender.ts:2023](review-diff:packages/webrtc/src/media/rtpSender.ts:2023) → [packages/webrtc/src/media/rtpSender.ts:742](review-diff:packages/webrtc/src/media/rtpSender.ts:742) → [packages/webrtc/src/media/sender/outgoingQueue.ts:222](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:222) → [packages/webrtc/src/media/rtpSender.ts:1765](review-diff:packages/webrtc/src/media/rtpSender.ts:1765)
 
 ## 第4章 再送間隔を RTT に連動できる
 
@@ -276,9 +276,9 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 <defs><marker id="m4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker></defs>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/senderStats.ts:136" tabindex="0"><rect x="10" y="20" width="200" height="44" rx="6"/><text x="18" y="38">① RR を受信</text><text x="18" y="55">経路の RTT を平滑化</text></g>
 <g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/senderStats.ts:149" tabindex="0"><rect x="260" y="20" width="200" height="44" rx="6"/><text x="268" y="38">② pathRoundTripTimeMs</text><text x="268" y="55">未計測は undefined</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:203" tabindex="0"><rect x="510" y="20" width="200" height="44" rx="6"/><text x="518" y="38">③ getForRetransmission</text><text x="518" y="55">間隔を判定</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:207" tabindex="0"><rect x="510" y="20" width="200" height="44" rx="6"/><text x="518" y="38">③ getForRetransmission</text><text x="518" y="55">間隔を判定</text></g>
 <g class="box"><rect x="510" y="120" width="200" height="44" rx="6"/><text x="518" y="138">④ suppressed</text><text x="518" y="155">今回は送らない</text></g>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:518" tabindex="0"><rect x="260" y="120" width="200" height="44" rx="6"/><text x="268" y="138">transport 交換</text><text x="268" y="155">RTT を測り直す</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:625" tabindex="0"><rect x="260" y="120" width="200" height="44" rx="6"/><text x="268" y="138">transport 交換</text><text x="268" y="155">RTT を測り直す</text></g>
 <path class="added" d="M210 42H260" marker-end="url(#m4)"/>
 <path class="added" d="M460 42H510" marker-end="url(#m4)"/>
 <path class="removed" d="M585 64V120" marker-end="url(#m4)"/>
@@ -298,111 +298,232 @@ NACK 再送が新規メディアを押し出さないように、sender ごと�
 
 **② 値を渡す。** `getStats()` が返す累積の RTT は従来のまま残します。[packages/webrtc/src/media/sender/senderStats.ts:149](review-diff:packages/webrtc/src/media/sender/senderStats.ts:149)
 
-**③④ 判定する。** どちらかの間隔を指定していれば、書き込み待ちの間は重ねて送りません。断った分は既存の `suppressed` に数えます。[packages/webrtc/src/media/sender/retransmissionHistory.ts:203](review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:203)
+**③④ 判定する。** 書き込み待ちの再送があれば、同じパケットは重ねて送りません。これは、どちらかの間隔を指定した場合と、**GCC のキューを通る場合（指定がなくても）**に働きます。以前は、待っている間に NACK が来るたびに同じ再送がキューに増えていました。断った分は既存の `suppressed` に数えます。[packages/webrtc/src/media/sender/retransmissionHistory.ts:207](review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:207)
 
-**transport の交換。** 新しい経路の計測が届くまで、RTT は未計測の扱いです。[packages/webrtc/src/media/rtpSender.ts:428](review-diff:packages/webrtc/src/media/rtpSender.ts:518)
+**transport の交換。** 新しい経路の計測が届くまで、RTT は未計測の扱いです。[packages/webrtc/src/media/rtpSender.ts:625](review-diff:packages/webrtc/src/media/rtpSender.ts:625)
 
-確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:701](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:830)
+キューを通るかどうかは sender が渡します。[packages/webrtc/src/media/rtpSender.ts:1974](review-diff:packages/webrtc/src/media/rtpSender.ts:1974)
 
-差分の読み順: [packages/webrtc/src/media/sender/senderStats.ts:136](review-diff:packages/webrtc/src/media/sender/senderStats.ts:136) → [packages/webrtc/src/media/sender/senderStats.ts:149](review-diff:packages/webrtc/src/media/sender/senderStats.ts:149) → [packages/webrtc/src/media/sender/retransmissionHistory.ts:203](review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:203)
+確認方法: [packages/webrtc/tests/media/retransmissionBudget.test.ts:836](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:836)（間隔）、[packages/webrtc/tests/media/sendQueue.test.ts:182](review-file:packages/webrtc/tests/media/sendQueue.test.ts:182)（待機中の再送を重ねない）
 
-## 具体例: GCC で 20 個の欠落を一度に NACK する
+差分の読み順: [packages/webrtc/src/media/sender/senderStats.ts:136](review-diff:packages/webrtc/src/media/sender/senderStats.ts:136) → [packages/webrtc/src/media/sender/senderStats.ts:149](review-diff:packages/webrtc/src/media/sender/senderStats.ts:149) → [packages/webrtc/src/media/sender/retransmissionHistory.ts:207](review-diff:packages/webrtc/src/media/sender/retransmissionHistory.ts:207)
+
+## 第5章 GCC の送信キューは、捨てずに速く送る
+
+30 kB のキーフレームは 300 kbps の回線では流し切るのに 0.7 秒以上かかります。旧キューは 500 ms を超えた分を捨てたので、キーフレームは必ず欠けました。捨てたパケットは送信履歴に入らず、NACK でも戻りません。
+
+<style>
+.flow{width:100%;height:auto;font-family:var(--review-mono)}
+.flow text{font-size:12px;fill:var(--review-fg)}
+.flow .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.flow .new rect{stroke:var(--review-success);stroke-width:2}
+.flow .same{stroke:var(--review-muted);fill:none}
+.flow .removed{stroke:var(--review-danger);stroke-dasharray:6 4;fill:none}
+.flow .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.flow [data-review-link]{cursor:pointer}
+.flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
+<svg class="flow" viewBox="0 0 720 220" role="img" aria-label="送信キューの滞留の Before / After">
+<defs><marker id="m5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker></defs>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:131" tabindex="0"><rect x="10" y="20" width="150" height="44" rx="6"/><text x="18" y="38">① enqueue()</text><text x="18" y="55">待ちの合計を更新</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:193" tabindex="0"><rect x="200" y="20" width="160" height="44" rx="6"/><text x="208" y="38">② drainRateBps()</text><text x="208" y="55">間に合う速さ</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/sender/sendPacer.ts:32" tabindex="0"><rect x="400" y="20" width="150" height="44" rx="6"/><text x="408" y="38">③ acquire()</text><text x="408" y="55">速い方で待つ</text></g>
+<g class="box"><rect x="590" y="20" width="120" height="44" rx="6"/><text x="598" y="38">DTLS 書き込み</text><text x="598" y="55">全部を送る</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:279" tabindex="0"><rect x="200" y="130" width="160" height="44" rx="6"/><text x="208" y="148">④ overflow()</text><text x="208" y="165">全部捨てて通知</text></g>
+<g class="box"><rect x="400" y="130" width="150" height="44" rx="6"/><text x="408" y="148">時間・個数超過</text><text x="408" y="165">古いものを破棄</text></g>
+<path class="added" d="M160 42H200" marker-end="url(#m5)"/>
+<path class="added" d="M360 42H400" marker-end="url(#m5)"/>
+<path class="same" d="M550 42H590" marker-end="url(#m5)"/>
+<path class="added" d="M85 64V152H200" marker-end="url(#m5)"/>
+<text x="16" y="180">16 MiB 超（音声 1 MiB）</text>
+<path class="removed" d="M130 64L400 140" marker-end="url(#m5)"/>
+<text x="290" y="104">以前: 48 個 / 500 ms 超</text>
+<line class="same" x1="10" y1="208" x2="34" y2="208"/>
+<text x="40" y="212">変わらない</text>
+<line class="removed" x1="140" y1="208" x2="164" y2="208"/>
+<text x="170" y="212">消えた経路</text>
+<line class="added" x1="270" y1="208" x2="294" y2="208"/>
+<text x="300" y="212">足した経路・緑枠は新規</text>
+</svg>
+
+**① 積む。** 個数・バイト数・投入時刻の合計を保ち、待ちの平均をいつでも計算できるようにします。待機中のパディングは、同じ目的の新しいものに置き換えます。[packages/webrtc/src/media/sender/outgoingQueue.ts:131](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:131)
+
+**② 間に合う速さを求める。** `待機バイト ÷ (maxQueueTimeMs − 平均の待ち時間)` です。libwebrtc のペーサーと同じ考え方で、映像の 2000 ms も同じ値です。[packages/webrtc/src/media/sender/outgoingQueue.ts:193](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:193)
+
+**③ 速い方で送る。** 通常のペーシングと②の大きい方を使います。待っている間に滞留が増えることがあるので、短い待ちごとに計算し直します。推定がなくペーシングしないときは、これまでどおり待ちません。[packages/webrtc/src/media/sender/sendPacer.ts:32](review-diff:packages/webrtc/src/media/sender/sendPacer.ts:32) [packages/webrtc/src/media/rtpSender.ts:1913](review-diff:packages/webrtc/src/media/rtpSender.ts:1913)
+
+**④ メモリ保護。** 映像 16 MiB、音声 1 MiB を超えたら、待機中のものをまとめて捨て、`onSendQueueOverflow` を 1 回出します。一部だけ残しても復号できないためです。書き込みが止まったときの備えで、ふだんは届きません。[packages/webrtc/src/media/sender/outgoingQueue.ts:279](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:279)
+
+ソース切替・停止・期限切れ再送の破棄は、従来どおり働きます。
+
+確認方法: [packages/webrtc/tests/media/sendQueue.test.ts:127](review-file:packages/webrtc/tests/media/sendQueue.test.ts:127)（30 kB が全部、加速せずに届く）、[packages/webrtc/tests/media/sendQueue.test.ts:151](review-file:packages/webrtc/tests/media/sendQueue.test.ts:151)（間に合わなければ加速する）、[packages/webrtc/tests/media/sendQueue.test.ts:266](review-file:packages/webrtc/tests/media/sendQueue.test.ts:266)（あふれた後も送信が続く）、[packages/webrtc/tests/pbt/sendQueue/sendQueueProperty.test.ts:56](review-file:packages/webrtc/tests/pbt/sendQueue/sendQueueProperty.test.ts:56)（どんな負荷でも平均の待ちが上限内）
+
+差分の読み順: [packages/webrtc/src/media/sender/outgoingQueue.ts:131](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:131) → [packages/webrtc/src/media/sender/outgoingQueue.ts:193](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:193) → [packages/webrtc/src/media/rtpSender.ts:1913](review-diff:packages/webrtc/src/media/rtpSender.ts:1913) → [packages/webrtc/src/media/sender/sendPacer.ts:32](review-diff:packages/webrtc/src/media/sender/sendPacer.ts:32) → [packages/webrtc/src/media/sender/outgoingQueue.ts:279](review-diff:packages/webrtc/src/media/sender/outgoingQueue.ts:279)
+
+## 第6章 滞留したら、加速より先にエンコーダへ知らせる
+
+第5章の加速は推定値を超えて送るので、回線を混雑させることがあります。そこで、ネットワークからの反応を待たずに分かるキューの長さを使い、先にエンコーダの出力を下げてもらいます。
+
+<style>
+.flow{width:100%;height:auto;font-family:var(--review-mono)}
+.flow text{font-size:12px;fill:var(--review-fg)}
+.flow .box rect{fill:var(--review-surface);stroke:var(--review-border)}
+.flow .new rect{stroke:var(--review-success);stroke-width:2}
+.flow .same{stroke:var(--review-muted);fill:none}
+.flow .removed{stroke:var(--review-danger);stroke-dasharray:6 4;fill:none}
+.flow .added{stroke:var(--review-success);stroke-width:2;fill:none}
+.flow [data-review-link]{cursor:pointer}
+.flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
+</style>
+<svg class="flow" viewBox="0 0 720 205" role="img" aria-label="目標ビットレートの通知経路">
+<defs><marker id="m6" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--review-muted)"/></marker></defs>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:692" tabindex="0"><rect x="10" y="20" width="160" height="44" rx="6"/><text x="18" y="38">① キューが変化</text><text x="18" y="55">同じターンで 1 回</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/sender/sendQueueTarget.ts:41" tabindex="0"><rect x="210" y="20" width="170" height="44" rx="6"/><text x="218" y="38">② update()</text><text x="218" y="55">滞留から割合を決定</text></g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/media/rtpSender.ts:350" tabindex="0"><rect x="420" y="20" width="170" height="44" rx="6"/><text x="428" y="38">③ onTargetBitrate</text><text x="428" y="55">エンコーダ向け</text></g>
+<g class="box"><rect x="420" y="120" width="170" height="44" rx="6"/><text x="428" y="138">onAvailableBitrate</text><text x="428" y="155">レイヤー選択向け</text></g>
+<g class="box"><rect x="10" y="120" width="160" height="44" rx="6"/><text x="18" y="138">帯域推定が変化</text><text x="18" y="155">GCC</text></g>
+<path class="added" d="M170 42H210" marker-end="url(#m6)"/>
+<path class="added" d="M380 42H420" marker-end="url(#m6)"/>
+<path class="same" d="M170 142H420" marker-end="url(#m6)"/>
+<path class="added" d="M140 120L230 64" marker-end="url(#m6)"/>
+<text x="210" y="162">滞留しても下げない</text>
+<line class="same" x1="10" y1="193" x2="34" y2="193"/>
+<text x="40" y="197">変わらない</text>
+<line class="added" x1="270" y1="193" x2="294" y2="193"/>
+<text x="300" y="197">足した経路・緑枠は新規</text>
+</svg>
+
+**① きっかけ。** 1 フレームのパケットは同じターンにまとめて積まれるので、通知の判定はターンの終わりに 1 回だけ行います。[packages/webrtc/src/media/rtpSender.ts:692](review-diff:packages/webrtc/src/media/rtpSender.ts:692)
+
+**② 目標を決める。** 値は「推定値に対する割合」で持ちます。[packages/webrtc/src/media/sender/sendQueueTarget.ts:41](review-diff:packages/webrtc/src/media/sender/sendQueueTarget.ts:41)
+
+| 流し切るのにかかる時間 | 目標値 |
+| --- | --- |
+| 100 ms 未満 | 推定値に戻す |
+| 100〜300 ms | 今の割合を保つ |
+| 300 ms 超 | 超えた分を 1 秒で流せる値まで下げる。下限は推定値の 50% |
+
+下げるのは 10% 以上動くときだけです。滞留中に推定値が変わると、目標も同じ割合で動きます。
+
+**③ 通知する。** リスナーが例外を投げてもログに残し、送信は続けます。[packages/webrtc/src/media/rtpSender.ts:350](review-diff:packages/webrtc/src/media/rtpSender.ts:350)
+
+`onAvailableBitrate`、ペーシング、再送予算は下げません。推定値を下げると、レイヤー選択が揺れ、キューの流れも遅くなるためです。lightweight では、目標値は常に推定値と同じです。
+
+確認方法: [packages/webrtc/tests/media/sendQueue.test.ts:81](review-file:packages/webrtc/tests/media/sendQueue.test.ts:81)（値の決まり方）、[packages/webrtc/tests/media/sendQueue.test.ts:233](review-file:packages/webrtc/tests/media/sendQueue.test.ts:233)（同じターンに 1 回通知し、流れたら戻る）、[packages/webrtc/tests/media/sendQueue.test.ts:209](review-file:packages/webrtc/tests/media/sendQueue.test.ts:209)（lightweight）
+
+差分の読み順: [packages/webrtc/src/media/rtpSender.ts:582](review-diff:packages/webrtc/src/media/rtpSender.ts:582) → [packages/webrtc/src/media/rtpSender.ts:692](review-diff:packages/webrtc/src/media/rtpSender.ts:692) → [packages/webrtc/src/media/sender/sendQueueTarget.ts:41](review-diff:packages/webrtc/src/media/sender/sendQueueTarget.ts:41) → [packages/webrtc/src/media/rtpSender.ts:350](review-diff:packages/webrtc/src/media/rtpSender.ts:350)
+
+## 具体例
+
+### GCC で 20 個の欠落を一度に NACK する
 
 チケット 1 章の条件（pacing 600 kbps、1200 B）です。以前は 20 個の再送がすべて新規メディアより先に出て、新規メディアが 240 ms 待ちました。`bitrateRatio: 0.2` を指定し、推定も 600 kbps とすると次の順になります。
 
 1. 上限は 120 kbps、容量はその 500 ms 分の 7,500 B です。`retransmit()` は 1 個ずつ予約し、**6 個を通して残りを断ります**（第1章）。
 2. 既定の再送優先では、通った 6 個が新規メディアより先に出ます。`priority: "media"` なら、先に出る再送は最大 1 個です（第2章）。
 3. 待っている間に `maxPacketAgeMs` を過ぎた再送は、書き込まずに予算を返します（第3章）。
-4. 同じ番号の NACK が続いても、間隔を指定していれば重ねて送りません（第4章）。
+4. 待っている再送と同じ番号の NACK が続いても、重ねて送りません（第4章）。
 
-再送優先での新規メディアの待ちは、6 個を 600 kbps で流す時間から**約 95 ms** と計算できます（実測ではありません）。個数は [packages/webrtc/tests/media/retransmissionBudget.test.ts:430](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:430) が確かめています。
+再送優先での新規メディアの待ちは、6 個を 600 kbps で流す時間から**約 95 ms** と計算できます（実測ではありません）。個数は [packages/webrtc/tests/media/retransmissionBudget.test.ts:425](review-file:packages/webrtc/tests/media/retransmissionBudget.test.ts:425) が確かめています。
+
+### 推定 300 kbps で 30 kB のキーフレームを送る
+
+ペーシングは 330 kbps、1200 B を 25 個、一度に積みます。値は [packages/webrtc/tests/media/sendQueue.test.ts:127](review-file:packages/webrtc/tests/media/sendQueue.test.ts:127) と [packages/webrtc/tests/media/sendQueue.test.ts:233](review-file:packages/webrtc/tests/media/sendQueue.test.ts:233) で確かめています。
+
+1. 先頭の 1 個が書き込みに進み、24 個（28,896 B）が待ちます。流し切るのに約 700 ms かかる量です。
+2. 同じターンのうちに、目標値が 300 kbps から**約 168 kbps** に下がります（第6章）。`onAvailableBitrate` は出ません。
+3. 2 秒以内に流し切れるので加速せず、25 個すべてが順番どおりに届きます（第5章）。旧キューでは 500 ms を超えた分が消えていました。
+4. 滞留が 100 ms 分を切ると、目標値は 300 kbps に戻ります。
 
 ## 判断理由
 
 | 採用 | 見送った案と理由 |
 | --- | --- |
-| 上限を指定しない限り無効 | 推奨比率を既定にする案。条件で効果が大きく変わる |
+| 予算は、上限を指定しない限り無効 | 推奨比率を既定にする案。条件で効果が大きく変わる |
 | 推定がなければ割合指定は制限しない | 根拠なく絞ると回復率が下がる |
-| 推定値は `availableBitrate` | `pacingBitrateBps` は probe 目標や係数を含み、過大になる |
+| 予算の推定値は `availableBitrate` | `pacingBitrateBps` は probe 目標や係数を含み、過大になる |
 | NACK 受信時に予約 | 書き込み後の計上では上限を超える |
 | 優先順を `priority` で選べるようにし、既定は再送優先 | 当初の「新規メディアを常に優先」。キーフレームの後ろで再送が期限切れになり、復号できるフレームが大きく減った |
-| 割合のみで推定がない間は到着順 | 再送を先に出し続ける案。上限がないので新規メディアが際限なく待つ |
 | 再送も通常の送信経路 | 発端の Perch のように DTLS へ直接書くと、RTX・TWCC・pacing を通らない |
+| 待ちが 2 秒を超えそうなら加速 | pion のような上限のない FIFO。送りすぎが続くと遅延が際限なく伸びる |
+| 目標値を別のイベントで通知 | `onAvailableBitrate` 自体を下げる案。レイヤー選択とペーシングにも影響する |
+| 定数は 300 / 100 ms、下限 50% | 150 / 50 ms と下限 25% も測ったが、差が測定の揺れと区別できなかった。1 秒は変えて試していない |
 
 ## レビュアーが確認すべき点・リスク
 
-**挙動の互換性。** 未指定時は FIFO と破棄順が従来どおりです。最終レビューでは、400 通りの操作列で書き込みと履歴統計が変更前と完全に一致しました。`discardedPackets` だけは、上限がなくても数えます。
+### 送信キューの変更で良くなる点と悪くなる点
 
-**既定の優先順は libwebrtc の映像と同じです。** 以前の版は新規優先で、libwebrtc と逆でした。
+werift 同士、片道 40 ms、1% ランダム損失、12 シードの平均です。旧は `ba89c298f`、新はその上に第5・6章を加えた版です。「推定」は `onAvailableBitrate`、「目標」は `onTargetBitrate` にエンコーダが従う場合です。「復号可」は、書き込みから期限内に、復号に必要なパケットがそろったフレームの割合です。
 
-**再送優先は、新規メディアの待ちを少し増やします。** 待ちは容量の分に収まり、割合 20% なら約 100 ms の計算です。ただし `maxBitrateBps` だけを大きく指定すると、推定に追従しないため長く待つことがあります。README は `bitrateRatio` の併用を勧めています。
+| 条件 | 復号可 500 ms 内（旧・推定 / 新・推定 / 新・目標） | 復号可 1000 ms 内（同じ順） | 送出遅延 p95 ms（同じ順） |
+| --- | --- | --- | --- |
+| 300 kbps・10 kB キーフレーム | 41.4% / 97.6% / 92.5% | 49.2% / 100.0% / 97.8% | 492 / 217 / 219 |
+| 300 kbps・30 kB キーフレーム | 0.0% / 57.0% / **92.2%** | 0.0% / 96.6% / 99.8% | 513 / 730 / 739 |
+| 同上（4 秒ごと） | 0.0% / 39.1% / 65.5% | 0.0% / 66.0% / 71.7% | 505 / 726 / 651 |
+| 1.5 Mbps → 400 kbps に急減 | 1.6% / 1.5% / 12.3% | 26.9% / **12.6%** / 62.1% | 497 / 880 / 583 |
+| 固定 330 kbps（どちらにも従わない） | 0.0% / 6.2% | 6.2% / 35.6% | 539 / 1382 |
+| 4 Mbps に 1 Mbps・60 kB キーフレーム | 0.0% / 100.0% / 100.0% | 0.0% / 100.0% / 100.0% | 1 / 1 / 1 |
 
-**既定を決めた比較です。** GCC、狭帯域 300 kbps、96 シード、間隔は RTT の 1 倍です。「復号可」は、書き込みから 500 ms 以内に復号に必要なパケットがそろったフレームの割合です。
+- **悪化 1: 推定値に従うままのアプリ。** 容量が急減すると、1 秒以内に復号できる割合が 26.9% から 12.6% に下がります。`onTargetBitrate` に切り替えると 62.1% です。
+- **悪化 2: 推定を無視して送り続けるアプリ。** 送出遅延の中央値が約 0.5 秒から 0.9 秒に増えます。`maxQueueTimeMs` を短くすると抑えられますが、推定値を超えて送る量が増えます。
+- 目標値に従うと画質側の代償があります。30 kB の条件で、生成ビットレートは 278 から 227 kbps に下がりました。
+- 最後の行のとおり、帯域に余裕があっても、旧キューは 48 個を超えるキーフレームを捨てていました。
+- 10 kB の行の 97.6% と 92.5% の差は、測定ごとの揺れの範囲とみています。同じ設定でも 10 ポイント以上動く条件がありました。
 
-| 条件 | 復号可: 新規優先 | 復号可: 再送優先 | 差（ポイント） | 送出遅延 p95 |
-| --- | --- | --- | --- | --- |
-| 10 kB のキーフレームあり | 68.7% | **94.6%** | **+25.9 ± 2.1** | 194 → 203 ms |
-| キーフレームなし | 92.2% | 94.9% | +2.7 ± 2.6 | 28 → 42 ms |
+README と変更履歴は、エンコーダには `onTargetBitrate` を使うよう案内しています。[packages/webrtc/README.md:723](review-diff:packages/webrtc/README.md:723)
 
-再送優先に不利な結果もあります。キーフレームなし・RTT 0.5 倍の 24 シードでは、-10.6 ± 6.0 ポイントの回が 1 回ありました。同じ条件の 96 シードでは +1.3 ± 2.3 で、差は見られません。
+### 再送予算の効果と限界
 
-**予算だけの効果は限られます。** 推定に追従する GCC で、設定ごとに比べた結果です（24 シード）。
+送信キューの変更後に、GCC、2% 損失で測り直した結果です（狭帯域 300 kbps、推定に追従、24 シード）。
 
-| 設定 | p95（キーフレームなし） | 復号可（なし） | p95（10 kB あり） | 復号可（あり） |
-| --- | --- | --- | --- | --- |
-| 未指定 | 510 ms | 36.0% | 512 ms | 13.8% |
-| 固定間隔 50 ms のみ | 43 ms | 94.5% | 204 ms | 96.0% |
-| RTT 1 倍の間隔のみ | 76 ms | 85.6% | 235 ms | 91.8% |
-| 予算 + RTT 1 + 期限・新規優先 | 18 ms | 96.1% | 191 ms | 64.0% |
-| 予算 + RTT 1 + 期限・再送優先 | 39 ms | 94.5% | 205 ms | 97.6% |
-| 予算 + RTT 0.5 + 期限・再送優先 | 52 ms | 86.7% | 200 ms | 93.6% |
+| 設定 | 復号可 500 ms 内 / p95（10 kB キーフレーム） | 同（30 kB キーフレーム） |
+| --- | --- | --- |
+| 未指定 | 85.2% / 267 ms | 54.3% / 782 ms |
+| RTT 1 倍の間隔のみ | 93.1% / 215 ms | 57.6% / 758 ms |
+| 予算 + RTT 1 + 期限・新規優先 | 72.0% / 198 ms | 26.2% / 732 ms |
+| 予算 + RTT 1 + 期限・再送優先（既定） | 96.7% / 198 ms | 58.1% / 751 ms |
 
-改善の多くは、間隔の指定で重複した再送が減ることによると読めます。
-
-**ほかの条件では次の結果でした。**
-
-- 推定を無視して 330 kbps を送り続けると、復号可はどの設定でも 10% 未満です。欠落全体の回復率は新規優先 3〜6%、再送優先 89〜98% ですが、再送が新規メディアの枠を使うため体験は良くなりません。
-- 30 kB のキーフレームはキューの上限を超えて一部が必ず捨てられ、復号可はどの設定でも 0% です。
-- 通常回線と lightweight では、優先順の差は誤差の範囲です。
-- Chrome 受信（24 試行）では、再送優先と新規優先の差は +5.4 ± 6.1 ポイントで、優劣を確認できていません。p95 も未指定からの短縮は確認できません（27 ms に対し 29 ms と 35 ms）。
+- **既定の再送優先は、変更後も妥当です。** 新規優先との差は、10 kB で +24.7 ± 3.8、30 kB で +31.9 ± 3.4 ポイントでした。libwebrtc の映像の順とも同じです。
+- **予算は回復率を上げる機能ではありません。** 間隔の指定だけでも、復号できる割合は同程度です。予算が加えるのは再送量の上限です。
+- 未指定の 10 kB の値は、変更前の 13.8% から 85.2% に上がりました。待機中の再送を重ねなくなったことと、捨てなくなったことによります。
+- `maxBitrateBps` だけを大きく指定すると、推定に追従しないため新規メディアが長く待つことがあります。README は `bitrateRatio` の併用を勧めています。
+- 受信側が werift だと、断った再送が二度と要求されないことがあります。約 50 ms で NACK をやめるためです。
+- Chrome 受信（24 試行、**送信キューの変更前**）では、再送優先と新規優先の差は +5.4 ± 6.1 ポイントで、優劣を確認できていません。
 
 **指標の限界。** 復号可はパケットの到着から計算した値です。実際のデコードや画質は見ていません。
 
-**受信側が werift だと、断った再送が二度と要求されないことがあります。** werift の受信側は約 50 ms で NACK をやめます。
+### 残っている指摘
 
-**承認時の軽微な指摘の現状。**
+1. 未修正: 再交渉で送れなくなった再送が、キューを出るまで予算を占めます。`isCancelled` が送信形式の変化を見ていないためです。キューが 500 ms で捨てなくなったので、**占める時間は以前より長くなりえます**。[packages/webrtc/src/media/rtpSender.ts:2024](review-diff:packages/webrtc/src/media/rtpSender.ts:2024)
+2. 未修正: 欠落が集中すると予算が回復率を下げることを、README がまとめて注意していません。lightweight では、30 kB のキーフレームの条件で全体の回復率が 33.9% から 12〜15% に下がります（経路が変わらないため、変更前の測定値）。
+3. 未修正: `waitingRetransmissions` にリーク検査の指標がなく、一部のテストの `// Act` / `// Assert` に日本語の説明がありません。
 
-1. 未修正: 再交渉で送れなくなった再送が、キューを出るまで予算を占めます。`isCancelled` が送信形式の変化を見ていないためです。[packages/webrtc/src/media/rtpSender.ts:1832](review-diff:packages/webrtc/src/media/rtpSender.ts:1832)
-2. 未修正: README に、欠落が集中するときの回復率低下の注意がありません。GCC のキーフレーム条件では、再送優先で全体の回復率が 94〜99% になり、影響は小さくなりました。lightweight では 30 kB のキーフレームで 33.9% から 12〜15% に下がったままです。
-3. 修正済み: README の古い測定値は、今の測定に合わせて更新しました。[packages/webrtc/README.md:753](review-diff:packages/webrtc/README.md:753)
-4. 未修正: `waitingRetransmissions` にリーク検査の指標がなく、一部のテストの `// Act` / `// Assert` に日本語の説明がありません。
+### PR 作成時の作業
 
-**PR 作成時の作業。**
-
-- `priority` の変更を含めてレビューを受けるか決めます。
-- チケット 5.6 の測定結果を転記します（5.3 の唯一の未チェック項目）。
-- `test:interop-develop` の既存の失敗 1 件を記載します。
-- `6843579cb` に入った [e2e/simulations/README.md](review-diff:e2e/simulations/README.md) と [packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts](review-diff:packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts) を PR に残すか決めます。どちらも整形のみで、後者は本件と無関係です。
+- 送信キューの変更を含めて、再レビューを受けます。
+- チケット 5.6 と 7.5 の測定結果を転記します（5.3 の唯一の未チェック項目）。
+- [packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts](review-diff:packages/webrtc/tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts) の import 順だけの変更を PR に残すか決めます。本件とは無関係です。
 
 ## 検証結果
 
-**この文書の更新時に実行したもの**（`67e05b42d`、未コミットの変更なし）:
+**この文書の更新時に実行したもの**（`ac9ced5ef`、`src` とテストに未コミットの変更なし）:
 
-| コマンド（`packages/webrtc`） | 結果 |
+| `packages/webrtc` での検証 | 結果 |
 | --- | --- |
-| `npx vitest run --retry=0`（`retransmissionBudget.test.ts`、`acceptance.test.ts`、`outgoingQueueStale.test.ts`、PBT の `outgoingQueue` と `retransmissionBudget`） | 126 件成功 |
+| 型検査（`tsc --noEmit`） | 成功 |
+| `npx vitest run --retry=0`（`tests/media` と、PBT の `outgoingQueue`・`sendQueue`・`retransmissionBudget`・`retransmissionHistory`） | 1524 件成功 |
 
-**`priority` の実装時に実行したもの**（今回は再実行していません）:
+**送信キューの実装時に実行したもの**（その後に取り込んだ `develop` の変更は含みません）:
 
 | 検証 | 結果 |
 | --- | --- |
-| 型検査、`test:small`、ビルド、公開型の検査、`sans-io:scriptc` | 成功 |
+| 全体の型検査、`native:check`、`sans-io:check`、`test:sans-io`、`sans-io:scriptc`、公開型の検査 | 成功 |
+| `packages/webrtc` の全テスト | 旧動作を前提にした 1 件が失敗。期待値を新動作に直し、`tests/media` の再実行で成功 |
 | `pbt:deep`（8 スイート） | 成功 |
-| シミュレーション（werift 同士、Chrome 受信） | 成功。Chrome は 3 試行で p95 の基準を外し、24 試行に増やして合格 |
-| テストの検出力（実装を 5 通りに壊す） | 5 通りとも失敗を検出 |
-| `test:interop-develop` | 1 件失敗。変更前の `develop` 同士でも 15/15 回失敗した既知のケース |
+| `test:interop-develop` | 成功 |
+| シミュレーション（GCC の条件） | 成功 |
 | `doc:check` | 未実行。未コミットの文書変更があると失敗するため、2 回の生成結果が一致することで代えた |
 
-**最終レビュー（`f4b681849`）が確認したもの:** 未指定時の動作が 400 通りの操作列で変更前と一致すること、`packages/webrtc` の全テスト、`doc:check` などです。`priority` の追加後には行われていません。チケットの CI は、確認した時点で `cancelled` でした。
+**未実施:** 送信キュー変更後の Chrome シミュレーションとブラウザ E2E、実回線での確認、`develop` 取り込み後の全テストです。チケットの CI は `cancelled` のままです。
 
-シミュレーション本体は [packages/webrtc/simulations/retransmission-budget/retransmissionBudget.sim.test.ts:260](review-file:packages/webrtc/simulations/retransmission-budget/retransmissionBudget.sim.test.ts:260)、Chrome 側は [e2e/simulations/tests/retransmissionBudgetChrome.sim.test.ts:54](review-file:e2e/simulations/tests/retransmissionBudgetChrome.sim.test.ts:54) です。全条件の表はチケット 5.6 にあります。
+シミュレーション本体は [packages/webrtc/simulations/send-queue/sendQueue.sim.test.ts:157](review-file:packages/webrtc/simulations/send-queue/sendQueue.sim.test.ts:157) と [packages/webrtc/simulations/retransmission-budget/retransmissionBudget.sim.test.ts:261](review-file:packages/webrtc/simulations/retransmission-budget/retransmissionBudget.sim.test.ts:261)、Chrome 側は [e2e/simulations/tests/retransmissionBudgetChrome.sim.test.ts:54](review-file:e2e/simulations/tests/retransmissionBudgetChrome.sim.test.ts:54) です。全条件の表はチケット 5.6 と 7.5 にあります。
