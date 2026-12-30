@@ -44,9 +44,17 @@ export class RtcpRrPacket {
   }
 }
 
+/** The cumulative number of packets lost is a signed 24-bit field. */
+const MIN_PACKETS_LOST = -0x800000;
+const MAX_PACKETS_LOST = 0x7fffff;
+
 export class RtcpReceiverInfo {
   ssrc!: number;
   fractionLost!: number;
+  /**
+   * Cumulative number of packets lost; negative when duplicates outnumber the
+   * losses. Limited to the signed 24-bit range on the wire (RFC 3550 A.3).
+   */
   packetsLost!: number;
   highestSequence!: number;
   jitter!: number;
@@ -82,12 +90,16 @@ export class RtcpReceiverInfo {
   }
 
   serialize() {
+    const packetsLost = Math.min(
+      Math.max(this.packetsLost, MIN_PACKETS_LOST),
+      MAX_PACKETS_LOST,
+    );
     return bufferWriter(
       [4, 1, 3, 4, 4, 4, 4],
       [
         this.ssrc,
         this.fractionLost,
-        this.packetsLost,
+        packetsLost < 0 ? packetsLost + 0x1000000 : packetsLost,
         this.highestSequence,
         this.jitter,
         this.lsr,
@@ -110,7 +122,8 @@ export class RtcpReceiverInfo {
     return new RtcpReceiverInfo({
       ssrc,
       fractionLost,
-      packetsLost,
+      packetsLost:
+        packetsLost > MAX_PACKETS_LOST ? packetsLost - 0x1000000 : packetsLost,
       highestSequence,
       jitter,
       lsr,

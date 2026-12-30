@@ -75,7 +75,7 @@ function uint32(rng: SeededRandom) {
  * send frames out of display order (B-frames: timestamps not monotonic in
  * sending order), and some lose long bursts (100-900 packets) of which only
  * the newest 150, the numbers `NackHandler` keeps asking for, are repaired.
- * Long streams also get duplicates more than 1024 packets late, 5% of the
+ * Long streams also get RTX duplicates more than 1024 packets late, 5% of the
  * repairs arrive after more than 1024 later packets, 30% of the RIDs change
  * their media SSRC 5-9 times, and 15% of the RIDs give all their streams the
  * same sequence / timestamp bases and frame pattern. Packets of unrelated
@@ -202,9 +202,10 @@ export function randomSimulcastRtxTraffic(
           if (rng.chance(0.2)) media(time + rng.between(2, 60));
         } else {
           media(time);
-          // 1024 個以上後に届く遅着の重複 (受信履歴の同じ枠に当たる)。
+          // 1024 個以上後に届く RTX の重複 (受信履歴の同じ枠に当たる)。媒体の
+          // SSRC でこれだけ遅れたものは SRTP の replay 保護が捨て、受信側に届かない。
           if (i + 1100 < streamLength && rng.chance(0.05)) {
-            media(time + rng.between(1030, 1100));
+            rtx(i, seq, time + rng.between(1030, 1100));
           }
         }
         // NACK に応えていない RTX: 受信済みの重複、まだ送っていない番号、媒体より前。
