@@ -6,7 +6,11 @@ ide:
   dock: right
   baseCommit: "8afecb6aa615361edbe3bf6b955df8eb27eb2d94"
   lineBase:
-    ".": "8afecb6aa615361edbe3bf6b955df8eb27eb2d94"
+    ".": "256c43f332279338aca2bf126631dc0b310cce47"
+    "changelog.md": "working@256c43f332279338aca2bf126631dc0b310cce47"
+    "packages/webrtc/README.md": "working@256c43f332279338aca2bf126631dc0b310cce47"
+    "packages/webrtc/src/media/receiver/receiverTwcc.ts": "working@256c43f332279338aca2bf126631dc0b310cce47"
+    "packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts": "working@256c43f332279338aca2bf126631dc0b310cce47"
 ---
 # TWCC: 遅れて届いた packet の「未受信」報告を訂正する (#1001)
 
@@ -30,12 +34,12 @@ ide:
 <svg class="flow" viewBox="0 0 640 430" role="img" aria-label="遅着 packet の処理の変更前後">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
 <g class="box"><rect x="200" y="10" width="220" height="44" rx="6"/><text x="212" y="28">① handleTWCC</text><text x="212" y="44">到着を記録</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:235" tabindex="0"><rect x="200" y="90" width="220" height="44" rx="6"/><text x="212" y="108">② sendTWCC の選別</text><text x="212" y="124">receiverTwcc.ts:235</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:241" tabindex="0"><rect x="200" y="90" width="220" height="44" rx="6"/><text x="212" y="108">② sendTWCC の選別</text><text x="212" y="124">receiverTwcc.ts:241</text></g>
 <g class="box"><rect x="470" y="90" width="150" height="44" rx="6"/><text x="482" y="108">破棄</text><text x="482" y="124">重複・対象外</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:247" tabindex="0"><rect x="200" y="180" width="220" height="44" rx="6"/><text x="212" y="198">③ 区間の分割</text><text x="212" y="214">receiverTwcc.ts:247</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:253" tabindex="0"><rect x="200" y="180" width="220" height="44" rx="6"/><text x="212" y="198">③ 区間の分割</text><text x="212" y="214">receiverTwcc.ts:253</text></g>
 <g class="box"><rect x="200" y="260" width="220" height="44" rx="6"/><text x="212" y="278">④ sendFeedbackWindow</text><text x="212" y="294">RTCP を送信</text></g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:295" tabindex="0"><rect x="10" y="260" width="150" height="44" rx="6"/><text x="22" y="278">⑤ rememberMissing</text><text x="22" y="294">:295</text></g>
-<g class="box"><rect x="200" y="340" width="220" height="44" rx="6"/><text x="212" y="358">⑥ 送信側の履歴照合</text><text x="212" y="374">変更なし</text></g>
+<g class="box" data-review-link="review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:301" tabindex="0"><rect x="10" y="260" width="150" height="44" rx="6"/><text x="22" y="278">⑤ rememberMissing</text><text x="22" y="294">:301</text></g>
+<g class="box"><rect x="200" y="340" width="220" height="44" rx="6"/><text x="212" y="358">⑥ 送信側の履歴照合</text><text x="212" y="374">訂正に印を付ける</text></g>
 <path class="same" d="M310 54V90" marker-end="url(#arrow)"/>
 <path class="removed" d="M420 104H470" marker-end="url(#arrow)"/>
 <path class="same" d="M420 122H470" marker-end="url(#arrow)"/>
@@ -58,23 +62,32 @@ ide:
 
 **結論:** 未受信と報告した番号を `reportedMissing` に覚え、その番号の遅着だけを通します。
 
-- **② 選別:** cursor（`nextReportTsn`）より後ろの packet は、`reportedMissing.delete(ext)` が成功した場合だけ残します。削除と判定が同じ操作なので、訂正は 1 番号につき 1 回です。[packages/webrtc/src/media/receiver/receiverTwcc.ts:235](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:235)
-- **③ 分割:** 訂正は番号が連続する区間ごとに 1 つの feedback にします。間の番号まで含めると、受信済みと報告した packet が未受信に戻るためです。受信時刻の差が int16 delta に収まらない場合（約 8.19 秒超）の分割は、#1012 の仕組みをそのまま使います。[packages/webrtc/src/media/receiver/receiverTwcc.ts:247](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:247)
-- **cursor の維持:** 訂正を送ったあとは `continue` し、cursor も欠番の記録も更新しません。[packages/webrtc/src/media/receiver/receiverTwcc.ts:285](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:285)
-- **⑤ 記録:** 通常の feedback を送るたびに、直近 256 番号より古い欠番を捨て、今回の欠番を追加します。[packages/webrtc/src/media/receiver/receiverTwcc.ts:295](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:295)
+- **② 選別:** cursor（`nextReportTsn`）より後ろの packet は、`reportedMissing.delete(ext)` が成功した場合だけ残します。削除と判定が同じ操作なので、訂正は 1 番号につき 1 回です。[packages/webrtc/src/media/receiver/receiverTwcc.ts:241](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:241)
+- **③ 分割:** 訂正は番号が連続する区間ごとに 1 つの feedback にします。間の番号まで含めると、受信済みと報告した packet が未受信に戻るためです。受信時刻の差が int16 delta に収まらない場合（約 8.19 秒超）の分割は、#1012 の仕組みをそのまま使います。[packages/webrtc/src/media/receiver/receiverTwcc.ts:253](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:253)
+- **cursor の維持:** 訂正を送ったあとは `continue` し、cursor も欠番の記録も更新しません。[packages/webrtc/src/media/receiver/receiverTwcc.ts:291](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:291)
+- **⑤ 記録:** 通常の feedback を送るたびに、直近 256 番号より古い欠番を捨て、今回の欠番を追加します。[packages/webrtc/src/media/receiver/receiverTwcc.ts:301](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:301)
 
 ### 2. 欠番の記録を捨てる条件
 
 **結論:** 番号の意味が変わる場面では、記録も消します。
 
-- SRTP の鍵が入れ替わった場合。消さないと、旧鍵で欠けた番号を新しい相手に訂正として送る可能性があります。[packages/webrtc/src/media/receiver/receiverTwcc.ts:192](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:192)
-- `nextReportTsn` を外から代入した場合。[packages/webrtc/src/media/receiver/receiverTwcc.ts:153](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:153)
+- SRTP の鍵が入れ替わった場合。消さないと、旧鍵で欠けた番号を新しい相手に訂正として送る可能性があります。[packages/webrtc/src/media/receiver/receiverTwcc.ts:198](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:198)
+- `nextReportTsn` を外から代入した場合。[packages/webrtc/src/media/receiver/receiverTwcc.ts:159](review-diff:packages/webrtc/src/media/receiver/receiverTwcc.ts:159)
 
-### 3. テストと文書
+### 3. 既定の推定器は訂正を計測に入れない
+
+**結論:** `lightweight` は、未受信と報告済みの packet の訂正を無視します。推定値と `congestionScore` は、訂正がない場合と同じになります。
+
+- 訂正された packet は、多くの場合すでに計測を終えた区間で送られたものです。次の区間に加えると送信時間だけが過去へ伸び、`availableBitrate` が実レートの 0.3〜0.65 倍まで下がっていました。
+- `TwccFeedbackAdapter` が、以前に未受信と報告された packet に `previouslyLost` を付けます。`lightweight` はその packet を除き、残りがなければ congestion の判定もしません。
+- libwebrtc のように範囲全体を送り直す受信側が相手でも、同じ判定が働きます。
+- 訂正された packet は `lightweight` のレートには数えません。GCC は訂正を使います。
+
+### 4. テストと文書
 
 - 単体テストは、以前の「遅着は再報告しない」を訂正ありの期待値に書き換え、周回、窓の境界、鍵の入れ替え、時刻差による分割を追加しています。[packages/webrtc/tests/media/receiverTwcc.test.ts:57](review-diff:packages/webrtc/tests/media/receiverTwcc.test.ts:57)
 - PBT は、訂正が「未受信と報告済み」「窓の中」の番号だけであることと、各 packet の最終状態が実際の到着と一致することを検査します。[packages/webrtc/tests/pbt/receiver/receiverProperty.test.ts:303](review-diff:packages/webrtc/tests/pbt/receiver/receiverProperty.test.ts:303)
-- 利用者向けの説明: [changelog.md:129](review-diff:changelog.md:129)、[packages/webrtc/README.md:713](review-diff:packages/webrtc/README.md:713)、[packages/webrtc/src/media/sender/estimators/gcc/constants.ts:443](review-diff:packages/webrtc/src/media/sender/estimators/gcc/constants.ts:443)。`doc/` は再生成されたものです。
+- 利用者向けの説明: [changelog.md:131](review-diff:changelog.md:131)、[packages/webrtc/README.md:713](review-diff:packages/webrtc/README.md:713)、[packages/webrtc/src/media/sender/estimators/gcc/constants.ts:443](review-diff:packages/webrtc/src/media/sender/estimators/gcc/constants.ts:443)。`doc/` は再生成されたものです。
 
 **差分の読み順:** ② → cursor の維持 → ③ → ⑤ → 破棄条件 → テスト
 
@@ -90,7 +103,7 @@ ide:
 | 101 がもう一度到着 | 破棄 | 破棄 |
 | 送信側から見た 101 | 損失のまま | 後から受信になる |
 
-⑥ の送信側は変更していません。`TwccFeedbackAdapter` は未受信と報告された packet を履歴に残すので、後の「受信」報告と照合できます（[packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts:206](review-file:packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts:206)）。
+⑥ の `TwccFeedbackAdapter` は未受信と報告された packet を履歴に残すので、後の「受信」報告と照合できます（[packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts:216](review-file:packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts:216)）。
 
 ## 判断理由
 
@@ -101,13 +114,13 @@ ide:
 ## レビュアーが確認すべき点・リスク
 
 1. **RTCP の増加:** 並べ替えが多い経路では、訂正の区間ごとに RTCP が 1 通増え、`fbPktCount` も進みます。チケットには、約 117 万件の模擬到着で 1 回の送信の最大が 11 通だったと記載されています（今回は再測定していません）。
-2. **デフォルトの帯域推定器への影響（未検証）:** `lightweight` は feedback を受けるたびに congestion の判定を行います。蓄積がリセットされた直後は `firstPacketSentAtMs` が 0 なので、次の feedback は大きさに関係なく `congestionCounter` を増やします。この動作は以前からのものですが、訂正で feedback の数が増えると `congestionScore` が変わる可能性があります。これはコードを読んだうえでの推測で、実測はしていません。[packages/webrtc/src/media/sender/estimators/lightweightBwe.ts:107](review-file:packages/webrtc/src/media/sender/estimators/lightweightBwe.ts:107)
+2. **3 秒を超える遅着と GCC:** 訂正の窓に時間の上限はありません（libwebrtc も番号数だけで制限します）。packet が少ない経路で 3 秒を超えて遅れると、GCC の RTT backoff が一瞬働くことがあり、次の通常の feedback で戻ります。
 3. **GCC の損失集計:** 遅着の受信が打ち消せるのは、まだ確定していない観測区間の損失だけです。確定済みの区間は書き換わりません。packet 数は、未受信と受信の両方で数えられます（`GCC_KNOWN_DIFFERENCES` の記載どおりです）。
 4. **訂正は再送されない:** 訂正の RTCP 自体が失われた場合、その番号を再び訂正することはありません。
 5. **他実装の送信側:** 追加の訂正 feedback が Chrome などに与える影響は確認されていません。
 6. **テストの拡張案（任意、レビューの提案）:** cursor から 255〜257 番号前の遅着を、周回と組み合わせて PBT で意図的に生成すると、期限切れの回帰も検出できます。
 
-公開 API と wire 形式は変えていません。変わるのは、受信側が送る feedback の内容と数です。
+wire 形式は変えていません。公開型 `TwccPacketFeedback` には任意の `previouslyLost` が増えました。
 
 ## 検証結果
 
@@ -115,6 +128,9 @@ ide:
 |---|---|---|
 | この文書の作成時 | `receiverTwcc.test.ts`、`twccFeedbackAdapter.test.ts` | 28 件成功 |
 | 自動レビュー | 上記と `receiver`・`receiverRekey`・`twcc` の PBT | 451 件成功 |
+| 推定器の修正後 | `npm run type`、`test:sans-io`、`sans-io:scriptc`、`test:types`、`test:sim` | 成功 |
+| 推定器の修正後 | `pbt:deep`（`twcc,bwe,sender,receiver,receiverRekey`） | 6,000 件成功、失敗 0 |
+| 推定器の修正後 | `packages/webrtc` の全テスト | 8,621 件成功、1 件失敗（WPT submodule が未取得のため） |
 | チケット記載 | `npm run type`、`sans-io:check`、`doc:check`、変更ファイルの Biome、`test:sim` | 成功 |
 | チケット記載 | `pbt:deep -- --suite twcc,bwe,sender,receiver,receiverRekey` | 5,400 件成功、失敗 0 |
 | チケット記載 | `packages/webrtc` の全テスト | 39 件失敗（同じ環境の `develop` と同じ件数。独自の比較はしていません） |

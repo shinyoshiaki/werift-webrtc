@@ -4,6 +4,8 @@ import {
 } from "../../src/media/sender/senderBWE";
 import { milliTime } from "../../src/utils";
 import { pendingFeedback, recordSentPackets } from "../fixture";
+import { estimateOverPath, receiveOverPath } from "./twccReorderSimulation";
+import { twccSentInfo, wireTwccFeedback } from "./twccTestUtils";
 
 describe("media/sender/senderBWE", () => {
   test("旧名 SenderBandwidthEstimator は LightweightBandwidthEstimator と同じクラスとして使える", () => {
@@ -37,5 +39,86 @@ describe("media/sender/senderBWE", () => {
     const pending = pendingFeedback(estimator);
     expect(pending.size).toBe(0x8000);
     expect(pending.has(9)).toBe(true);
+  });
+
+  test.each([
+    { mbps: 1, lateMs: 150 },
+    { mbps: 2.5, lateMs: 60 },
+    { mbps: 2.5, lateMs: 100 },
+    { mbps: 10, lateMs: 60 },
+  ])(
+    "$mbps Mbps で 1 個だけ $lateMs ms 遅れても、計測区間をまたぐ訂正で推定値が下がらない",
+    ({ mbps, lateMs }) => {
+      const sizeBytes = 1_100;
+      const intervalMs = (sizeBytes * 8) / (mbps * 1_000);
+      let corrections = 0;
+      for (let position = 0; position < 40; position++) {
+        // Arrange: 一定レートで 2 秒送り、遅れる packet の位置だけを変える
+        const count = Math.round(2_000 / intervalMs);
+        const lateIndex = Math.floor(count / 2) + position;
+        const path = {
+          firstSeq: 1,
+          intervalMs,
+          baseDelayMs: 20,
+          flushPhaseMs: 0,
+          packets: Array.from({ length: count }, (_, i) => ({
+            sizeBytes,
+            lateMs: i === lateIndex ? lateMs : 0,
+          })),
+        };
+        const feedbacks = receiveOverPath(path);
+        corrections += feedbacks.filter((f) => f.correction).length;
+
+        // Act
+        const { samples } = estimateOverPath(
+          path,
+          feedbacks,
+          (clock) => new LightweightBandwidthEstimator({ clock }),
+        );
+
+        // Assert: 公開した推定値はすべて実レートの 8 割以上
+        const published = samples
+          .map((s) => s.bitrate)
+          .filter((bps) => bps > 0);
+        expect(published.length).toBeGreaterThan(0);
+        expect(Math.min(...published)).toBeGreaterThan(mbps * 1_000_000 * 0.8);
+      }
+      // Assert: 遅着が実際に訂正として届いている
+      expect(corrections).toBeGreaterThan(0);
+    },
+  );
+
+  test("遅着から範囲全体を送り直す feedback (libwebrtc) でも、訂正された packet を計測に入れない", () => {
+    // Arrange: 5ms ごとに送った 60 packet。最初の報告で 5 番だけが未受信
+    let nowMs = 10_000;
+    const estimator = new LightweightBandwidthEstimator({ clock: () => nowMs });
+    const sendMs = (seq: number) => 10_000 + seq * 5;
+    const recvUs = (seq: number) => (sendMs(seq) + 20) * 1_000;
+    for (let seq = 1; seq <= 60; seq++) {
+      estimator.rtpPacketSent(twccSentInfo(seq, 1_000, sendMs(seq)));
+    }
+    const range = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => from + i);
+    nowMs = 10_200;
+    estimator.receiveTWCC(
+      wireTwccFeedback(
+        1,
+        range(1, 30).map((seq) => (seq === 5 ? undefined : recvUs(seq))),
+      ),
+    );
+
+    // Act: 5 番の遅着と新しい 31〜60 番を、5 番から始まる 1 つの feedback で報告する
+    nowMs = 10_400;
+    estimator.receiveTWCC(
+      wireTwccFeedback(
+        5,
+        range(5, 60).map((seq) => (seq === 5 ? recvUs(30) : recvUs(seq))),
+      ),
+    );
+
+    // Assert: 31〜60 番だけのレートになる
+    expect(estimator.availableBitrate).toBe(
+      Math.trunc((30 * 1_000 * 8 * 1_000) / (29 * 5)),
+    );
   });
 });

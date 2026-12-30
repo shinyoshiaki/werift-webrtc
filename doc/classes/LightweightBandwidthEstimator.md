@@ -15,6 +15,9 @@ specific to this estimator and are not part of the shared interface. GCC send-pa
 RTT, process interval) are no-ops so [RTCRtpSender](RTCRtpSender.md) can call them
 unconditionally.
 
+A packet first reported as not received does not count toward the rates,
+even when a later feedback corrects it to received.
+
 ## See
 
 CumulativeResult

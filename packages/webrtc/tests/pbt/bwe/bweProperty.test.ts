@@ -4,32 +4,51 @@ import {
   propertySeeds,
   seededRandom,
 } from "../../../../pbt/src";
-import { LightweightBandwidthEstimator, PacketResult } from "../../../src";
+import {
+  GccBandwidthEstimator,
+  LightweightBandwidthEstimator,
+  PacketResult,
+} from "../../../src";
 import { milliTime } from "../../../src/utils";
 import { runGccSimulation } from "../../media/gccSimulation";
+import {
+  estimateOverPath,
+  receiveOverPath,
+  type TwccPath,
+} from "../../media/twccReorderSimulation";
 import { syntheticTwccFeedback, twccSentInfo } from "../../media/twccTestUtils";
 import {
   randomBitrateUpdates,
   randomConstantRateStream,
   randomGccScenario,
+  randomReorderedPath,
 } from "./generator";
 
 /**
  * Bandwidth-estimator property test: claims that hold for the lightweight and GCC
  * estimators on any input a seed draws (`bwe/generator.ts`). GCC runs in the
- * bottleneck simulation of `tests/media/gccSimulation.ts`.
+ * bottleneck simulation of `tests/media/gccSimulation.ts`. Reordered paths run
+ * through a real `ReceiverTWCC` (`tests/media/twccReorderSimulation.ts`), with
+ * and without its corrections of late arrivals.
  *
  * CI runs `WERIFT_BWE_SEEDS` (default 24) seeds per property from
  * `WERIFT_BWE_SEED` (default 1); `WERIFT_BWE_STEPS` (default 3) is the number
  * of phases of a GCC scenario. A failing title prints the replay environment.
  */
-const { seeds, steps, replay } = propertySeeds("WERIFT_BWE", {
+const { seeds, steps, replay, seedSelected } = propertySeeds("WERIFT_BWE", {
   seeds: 24,
   steps: 3,
 });
 const cases = seeds.map((seed) => ({ seed }));
 const title = (claim: string) =>
   `${claim}: seed $seed (replay: ${replay("$seed")})`;
+
+const pathBps = ({ packets, intervalMs }: TwccPath) =>
+  (packets[0]!.sizeBytes * 8 * 1_000) / intervalMs;
+const lightweight = (clock: () => number) =>
+  new LightweightBandwidthEstimator({ clock });
+const mean = (values: number[]) =>
+  values.reduce((sum, v) => sum + v, 0) / values.length;
 
 describe("bandwidth estimator property", propertyOptions(), () => {
   test.each(cases)(
@@ -114,6 +133,99 @@ describe("bandwidth estimator property", propertyOptions(), () => {
         (v, i) => v !== (i === 0 ? 0 : updates[i - 1]),
       );
       expect(fired).toEqual(expected);
+    },
+  );
+
+  test.each(cases)(
+    title(
+      "lightweight: ボトルネックと損失がなければ、並べ替えがあっても推定値は実レートの 6 割を下回らない",
+    ),
+    ({ seed }) => {
+      // Arrange: 最大 5% の packet が遅れる一定レートの送信
+      const path = randomReorderedPath(seededRandom(seed), {
+        maxLateRate: 0.05,
+        maxLossRate: 0,
+      });
+
+      // Act
+      const { samples } = estimateOverPath(
+        path,
+        receiveOverPath(path),
+        lightweight,
+      );
+
+      // Assert: 最初の推定値が出てから、一度も大きく下がらない
+      const published = samples.map((s) => s.bitrate).filter((bps) => bps > 0);
+      expect(published.length).toBeGreaterThan(0);
+      expect(Math.min(...published)).toBeGreaterThan(pathBps(path) * 0.6);
+    },
+  );
+
+  /** 訂正の検査が実際に通った場面の数 */
+  const covered = { afterReset: 0, overOneSecond: 0, severalInFlush: 0 };
+
+  test.each(cases)(
+    title(
+      "訂正の feedback を除いた場合と比べ、lightweight の推定値と congestionScore は同じで、GCC の平均は 8 割を下回らない",
+    ),
+    ({ seed }) => {
+      // Arrange: 並べ替え最大 30%・損失最大 10% の経路と、訂正を除いた feedback
+      const path = randomReorderedPath(seededRandom(seed), {
+        maxLateRate: 0.3,
+        maxLossRate: 0.1,
+      });
+      const feedbacks = receiveOverPath(path);
+      const regular = feedbacks.filter((f) => !f.correction);
+      const perFlush = new Map<number, number>();
+      for (const { correction, flush, twcc } of feedbacks) {
+        if (!correction) continue;
+        perFlush.set(flush, (perFlush.get(flush) ?? 0) + 1);
+        const index = (twcc.baseSequenceNumber - path.firstSeq) & 0xffff;
+        if (path.packets[index]!.lateMs! > 1_000) covered.overOneSecond++;
+      }
+      covered.severalInFlush += [...perFlush.values()].filter(
+        (n) => n > 1,
+      ).length;
+
+      // Act
+      const corrected = estimateOverPath(
+        path,
+        feedbacks,
+        lightweight,
+        (estimator) => {
+          const { cumulativeResult } = estimator as unknown as {
+            cumulativeResult: { numPackets: number };
+          };
+          if (cumulativeResult.numPackets === 0) covered.afterReset++;
+        },
+      );
+      const uncorrected = estimateOverPath(path, regular, lightweight);
+      const gcc = (clock: () => number) => {
+        const estimator = new GccBandwidthEstimator(pathBps(path), { clock });
+        estimator.setNetworkAvailable(true);
+        return estimator;
+      };
+      const gccCorrected = estimateOverPath(path, feedbacks, gcc);
+      const gccUncorrected = estimateOverPath(path, regular, gcc);
+
+      // Assert: lightweight は通常の feedback を受けるたびに同じ値と score になる
+      expect(corrected.samples).toEqual(uncorrected.samples);
+      // Assert: GCC は訂正で推定値が大きく下がらない
+      const gccMean = (run: typeof gccCorrected) =>
+        mean(run.samples.map((s) => s.bitrate));
+      expect(gccMean(gccCorrected)).toBeGreaterThan(
+        gccMean(gccUncorrected) * 0.8,
+      );
+    },
+  );
+
+  test.skipIf(seedSelected)(
+    "計測のリセット直後の訂正・1 秒を超える遅着・1 回の送信で複数の訂正が seed に含まれる",
+    () => {
+      // Assert: 訂正の性質が空振りしていない
+      expect(covered.afterReset).toBeGreaterThan(0);
+      expect(covered.overOneSecond).toBeGreaterThan(0);
+      expect(covered.severalInFlush).toBeGreaterThan(0);
     },
   );
 });

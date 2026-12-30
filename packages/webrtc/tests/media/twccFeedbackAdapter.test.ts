@@ -131,6 +131,42 @@ describe("TwccFeedbackAdapter", () => {
     expect(late.map((p) => p.extSeq)).toEqual([65530]);
     expect(next.map((p) => p.extSeq)).toEqual([65538]);
   });
+
+  test("未受信と報告済みの packet だけに previouslyLost を付け、reset で忘れる", () => {
+    // Arrange: 3 packet を送り、2 番を未受信と報告する
+    const adapter = new TwccFeedbackAdapter(10_000);
+    const send = () => {
+      for (let seq = 1; seq <= 3; seq++) {
+        adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+      }
+    };
+    const flags = (base: number, recvUs: (number | undefined)[]) =>
+      adapter
+        .onFeedback(wireTwccFeedback(base, recvUs), 1_100)
+        .map((p) => [p.extSeq, p.received, p.previouslyLost]);
+    send();
+    expect(flags(1, [1_010_000, undefined])).toEqual([
+      [1, true, false],
+      [2, false, false],
+    ]);
+
+    // Act / Assert: 2 番の再報告と訂正には付き、初めて報告する 3 番には付かない
+    expect(flags(2, [undefined])).toEqual([[2, false, true]]);
+    expect(flags(2, [1_020_000, 1_021_000])).toEqual([
+      [2, true, true],
+      [3, true, false],
+    ]);
+
+    // Act: 未受信と報告したあとに reset し、同じ番号を送り直す
+    adapter.reset();
+    send();
+    flags(1, [undefined, 1_010_000]);
+    adapter.reset();
+    send();
+
+    // Assert: 前の報告は残っていない
+    expect(flags(1, [1_010_000])).toEqual([[1, true, false]]);
+  });
 });
 
 /** Test-only read: the adapter's send history keyed by extended sequence. */

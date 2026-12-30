@@ -28,6 +28,9 @@ const kLightweightSentInfoMaxAgeMs = 10_000;
  * RTT, process interval) are no-ops so {@link RTCRtpSender} can call them
  * unconditionally.
  *
+ * A packet first reported as not received does not count toward the rates,
+ * even when a later feedback corrects it to received.
+ *
  * @see CumulativeResult
  */
 export class LightweightBandwidthEstimator
@@ -101,7 +104,13 @@ export class LightweightBandwidthEstimator
     // sender: ignore it like GCC does, so an idle sender does not count it
     // toward congestion (develop only ever delivered the sender's own TWCC).
     const nowMs = this.clock();
-    const packets = this.feedbackAdapter.onFeedback(feedback, nowMs);
+    // Ignore corrections of packets already reported as not received. They were
+    // sent in an interval that is usually measured by now: adding one to the
+    // current interval would stretch its send time back over that interval
+    // without the bytes sent in it, and the rate would come out far too low.
+    const packets = this.feedbackAdapter
+      .onFeedback(feedback, nowMs)
+      .filter((packet) => !packet.previouslyLost);
     if (packets.length === 0) return;
 
     const elapsedMs = nowMs - this.cumulativeResult.firstPacketSentAtMs;

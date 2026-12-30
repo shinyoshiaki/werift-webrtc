@@ -18,6 +18,15 @@ Extended (unwrapped) transport-wide sequence number.
 
 ***
 
+### previouslyLost?
+
+> `optional` **previouslyLost?**: `boolean`
+
+True when an earlier feedback already reported this packet as not
+received, so this entry repeats or corrects that report.
+
+***
+
 ### received
 
 > **received**: `boolean`

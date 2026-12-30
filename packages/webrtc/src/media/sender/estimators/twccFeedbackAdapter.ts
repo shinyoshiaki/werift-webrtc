@@ -33,6 +33,11 @@ export interface TwccPacketFeedback {
    * unwrapped). `undefined` when lost or reported without a receive delta.
    */
   recvMs?: number;
+  /**
+   * True when an earlier feedback already reported this packet as not
+   * received, so this entry repeats or corrects that report.
+   */
+  previouslyLost?: boolean;
 }
 
 /**
@@ -46,7 +51,8 @@ export interface TwccPacketFeedback {
  *   packet is reported as received **at most once**. Later re-reports
  *   (duplicate or corrective feedback) are ignored.
  * - A packet reported as not received stays in history; a later feedback may
- *   still report it as received.
+ *   still report it as received. Such an entry is marked
+ *   {@link TwccPacketFeedback.previouslyLost}.
  *
  * Time contract. Three times are involved, all on the caller's clock (ms):
  * - `SentInfo.sendingAtMs`: right before the packet is handed to ICE.
@@ -80,6 +86,8 @@ export class TwccFeedbackAdapter {
    * each of them individually instead of relying on the early stop.
    */
   private readonly outOfOrderKeys = new Set<number>();
+  /** Keys in history that a feedback has reported as not received. */
+  private readonly reportedLostKeys = new Set<number>();
   private readonly sentUnwrapper = new TransportWideSeqUnwrapper();
   private readonly refTimeUnwrapper = new TwccReferenceTimeUnwrapper();
   private lastFeedbackSeq: number | undefined;
@@ -143,7 +151,7 @@ export class TwccFeedbackAdapter {
     for (const [extSeq, info] of this.history) {
       if (this.outOfOrderKeys.has(extSeq)) continue;
       if (!this.isOutOfRange(extSeq, info)) break;
-      this.history.delete(extSeq);
+      this.forget(extSeq);
     }
     for (const extSeq of this.outOfOrderKeys) {
       const info = this.history.get(extSeq);
@@ -164,6 +172,7 @@ export class TwccFeedbackAdapter {
   private forget(extSeq: number) {
     this.history.delete(extSeq);
     this.outOfOrderKeys.delete(extSeq);
+    this.reportedLostKeys.delete(extSeq);
   }
 
   /**
@@ -203,8 +212,10 @@ export class TwccFeedbackAdapter {
         this.forget(extSeq);
         continue;
       }
+      const previouslyLost = this.reportedLostKeys.has(extSeq);
       if (!result.received) {
-        out.push({ extSeq, sent, received: false });
+        this.reportedLostKeys.add(extSeq);
+        out.push({ extSeq, sent, received: false, previouslyLost });
         continue;
       }
       this.forget(extSeq);
@@ -213,6 +224,7 @@ export class TwccFeedbackAdapter {
         sent,
         received: true,
         recvMs: hasTwccReceiveTiming(result) ? result.receivedAtMs : undefined,
+        previouslyLost,
       });
     }
     this.pruneHistory();
@@ -223,6 +235,7 @@ export class TwccFeedbackAdapter {
   reset(): void {
     this.history.clear();
     this.outOfOrderKeys.clear();
+    this.reportedLostKeys.clear();
     this.sentUnwrapper.reset();
     this.refTimeUnwrapper.reset();
     this.lastFeedbackSeq = undefined;

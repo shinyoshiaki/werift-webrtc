@@ -1,0 +1,168 @@
+import { vi } from "vitest";
+import type { BandwidthEstimator, TransportWideCC } from "../../src";
+import { ReceiverTWCC } from "../../src/media/receiver/receiverTwcc";
+import { microTime } from "../../src/utils";
+import { decodeTwccFeedback, twccSentInfo } from "./twccTestUtils";
+
+/** One packet of a {@link TwccPath}. */
+export type PathPacket = {
+  sizeBytes: number;
+  /** Extra delay on top of the path's base delay (reordering). */
+  lateMs?: number;
+  lost?: boolean;
+};
+
+/** A constant-rate stream over a path without a bottleneck. */
+export type TwccPath = {
+  /** Extended transport-wide sequence number of the first packet. */
+  firstSeq: number;
+  intervalMs: number;
+  /** One-way delay of media and feedback. */
+  baseDelayMs: number;
+  /** Offset of the receiver's 100ms feedback timer. */
+  flushPhaseMs: number;
+  packets: PathPacket[];
+};
+
+/** A feedback read back from the wire, as the sender receives it. */
+export type PathFeedback = {
+  twcc: TransportWideCC;
+  /** When it reaches the sender. */
+  atMs: number;
+  /** Receiver flush that sent it. */
+  flush: number;
+  /** Only corrects packets already reported as not received. */
+  correction: boolean;
+};
+
+const FLUSH_INTERVAL_MS = 100;
+/** Sender clock of the first packet. */
+const START_MS = 10_000;
+
+const sentAtMs = (path: TwccPath, index: number) =>
+  START_MS + index * path.intervalMs;
+
+/** Act: run a real `ReceiverTWCC` over the path and return its feedback. */
+export function receiveOverPath(path: TwccPath): PathFeedback[] {
+  const arrivals = path.packets
+    .map(({ lateMs = 0, lost }, i) => ({
+      seq: path.firstSeq + i,
+      atMs: sentAtMs(path, i) + path.baseDelayMs + lateMs,
+      lost,
+    }))
+    .filter(({ lost }) => !lost)
+    .sort((a, b) => a.atMs - b.atMs);
+  // ReceiverTWCC は sendRtcp の失敗を握りつぶすので、保存だけして後で直列化する
+  const sent: (Omit<PathFeedback, "twcc"> & {
+    packet: { serialize(): Buffer };
+  })[] = [];
+  let nowMs = 0;
+  let flush = 0;
+  let rx!: ReceiverTWCC;
+  const sendRtcp = async ([packet]: {
+    serialize(): Buffer;
+    feedback: TransportWideCC;
+  }[]) => {
+    const cursor = rx.nextReportTsn;
+    const behind =
+      cursor === undefined
+        ? 0
+        : (cursor - packet!.feedback.baseSequenceNumber) & 0xffff;
+    sent.push({
+      packet: packet!,
+      atMs: nowMs + path.baseDelayMs,
+      flush,
+      correction: behind > 0 && behind < 0x8000,
+    });
+  };
+  // microTime() が模擬時刻を返すように、単調時計だけを差し替える
+  const clock = vi.spyOn(process.hrtime, "bigint").mockReturnValue(0n);
+  try {
+    const originUs = microTime();
+    const setNow = (ms: number) => {
+      nowMs = ms;
+      clock.mockReturnValue(
+        (BigInt(Math.round(ms * 1_000)) - originUs) * 1_000n,
+      );
+    };
+    rx = new ReceiverTWCC({ sendRtcp } as never, 1, 2);
+    rx.twccRunning = false;
+    const timer = rx as unknown as { sendTWCC(): void };
+    let nextFlushMs = START_MS + path.flushPhaseMs;
+    const flushUntil = (ms: number) => {
+      for (; nextFlushMs <= ms; nextFlushMs += FLUSH_INTERVAL_MS) {
+        setNow(nextFlushMs);
+        flush++;
+        timer.sendTWCC();
+      }
+    };
+    for (const { seq, atMs } of arrivals) {
+      flushUntil(atMs);
+      setNow(atMs);
+      flush++;
+      rx.handleTWCC(seq & 0xffff);
+    }
+    flushUntil(nowMs + FLUSH_INTERVAL_MS);
+  } finally {
+    clock.mockRestore();
+  }
+  return sent.map(({ packet, ...rest }) => ({
+    ...rest,
+    twcc: decodeTwccFeedback(packet as never),
+  }));
+}
+
+/**
+ * Act: send the path's packets with an estimator on the simulated clock and
+ * deliver `feedbacks`. Returns the state after each regular feedback, so runs
+ * with and without the corrections line up one to one.
+ */
+export function estimateOverPath<T extends BandwidthEstimator>(
+  path: TwccPath,
+  feedbacks: PathFeedback[],
+  createEstimator: (clock: () => number) => T,
+  /** Called right before each correction is delivered. */
+  beforeCorrection?: (estimator: T) => void,
+) {
+  let nowMs = START_MS;
+  const estimator = createEstimator(() => nowMs);
+  let next = 0;
+  let nextProcessMs = START_MS;
+  const advance = (untilMs: number) => {
+    for (;;) {
+      const sendMs =
+        next < path.packets.length ? sentAtMs(path, next) : Infinity;
+      const processMs =
+        estimator.processIntervalMs > 0 ? nextProcessMs : Infinity;
+      const eventMs = Math.min(sendMs, processMs);
+      if (eventMs > untilMs) break;
+      nowMs = eventMs;
+      if (processMs <= sendMs) {
+        estimator.process(nowMs);
+        nextProcessMs += estimator.processIntervalMs;
+      } else {
+        const { sizeBytes } = path.packets[next]!;
+        estimator.rtpPacketSent(
+          twccSentInfo(path.firstSeq + next, sizeBytes, nowMs),
+        );
+        next++;
+      }
+    }
+    nowMs = untilMs;
+  };
+  const samples: { atMs: number; bitrate: number; score?: number }[] = [];
+  const score = () =>
+    (estimator as unknown as { congestionScore?: number }).congestionScore;
+  for (const { twcc, atMs, correction } of feedbacks) {
+    advance(atMs);
+    if (correction) beforeCorrection?.(estimator);
+    estimator.receiveTWCC(twcc);
+    if (correction) continue;
+    samples.push({
+      atMs,
+      bitrate: estimator.availableBitrate,
+      score: score(),
+    });
+  }
+  return { estimator, samples };
+}

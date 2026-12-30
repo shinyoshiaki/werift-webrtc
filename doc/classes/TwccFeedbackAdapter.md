@@ -16,7 +16,8 @@ Normalizes TWCC feedback before any estimator sees it
   packet is reported as received **at most once**. Later re-reports
   (duplicate or corrective feedback) are ignored.
 - A packet reported as not received stays in history; a later feedback may
-  still report it as received.
+  still report it as received. Such an entry is marked
+  [TwccPacketFeedback.previouslyLost](../interfaces/TwccPacketFeedback.md#previouslylost).
 
 Time contract. Three times are involved, all on the caller's clock (ms):
 - `SentInfo.sendingAtMs`: right before the packet is handed to ICE.
