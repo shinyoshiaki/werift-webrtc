@@ -3,9 +3,11 @@ import {
   DtlsServer,
   DtlsVersion,
   normalizeDtls12ClientHelloForCookie,
+  type Options,
 } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
 import { clientHelloBodyForDtls12Cookie } from "../../src/handshake/extensions/cookie";
+import type { ClientHello } from "../../src/handshake/message/client/hello";
 import {
   build12ClientHello,
   certPem,
@@ -19,6 +21,7 @@ import {
   waitUntil,
 } from "../utils";
 import {
+  clientHelloDatagram,
   createCookieClientHello,
   createExternalHvrListener,
   createExternalModeServer,
@@ -30,6 +33,7 @@ import {
   peerA,
   peerB,
   peerKeyOf,
+  wireVersions,
 } from "./externalHvrListener";
 
 /**
@@ -45,6 +49,65 @@ import {
 
 const closeAll = (...sockets: { close: () => Promise<void> }[]) =>
   Promise.all(sockets.map((s) => s.close().catch(() => {})));
+
+/** Let the handshake handler run up to its retransmission wait. */
+const settle = async () => {
+  for (let i = 0; i < 5; i++) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+};
+
+/** ClientHellos other than the accepted one, from the same source. */
+const interferingClientHellos: {
+  name: string;
+  make: (cookie: Buffer) => ClientHello;
+  truncate?: number;
+}[] = [
+  {
+    name: "a 1.3 capable CH without cookie",
+    make: () =>
+      build12ClientHello({ supportedVersions: wireVersions.dtls13And12 }),
+  },
+  {
+    name: "a 1.3 capable CH with the cookie",
+    make: (cookie) =>
+      build12ClientHello({
+        cookie,
+        supportedVersions: wireVersions.dtls13And12,
+      }),
+  },
+  {
+    name: "a CH without a common version",
+    make: (cookie) =>
+      build12ClientHello({
+        cookie,
+        supportedVersions: wireVersions.unsupported,
+      }),
+  },
+  {
+    name: "a CH that does not parse",
+    make: (cookie) => build12ClientHello({ cookie }),
+    truncate: 60,
+  },
+];
+
+const serverModes: { mode: string; options: Partial<Options> }[] = [
+  {
+    mode: "dual-stack, datagram-address",
+    options: { protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2] },
+  },
+  {
+    mode: "DTLS 1.2 only, datagram-address",
+    options: { protocolVersions: [DtlsVersion.V1_2] },
+  },
+  {
+    mode: "dual-stack, unpinned",
+    options: {
+      protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+      peerIdentityMode: "unpinned",
+    },
+  },
+];
 
 /** Handshake message types of the records the server sent (epoch 0). */
 const sentTypes = (transport: RecordingTransport) =>
@@ -534,6 +597,112 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
 
     await server.close();
   });
+
+  test("a dual-stack server starts DTLS 1.3 for a ClientHello that selects it before the commit, without the verifier", async () => {
+    // Arrange: 未 commit のデュアルスタックの外部モードサーバーを用意する
+    const { server, transport, calls } = createExternalModeServer({
+      options: { protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2] },
+    });
+
+    // Act: DTLS 1.3 を提示する ClientHello を渡す
+    transport.onData(
+      clientHelloDatagram(
+        build12ClientHello({ supportedVersions: wireVersions.dtls13And12 }),
+      ),
+      peerA,
+    );
+    await settle();
+
+    // Assert: 検証器を呼ばずに DTLS 1.3 のエンジンへ渡す
+    expect(calls).toEqual([]);
+    expect(externalModeState(server).engine13Started).toBe(true);
+
+    await server.close();
+  });
+
+  test.each(
+    interferingClientHellos.flatMap((c) =>
+      serverModes.map((m) => ({ ...c, ...m })),
+    ),
+  )(
+    "after the commit $name is dropped and the committed handshake goes on ($mode)",
+    async ({ make, truncate, options }) => {
+      // Arrange: 正規の CH2 を受信経路から受理させ、Flight4 を送信済みのサーバーを用意する
+      const { server, transport, cookies, calls } = createExternalModeServer({
+        options,
+      });
+      const { ch2, cookie } = createCookieClientHello(cookies, peerA);
+      transport.onData(clientHelloDatagram(ch2), peerA);
+      await settle();
+      const flight4 = sentTypes(transport);
+      expect(flight4).toContain(HandshakeType.server_hello_2);
+      const committed = externalModeState(server);
+      const sent = transport.sent.length;
+
+      // Act: 同じ送信元から別の ClientHello を渡す
+      transport.onData(
+        clientHelloDatagram(make(cookie), { recordSequence: 2, truncate }),
+        peerA,
+      );
+      await settle();
+
+      // Assert: 検証器も DTLS 1.3 エンジンも動かず、Alert も含め何も送らず、状態は変わらない
+      expect(calls).toHaveLength(1);
+      expect(transport.sent).toHaveLength(sent);
+      expect(externalModeState(server)).toEqual(committed);
+
+      // Act: 正規の CH2 を再送する
+      transport.onData(clientHelloDatagram(ch2, { recordSequence: 3 }), peerA);
+      await settle();
+
+      // Assert: キャッシュ済み Flight4 が再送される
+      expect(sentHandshakeTypes(transport.sent.slice(sent))).toEqual(flight4);
+      expect(externalModeState(server)).toEqual(committed);
+
+      await server.close();
+    },
+  );
+
+  test.each(
+    interferingClientHellos.flatMap((c) =>
+      serverModes.map((m) => ({ ...c, ...m })),
+    ),
+  )(
+    "$name handed over from inside the verifier is dropped and the outer ClientHello commits ($mode)",
+    async ({ make, truncate, options }) => {
+      // Arrange: 呼ばれると別の ClientHello を同じ受信経路へ同期で渡してから受理する検証器を用意する
+      const cookies = createListenerCookies();
+      const { ch2, cookie } = createCookieClientHello(cookies, peerA);
+      const { server, transport, calls } = createExternalModeServer({
+        cookies,
+        options,
+        verifier: () => {
+          transport.onData(
+            clientHelloDatagram(make(cookie), { recordSequence: 2, truncate }),
+            peerA,
+          );
+          return true;
+        },
+      });
+
+      // Act: 正規の CH2 を渡す
+      transport.onData(clientHelloDatagram(ch2), peerA);
+      await settle();
+
+      // Assert: 外側の CH2 だけが commit され、DTLS 1.3 エンジンは起動せず Flight4 が送られる
+      expect(calls).toHaveLength(1);
+      expect(externalModeState(server)).toMatchObject({
+        clientHelloCommitted: true,
+        cookie,
+        engine13Started: false,
+        tornDown: false,
+        alertSent: false,
+      });
+      expect(sentTypes(transport)).toContain(HandshakeType.server_hello_2);
+
+      await server.close();
+    },
+  );
 
   test.each([
     [

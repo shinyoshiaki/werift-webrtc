@@ -13,7 +13,28 @@ export type ClientHelloEvent =
   /** The genuine cookie on a ClientHello with other parameters (EMS added). */
   | "otherParameters"
   /** A new handshake from the same source with its own valid cookie. */
-  | "otherValidHandshake";
+  | "otherValidHandshake"
+  /** Offers DTLS 1.3 and 1.2, without a cookie. */
+  | "dtls13Cookieless"
+  /** Offers DTLS 1.3 and 1.2, with the genuine cookie. */
+  | "dtls13WithCookie"
+  /** The genuine cookie, but no version the server supports. */
+  | "noCommonVersion"
+  /** The genuine ClientHello with its end cut off: does not parse. */
+  | "malformed";
+
+const allEvents = [
+  "genuine",
+  "cookieless",
+  "otherSource",
+  "tamperedCookie",
+  "otherParameters",
+  "otherValidHandshake",
+  "dtls13Cookieless",
+  "dtls13WithCookie",
+  "noCommonVersion",
+  "malformed",
+] as const satisfies readonly ClientHelloEvent[];
 
 /** What the verifier does with each call. */
 export type VerifierMode =
@@ -25,21 +46,24 @@ export type VerifierMode =
 /** A value an unreliable verifier returns instead of its answer. */
 export type VerifierFault = "false" | "throw" | "promise" | "rejection" | "one";
 
-/** A random scenario: the verifier and the events in delivery order. */
+/**
+ * A random scenario: the verifier, the events in delivery order, whether the
+ * server also offers DTLS 1.3, the ClientHello each verifier call hands back
+ * to the server synchronously (undefined: none), and whether a ClientHello
+ * that selects DTLS 1.3 may arrive before the commit (it ends the scenario, so
+ * only some scenarios have it).
+ */
 export const drawScenario = (random: SeededRandom, steps: number) => {
   const verifier: VerifierMode = random.pick(["honest", "unreliable"] as const);
   const events: ClientHelloEvent[] = [...Array(steps).keys()].map(() =>
-    random.pick([
-      "genuine",
-      "genuine",
-      "cookieless",
-      "otherSource",
-      "tamperedCookie",
-      "otherParameters",
-      "otherValidHandshake",
-    ] as const),
+    random.chance(0.15) ? "genuine" : random.pick(allEvents),
   );
-  return { verifier, events };
+  const dualStack = random.chance(0.6);
+  const nested: ClientHelloEvent | undefined = random.chance(0.5)
+    ? random.pick(allEvents)
+    : undefined;
+  const dtls13BeforeCommit = random.chance(0.15);
+  return { verifier, events, dualStack, nested, dtls13BeforeCommit };
 };
 
 /** The unreliable verifier's answer for one call: undefined keeps the honest one. */

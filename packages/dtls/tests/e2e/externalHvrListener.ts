@@ -33,7 +33,7 @@ import {
   keyPem,
   rsaSignatureHash,
 } from "../fixture";
-import { RecordingTransport } from "../utils";
+import { createHandshakeRecord, RecordingTransport } from "../utils";
 
 /**
  * Shared Arrange for `Options.verifyHelloVerifyCookie` (external DTLS 1.2
@@ -424,6 +424,41 @@ export const deliverClientHello = async (
   }
 };
 
+/**
+ * The datagram of a ClientHello for `transport.onData` (the whole receive path:
+ * record parsing, reassembly, handshake errors). `truncate` drops bytes from
+ * the end of its body, so the message arrives whole but does not parse.
+ */
+export const clientHelloDatagram = (
+  hello: ClientHello,
+  {
+    recordSequence = 1,
+    truncate = 0,
+  }: { recordSequence?: number; truncate?: number } = {},
+) => {
+  const body = hello.serialize();
+  const received = body.subarray(0, body.length - truncate);
+  return createHandshakeRecord(
+    new FragmentedHandshake(
+      HandshakeType.client_hello_1,
+      received.length,
+      hello.cookie.length === 0 ? 0 : 1,
+      0,
+      received.length,
+      received,
+    ),
+    { sequenceNumber: recordSequence },
+  );
+};
+
+/** ClientHello.supported_versions wire values. */
+export const wireVersions = {
+  /** Offers DTLS 1.3 and 1.2: a dual-stack server selects 1.3. */
+  dtls13And12: [0xfefc, 0xfefd],
+  /** DTLS 1.1 only: no version in common with any werift server. */
+  unsupported: [0xfeff],
+};
+
 /** Association state a dropped ClientHello must not change. */
 export const externalModeState = (server: DtlsServer) => {
   const s = server as any;
@@ -436,5 +471,9 @@ export const externalModeState = (server: DtlsServer) => {
     remoteRandom: s.cipher.remoteRandom,
     localRandom: s.cipher.localRandom,
     localKeyPair: s.cipher.localKeyPair,
+    engine13Started: s.engine13 !== undefined,
+    tornDown: s.associationTornDown,
+    alertSent: s.alertSent,
+    terminated: server.terminated,
   };
 };

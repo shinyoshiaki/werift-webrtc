@@ -841,7 +841,8 @@ export class DtlsServer extends DtlsSocket {
    * Ask `Options.verifyHelloVerifyCookie` about a cookie, with copies of the
    * cookie and the received ClientHello body. Only a synchronous `true`
    * accepts: a throw, a Promise or any other value rejects (and is logged).
-   * A ClientHello the verifier itself hands to this server is dropped, so one
+   * A peer-restart ClientHello the verifier itself hands to this server is
+   * dropped here (others already in the ClientHello dispatch), so one
    * ClientHello never asks it twice.
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello the verifier does not accept with true changes nothing (%s)"
    */
@@ -911,13 +912,55 @@ export class DtlsServer extends DtlsSocket {
   }
 
   /**
-   * A DTLS 1.2 ClientHello in the external cookie mode
-   * (`Options.verifyHelloVerifyCookie`): never a HelloVerifyRequest. Before
-   * the commit, the verifier is asked once about a cookie and only its `true`
-   * commits; after it, only a copy of the committed ClientHello (same peer,
-   * cookie and bytes) resends the cached Flight4, without the verifier.
-   * Everything else is dropped without any state change. Returns false when
+   * A ClientHello in the external cookie mode that must not start anything:
+   * one the running verifier handed over is dropped, and after the commit only
+   * a copy of the committed ClientHello (same peer and received bytes, cookie
+   * included) resends the cached Flight4. Compared before it is parsed or
+   * selects a version, so another one can neither start DTLS 1.3 nor end the
+   * committed handshake with an alert or a parse error. Returns false when
    * the handshake handler must stop.
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "after the commit $name is dropped and the committed handshake goes on ($mode)"
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "$name handed over from inside the verifier is dropped and the outer ClientHello commits ($mode)"
+   */
+  private async handleClientHelloDuringExternalHandshake(
+    handshake: FragmentedHandshake,
+    replyTo: Address | undefined,
+    isActive: () => boolean,
+  ): Promise<boolean> {
+    const committed = this.dtls.externallyVerifiedClientHello;
+    const peerKey = this.cookiePeerKey(replyTo);
+    if (
+      this.verifyingExternalCookie ||
+      !committed ||
+      committed.peerKey !== peerKey ||
+      !committed.clientHello.equals(handshake.fragment)
+    ) {
+      log(
+        this.dtls.sessionId,
+        "external cookie mode: drop another ClientHello while the verifier runs or after the commit",
+        { peerKey },
+      );
+      return false;
+    }
+    log(
+      this.dtls.sessionId,
+      "duplicate cookie CH2 — Flight4 resend without re-commit",
+    );
+    await new Flight4(this.transport, this.dtls, this.cipher, this.srtp).exec(
+      handshake,
+      ClientHello.deSerialize(handshake.fragment),
+      this.options.certificateRequest,
+    );
+    return isActive();
+  }
+
+  /**
+   * A DTLS 1.2 ClientHello in the external cookie mode
+   * (`Options.verifyHelloVerifyCookie`) before the commit: never a
+   * HelloVerifyRequest. The verifier is asked once about a cookie and only
+   * its `true` commits; everything else is dropped without any state change.
+   * After the commit: {@link handleClientHelloDuringExternalHandshake}.
+   * Returns false when the handshake handler must stop.
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again"
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "after the commit another cookie, source or ClientHello is dropped without calling the verifier"
    */
@@ -937,32 +980,6 @@ export class DtlsServer extends DtlsSocket {
         { peerKey },
       );
       return false;
-    }
-    if (this.dtls.clientHelloCommitted || this.dtls.flight >= 4) {
-      const committed = this.dtls.externallyVerifiedClientHello;
-      if (
-        !committed ||
-        committed.peerKey !== peerKey ||
-        !committed.cookie.equals(clientHello.cookie) ||
-        !committed.clientHello.equals(handshake.fragment)
-      ) {
-        log(
-          this.dtls.sessionId,
-          "external cookie mode: drop another ClientHello after the commit",
-          { peerKey },
-        );
-        return false;
-      }
-      log(
-        this.dtls.sessionId,
-        "duplicate cookie CH2 — Flight4 resend without re-commit",
-      );
-      await new Flight4(this.transport, this.dtls, this.cipher, this.srtp).exec(
-        handshake,
-        clientHello,
-        this.options.certificateRequest,
-      );
-      return isActive();
     }
     if (
       !this.acceptsExternalHelloVerifyCookie(
@@ -1058,6 +1075,27 @@ export class DtlsServer extends DtlsSocket {
               );
               return;
             }
+            // An external listener owns the HelloVerifyRequest: this server
+            // only asks the application's verifier (never re-challenges).
+            const verifyCookie = this.options.verifyHelloVerifyCookie;
+            if (
+              verifyCookie &&
+              (this.verifyingExternalCookie ||
+                this.dtls.clientHelloCommitted ||
+                this.dtls.flight >= 4)
+            ) {
+              // Before parsing and version selection: neither may act on it.
+              if (
+                !(await this.handleClientHelloDuringExternalHandshake(
+                  handshake,
+                  replyTo,
+                  isActive,
+                ))
+              ) {
+                return;
+              }
+              break;
+            }
             const clientHello = ClientHello.deSerialize(handshake.fragment);
 
             // Association-layer version negotiation for every 1.2-path
@@ -1117,9 +1155,6 @@ export class DtlsServer extends DtlsSocket {
               preference: this.protocolVersions,
             });
 
-            // An external listener owns the HelloVerifyRequest: this server
-            // only asks the application's verifier (never re-challenges).
-            const verifyCookie = this.options.verifyHelloVerifyCookie;
             if (verifyCookie) {
               if (
                 !(await this.handleExternallyVerifiedClientHello(

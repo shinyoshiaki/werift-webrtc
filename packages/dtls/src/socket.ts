@@ -2679,7 +2679,8 @@ export interface Options {
    * - A retransmission of the accepted ClientHello (same `peerKey`, cookie and
    *   bytes) is answered with the cached server flight without calling it
    *   again, so a single-use or short-lived cookie does not stop it. Any other
-   *   ClientHello after that is dropped without calling it, also one that
+   *   ClientHello after that is dropped without calling it or answering it,
+   *   whatever version it offers and also when it does not parse, and one that
    *   differs only in the cookie: the handshake hash covers the cookie, so
    *   the committed handshake fails with a client that moved on to another
    *   one. Answer a repeated first ClientHello with the same cookie where
