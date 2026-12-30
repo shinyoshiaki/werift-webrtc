@@ -359,7 +359,7 @@ Prefer `sender.senderBWE as LightweightBandwidthEstimator` (or
 
 > **get** **targetBitrate**(): `number`
 
-Werift extension: the last value of [onTargetBitrate](#ontargetbitrate); 0 without an estimate.
+Werift extension: the last value of [onTargetBitrate](#ontargetbitrate); 0 without an estimate or after stop.
 
 ##### Returns
 

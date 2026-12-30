@@ -729,7 +729,7 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 With GCC, each sender queues its RTP and writes it at the pacing rate (1.1 × the estimate, more while probing). The queue does not drop packets for their number or age, so a key frame larger than the rate arrives whole. Instead, it reacts in two steps (the lightweight / disabled estimators have no queue):
 
 1. **The encoder is told first.** When the queue needs more than 300 ms to drain, `sender.onTargetBitrate` fires in the same turn with a lower value: the estimate minus what drains the excess in one second, at least half of the estimate. It falls again only by 10 % or more, and returns to the estimate when less than 100 ms is queued. `onAvailableBitrate`, the pacing rate and the retransmission budget do not change.
-2. **Then the queue is sent faster than the estimate**, just enough that packets wait at most `maxQueueTimeMs` on average. This can overload the path for a moment, so an encoder that follows `onTargetBitrate` should make it rare.
+2. **Then the queue is sent faster than the estimate**, just enough that packets wait at most `maxQueueTimeMs` on average. This can overload the path for as long as more is sent than the estimate, so make the encoder follow `onTargetBitrate`; then it should be rare and short. An application that cannot lower its input (for example an SFU that forwards it) should send less another way, such as switching to a lower layer.
 
 ```ts
 const pc = new RTCPeerConnection({

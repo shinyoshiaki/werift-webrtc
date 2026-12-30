@@ -66,7 +66,7 @@ describe("OutgoingQueue の加速", () => {
         });
       }
 
-      // Act
+      // Act: 5 個が待っている状態で、流す速さを求める
       const rate = queue.drainRateBps();
       clock.restore();
 
@@ -155,7 +155,7 @@ describe("RTCRtpSender の送信キュー", () => {
     });
     const startedAt = performance.now();
 
-    // Act
+    // Act: 100 個を一度に送り、全部が書かれるまで待つ
     await sendFrame(sender, 0, 100);
 
     // Assert: 全部が、通常のペースの半分未満の時間で届く
@@ -171,7 +171,7 @@ describe("RTCRtpSender の送信キュー", () => {
     );
     const startedAt = performance.now();
 
-    // Act
+    // Act: 100 個を一度に送り、全部が書かれるまで待つ
     await sendFrame(sender, 0, 100);
 
     // Assert: 加速のレート (上限 2 秒) で待つこともない
@@ -314,7 +314,7 @@ describe("RTCRtpSender の送信キュー", () => {
     // Act: 目標が下がって戻る
     await sendFrame(sender, 0, 25);
 
-    // Assert
+    // Assert: 全部が届き、流れた後の目標は推定値に戻っている
     expect(sentPackets).toHaveLength(25);
     expect(sender.targetBitrate).toBe(300_000);
   });
@@ -350,14 +350,15 @@ describe("RTCRtpSender の送信キュー", () => {
     for (let i = 0; i < 10; i++) await Promise.resolve();
     const targets = recordTargets(sender);
 
-    // Act
+    // Act: 25 個が待っている間に停止し、止めていた書き込みを進める
     sender.stop();
     release();
     await sending;
     await setTimeout(10);
 
-    // Assert
+    // Assert: 停止後の通知はなく、目標値は 0 になる
     expect(targets).toEqual([]);
+    expect(sender.targetBitrate).toBe(0);
   });
 });
 

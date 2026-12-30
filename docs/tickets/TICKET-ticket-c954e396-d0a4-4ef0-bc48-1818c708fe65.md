@@ -559,7 +559,7 @@ GCC の送信キューだけが対象。lightweight / disabled にはキュー�
 - [x] 330 kbps のペースで 30 kB (25 個) を一度に送ると、全部が順番どおりに、加速せずに届く。
 - [x] ペースに収まらない量でも捨てず、平均の待ちが `maxQueueTimeMs` 以内に収まる。
 - [x] 滞留すると同じターンに 1 回だけ `onTargetBitrate` が下がり、流れたら推定値に戻る。`onAvailableBitrate` は発火しない。
-- [x] `onAvailableBitrate` のリスナーが読む `targetBitrate` は更新済みの値で、リスナーが例外を投げても `onTargetBitrate` は出る。
+- [x] `onAvailableBitrate` のリスナーが読む `targetBitrate` は更新済みの値で、リスナーが例外を投げても `onTargetBitrate` は出る。停止した sender の `targetBitrate` は 0。
 - [x] 待機中の再送は NACK が繰り返されても 1 個だけで、書いた後の NACK には再び応じる。
 - [x] メモリ保護の上限を超えると 1 回通知し、その後の送信と再送は続く。
 - [x] lightweight では再送の数もキューの統計も変わらず、`targetBitrate` は推定値と同じ。
@@ -606,5 +606,5 @@ werift どうし、遅延 片道 40 ms、1% ランダム損失、シード 1..12
 - 実施済み (すべて成功): `npm run type`、`packages/webrtc` のテスト (全体の実行で旧動作を固定していた 1 件が失敗し、期待値を新動作に直して `tests/media` を再実行)、`sans-io:check`、`test:sans-io`、`native:check`、`sans-io:scriptc`、`test:interop-develop`、`test:types --workspace import-test`、`pbt:deep` (sender, bwe, twcc, simulcastRtx, retransmissionHistory, retransmissionBudget, outgoingQueue, sendQueue)、`simulations/` の GCC の条件。
 - 再交渉・rollback で待機中の再送をすぐ外す変更と、`onAvailableBitrate` より先に `targetBitrate` を更新する変更の後: `npm run type`、`sans-io:check`、`packages/webrtc` の全テスト、`pbt:deep` (sender, retransmissionHistory, retransmissionBudget, outgoingQueue, sendQueue) が成功。追加したテストは、変更前の `rtpSender.ts` では失敗する。
 - `pbt:deep` の `leak` は 300 シード中 10 個 (20, 44, 57, 88, 113, 175, 266, 270, 287, 291) が `assertNoOrphanTransports` で失敗する。分岐元の `develop` (`a0573c733`) でも同じ 10 個が同じ場所で失敗するため、このチケットの変更によるものではない。
-- 未実施: `e2e` の Chrome シミュレーションとブラウザ E2E、`packages/webrtc` 以外のパッケージの単体テスト (`src` の変更なし)、lightweight の再送予算シミュレーションの測り直し (経路の変更なし)。
+- 未実施: ブラウザ E2E (`e2e` の Chrome シミュレーションはレビューで実行し、成功)、`packages/webrtc` 以外のパッケージの単体テスト (`src` の変更なし)、lightweight の再送予算シミュレーションの測り直し (経路の変更なし)。
 - `doc:check` は未コミットの差分があると失敗するため、生成し直しても文書が変わらないことで代えた。

@@ -6,12 +6,11 @@ ide:
   dock: right
   baseCommit: "a0573c73377dcabb0a7392d1dbf4929941946a03"
   lineBase:
-    ".": "bf4e7f9de6596fac9540bfcf5a344d258920926f"
-    "packages/webrtc/README.md": "working@bf4e7f9de6596fac9540bfcf5a344d258920926f"
-    "packages/webrtc/src/media/rtpSender.ts": "working@bf4e7f9de6596fac9540bfcf5a344d258920926f"
-    "packages/webrtc/tests/media/retransmissionBudget.test.ts": "working@bf4e7f9de6596fac9540bfcf5a344d258920926f"
-    "packages/webrtc/tests/media/sendQueue.test.ts": "working@bf4e7f9de6596fac9540bfcf5a344d258920926f"
-    "packages/webrtc/tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts": "working@bf4e7f9de6596fac9540bfcf5a344d258920926f"
+    ".": "04e01c659a2de1b5549ebb7dfcb9dad83769cd42"
+    "packages/webrtc/README.md": "working@04e01c659a2de1b5549ebb7dfcb9dad83769cd42"
+    "packages/webrtc/src/media/rtpSender.ts": "working@04e01c659a2de1b5549ebb7dfcb9dad83769cd42"
+    "packages/webrtc/tests/media/retransmissionBudget.test.ts": "working@04e01c659a2de1b5549ebb7dfcb9dad83769cd42"
+    "packages/webrtc/tests/media/sendQueue.test.ts": "working@04e01c659a2de1b5549ebb7dfcb9dad83769cd42"
 ---
 # NACK 再送の予算と、捨てない GCC 送信キュー（チケット c954e396）
 
@@ -410,7 +409,7 @@ sender のオプションは [packages/webrtc/src/media/rtpSender.ts:240](review
 
 下げるのは 10% 以上動くときだけです。滞留中に推定値が変わると、目標も同じ割合で動きます。
 
-**③ 通知する。** 推定が変わったときは、目標値を更新してから `onAvailableBitrate`、`onTargetBitrate` の順に通知します。どちらのリスナーで読む `targetBitrate` も新しい値です。リスナーが例外を投げてもログに残し、送信は続けます。[packages/webrtc/src/media/rtpSender.ts:350](review-diff:packages/webrtc/src/media/rtpSender.ts:350)
+**③ 通知する。** 推定が変わったときは、目標値を更新してから `onAvailableBitrate`、`onTargetBitrate` の順に通知します。どちらのリスナーで読む `targetBitrate` も新しい値です。停止後の `targetBitrate` は 0 です。リスナーが例外を投げてもログに残し、送信は続けます。[packages/webrtc/src/media/rtpSender.ts:350](review-diff:packages/webrtc/src/media/rtpSender.ts:350)
 
 `onAvailableBitrate`、ペーシング、再送予算は下げません。推定値を下げると、レイヤー選択が揺れ、キューの流れも遅くなるためです。lightweight では、目標値は常に推定値と同じです。
 
@@ -502,7 +501,7 @@ README と変更履歴は、エンコーダには `onTargetBitrate` を使うよ
 - **再交渉で送れなくなった再送が残る（修正済み）。** 送信形式が変わったら、rollback も含めて、同じターンのうちにキューと予算から外します（第3章）。
 - **`onAvailableBitrate` の中で読む `targetBitrate` が古い（修正済み）。** 目標値を先に更新します（第6章）。
 - **README の注意不足（修正済み）。** 狭帯域で欠落が集中すると回復率が大きく下がること（lightweight・30 kB キーフレームで 34% → 14〜15%）を追記しました。[packages/webrtc/README.md](review-diff:packages/webrtc/README.md)
-- **リーク検査の指標とテストの説明（修正済み）。** `sender.waitingRetransmissions` を指標に加え、`// Act` に日本語の説明を付けました。[packages/webrtc/tests/pbt/leak/leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts)
+- **リーク検査の指標とテストの説明（修正済み）。** `sender.waitingRetransmissions` を指標に加え、このブランチで足したテストの `// Act` / `// Assert` すべてに日本語の説明を付けました。[packages/webrtc/tests/pbt/leak/leakProbe.ts](review-diff:packages/webrtc/tests/pbt/leak/leakProbe.ts)
 
 ### PR 作成時の作業
 
@@ -533,6 +532,6 @@ README と変更履歴は、エンコーダには `onTargetBitrate` を使うよ
 | シミュレーション（GCC の条件） | 成功 |
 | `doc:check` | 未実行。未コミットの文書変更があると失敗するため、2 回の生成結果が一致することで代えた |
 
-**未実施:** 送信キュー変更後の Chrome シミュレーションとブラウザ E2E、実回線での確認です。チケットの CI は `cancelled` のままです。
+**未実施:** ブラウザ E2E と実回線での確認です。Chrome シミュレーションは、レビューの中で実行されて成功しています。チケットの CI は `cancelled` のままです。
 
 シミュレーション本体は [packages/webrtc/simulations/send-queue/sendQueue.sim.test.ts:157](review-file:packages/webrtc/simulations/send-queue/sendQueue.sim.test.ts:157) と [packages/webrtc/simulations/retransmission-budget/retransmissionBudget.sim.test.ts:261](review-file:packages/webrtc/simulations/retransmission-budget/retransmissionBudget.sim.test.ts:261)、Chrome 側は [e2e/simulations/tests/retransmissionBudgetChrome.sim.test.ts:54](review-file:e2e/simulations/tests/retransmissionBudgetChrome.sim.test.ts:54) です。全条件の表はチケット 5.6 と 7.5 にあります。

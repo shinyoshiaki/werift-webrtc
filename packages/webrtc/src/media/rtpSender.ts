@@ -727,9 +727,9 @@ export class RTCRtpSender {
     this.onTargetBitrate.execute(bitrateBps);
   }
 
-  /** Werift extension: the last value of {@link onTargetBitrate}; 0 without an estimate. */
+  /** Werift extension: the last value of {@link onTargetBitrate}; 0 without an estimate or after stop. */
   get targetBitrate(): number {
-    return this.queueTarget.bitrateBps;
+    return this.stopped ? 0 : this.queueTarget.bitrateBps;
   }
 
   /** Werift extension: state and counters of the paced (GCC) send queue. */

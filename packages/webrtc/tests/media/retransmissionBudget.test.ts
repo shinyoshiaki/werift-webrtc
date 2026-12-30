@@ -372,7 +372,7 @@ describe("OutgoingQueue の優先順位", () => {
     ] as ("media" | "rtx" | "padding")[];
 
     for (const first of ["media", "rtx", undefined] as const) {
-      // Act
+      // Act: 104 個を積み、キューが空になるまで流す
       const { dropped, started } = await drain(first, kinds);
 
       // Assert: 消えるのは、後ろの padding に置き換わった 1 個だけ
@@ -557,7 +557,7 @@ describe("RTCRtpSender retransmissionBudget", () => {
       await Promise.all(sending);
       await vi.waitFor(() => expect(writes).toHaveLength(4), { timeout: 4000 });
 
-      // Assert
+      // Assert: 書かれた順が、priority ごとに期待する順と一致する
       expect(writes.map(({ kind }) => kind)).toEqual(order);
     },
   );
