@@ -35,6 +35,7 @@ import {
   peerA,
   peerB,
   peerKeyOf,
+  unnegotiableParameters,
   wireVersions,
 } from "./externalHvrListener";
 
@@ -44,8 +45,8 @@ import {
  * ClientHello to a DtlsServer that only asks the verifier.
  *
  * Invariants: the server never sends a HelloVerifyRequest; only a synchronous
- * `true` commits a ClientHello (pin, Flight4); the verifier is asked once per
- * association, and a copy of the committed ClientHello resends the cached
+ * `true` commits a ClientHello (pin, Flight4), if its negotiation succeeds; the
+ * verifier is asked until a ClientHello is committed, and a copy of the committed ClientHello resends the cached
  * Flight4 without it; anything else is dropped without a state change.
  */
 
@@ -311,9 +312,50 @@ describe("e2e/self12: external HelloVerifyRequest listener (verifyHelloVerifyCoo
     // Assert: サーバーは閉じられ、登録も消える
     expect(listener.servers.size).toBe(0);
     expect(server.terminated).toBe(true);
+    expect(listener.handshakeTimers.size).toBe(0);
 
     await listener.close();
   });
+
+  test("the example listener bounds the servers that have not connected", async () => {
+    // Arrange: 接続待ちを 1 台に制限したデュアルスタックのリスナーと、接続を終えない 1.3 の送信元を用意する
+    let blocked = true;
+    const listener = await createExternalHvrListener({
+      serverOptions: { protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2] },
+      dropServerDatagram: () => blocked,
+      maxConnectingServers: 1,
+    });
+    const dtls13 = { protocolVersions: [DtlsVersion.V1_3] };
+    const first = await createListenerClient(listener.address, dtls13);
+    first.client.connect().catch(() => {});
+    await waitUntil(() => listener.servers.size === 1);
+
+    // Act: 別の送信元から 1.3 と 1.2 の ClientHello を届ける
+    const others = await Promise.all([
+      createListenerClient(listener.address, dtls13),
+      createListenerClient(listener.address),
+    ]);
+    for (const { client } of others) client.connect().catch(() => {});
+    await waitUntil(() => listener.seen.helloVerifyRequests > 0);
+    await new Promise((r) => setTimeout(r, 200));
+
+    // Assert: サーバーは増えない
+    expect(listener.servers.size).toBe(1);
+    expect(listener.handshakeTimers.size).toBe(1);
+
+    // Act: 最初の接続を完了させる
+    blocked = false;
+    await waitUntil(() => first.seen.connected && others[1].seen.connected);
+
+    // Assert: 接続したサーバーは数えず、待っていた送信元も接続でき、タイマーは残らない
+    expect(first.seen.connected).toBe(true);
+    expect(others[1].seen.connected).toBe(true);
+    await waitUntil(() => others[0].seen.connected);
+    await waitUntil(() => listener.handshakeTimers.size === 0);
+    expect(listener.handshakeTimers.size).toBe(0);
+
+    await closeAll(first.client, ...others.map((o) => o.client), listener);
+  }, 20_000);
 
   test("a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again", async () => {
     // Arrange: 一度だけ受理する検証器と、最初の Flight4 を落とすリスナーを用意する
@@ -794,6 +836,69 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
         clientHelloCommitted: true,
         tornDown: false,
       });
+      expect(sentTypes(transport)).toContain(HandshakeType.server_hello_2);
+
+      await server.close();
+    },
+  );
+
+  test.each(
+    serverModes.map((m) => ({
+      ...m,
+      // unpinned / 単一ピアでは交渉の失敗は致命的、datagram-address では待ち受けを続ける
+      keepsWaiting: m.mode.endsWith("datagram-address"),
+    })),
+  )(
+    "an accepted ClientHello whose negotiation fails is not committed ($mode)",
+    async ({ options, keepsWaiting }) => {
+      // Arrange: 正しい cookie を持つが共通の暗号スイートがない ClientHello を用意する
+      const { server, transport, cookies, calls } = createExternalModeServer({
+        options,
+      });
+      const errors: Error[] = [];
+      server.onError.subscribe((error) => errors.push(error));
+      const cookieKey = cookieKeyOf(options);
+      const { ch2: unnegotiable } = createCookieClientHello(
+        cookies,
+        peerA,
+        unnegotiableParameters.cipherSuite,
+        cookieKey,
+      );
+      const before = externalModeState(server);
+
+      // Act: 同じ ClientHello を 3 回渡す
+      for (const recordSequence of [1, 2, 3]) {
+        transport.onData(
+          clientHelloDatagram(unnegotiable, { recordSequence }),
+          peerA,
+        );
+        await settle();
+      }
+
+      if (!keepsWaiting) {
+        // Assert: 検証器は 1 回だけ呼ばれ、handshake_failure で終了する
+        expect(calls).toHaveLength(1);
+        expect(errors).toHaveLength(1);
+        expect(server.terminated).toBe(true);
+        expect(externalModeState(server).clientHelloCommitted).toBe(false);
+        expect(sentTypes(transport)).toEqual([]);
+        await server.close();
+        return;
+      }
+      // Assert: 検証器は毎回呼ばれ、何も送らず、エラーも通知せず、状態も変わらない
+      expect(calls).toHaveLength(3);
+      expect(transport.sent).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(externalModeState(server)).toEqual(before);
+
+      // Act: 交渉できる正規の ClientHello を渡す
+      const { ch2 } = createCookieClientHello(cookies, peerA, {}, cookieKey);
+      transport.onData(clientHelloDatagram(ch2, { recordSequence: 4 }), peerA);
+      await settle();
+
+      // Assert: commit して Flight4 を送る
+      expect(calls).toHaveLength(4);
+      expect(externalModeState(server).clientHelloCommitted).toBe(true);
       expect(sentTypes(transport)).toContain(HandshakeType.server_hello_2);
 
       await server.close();

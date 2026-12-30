@@ -255,6 +255,10 @@ ClientHello `supported_versions` is advertised in this order.
 
 > `optional` **signatureHash?**: [`SignatureHash`](../type-aliases/SignatureHash.md)
 
+Key type of [cert](#cert) / [key](#key): `{ hash: HashAlgorithm.sha256_4,
+signature: SignatureAlgorithm.rsa_1 }` or `ecdsa_3`. The certificate is
+loaded only when all three are set.
+
 ***
 
 ### srtpProfiles?
@@ -281,12 +285,22 @@ that mode: the server never sends a HelloVerifyRequest and neither mints
 nor verifies a cookie of its own. It is address validation only;
 certificates and fingerprints are verified as without it.
 
-- Called synchronously for a ClientHello with a non-empty cookie, until
-  it accepted one (then the association is committed and it is not
-  called again). Only `true` accepts; `false`, a throw, a Promise (an
-  `async` function; its rejection is caught) or another truthy value
-  rejects. `cookie` and `context.clientHello` are copies. A ClientHello
-  handed to this server from inside the function is dropped.
+- Called synchronously for every ClientHello with a non-empty cookie,
+  until one it accepted is committed. Only `true` accepts; `false`, a
+  throw, a Promise (an `async` function; its rejection is caught) or
+  another truthy value rejects. `cookie` and `context.clientHello` are
+  copies. A ClientHello handed to this server from inside the function is
+  dropped.
+- `true` alone does not commit: an accepted ClientHello that shares no
+  cipher suite, curve, signature algorithm or SRTP profile with this
+  server (or a server without a loaded certificate, see
+  [signatureHash](#signaturehash)) fails the negotiation. With the
+  `"datagram-address"` [peerIdentityMode](#peeridentitymode) the server then sends
+  nothing, reports no error and keeps waiting, so a retransmission of
+  that ClientHello calls this function again (relevant for one that
+  counts or consumes cookies). With `"unpinned"` and
+  `"authenticated-single-peer"` the server ends with a
+  `handshake_failure` alert and `onError`.
 - Bind the cookie to `context.peerKey` (or `context.remoteAddress`): reject
   a cookie the listener issued to another source.
 - Bind it to the ClientHello parameters: the cookie-bearing ClientHello
@@ -297,7 +311,7 @@ certificates and fingerprints are verified as without it.
   in the cookie (allowing for the delay until the listener hands the
   ClientHello over), and accept the previous key for a while after a
   rotation.
-- A retransmission of the accepted ClientHello (same `peerKey`, cookie and
+- A retransmission of the committed ClientHello (same `peerKey`, cookie and
   bytes) is answered with the cached server flight without calling it
   again, so a single-use or short-lived cookie does not stop it. Any other
   ClientHello after that is dropped without calling it or answering it,
@@ -306,22 +320,21 @@ certificates and fingerprints are verified as without it.
   the committed handshake fails with a client that moved on to another
   one. Answer a repeated first ClientHello with the same cookie where
   possible (e.g. a coarse issue time).
-- Until it accepts one, a ClientHello without a cookie, with a rejected
+- Until one is committed, a ClientHello without a cookie, with a rejected
   cookie, without a common protocol version or that does not parse is
   dropped in every [peerIdentityMode](#peeridentitymode), and so is a plaintext alert:
   no HelloVerifyRequest, no alert, no association state, no address pin,
   no server flight, and the server is not closed (a forged ClientHello
   cannot end the association waiting for the genuine one). Dropping a
-  server that never connects (a timeout) is up to the application. An
-  accepted ClientHello that shares no parameter with this server (e.g. no
-  cipher suite) fails as it does without this option.
+  server that never connects (a timeout) is up to the application.
 - Hand the cookie-bearing ClientHello datagram to the server's transport
   as `transport.onData(data, [address, port])`. Its record number is
   kept: the server's epoch-0 records continue after it.
 - A peer restart ([acceptPeerRestart](#acceptpeerrestart)) is handled the same way: a
   ClientHello without a cookie after connect is dropped (the listener
-  answers it), one with a cookie is passed to this function once per
-  restart.
+  answers it), one with a cookie is passed to this function. Copies of
+  an accepted one are not while its restart handshake is pending; after
+  that handshake failed or timed out they are again.
 
 With `protocolVersions: [V1_3]` the constructor throws. A dual-stack
 server (`[V1_3, V1_2]`) applies it only to a ClientHello that selects
@@ -329,7 +342,7 @@ DTLS 1.2; one that selects DTLS 1.3 is validated by
 [addressValidation](#addressvalidation). The listener must therefore answer only a
 DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a
 HelloVerifyRequest, and pass a DTLS 1.3 one to the server as it is. Until
-a ClientHello was accepted, one that selects DTLS 1.3 moves the server to
+a ClientHello was committed, one that selects DTLS 1.3 moves the server to
 DTLS 1.3 for good, so give it only datagrams of one source.
 
 #### Parameters
@@ -351,6 +364,8 @@ DTLS 1.3 for good, so give it only datagrams of one source.
  - tests/e2e/self12_external_cookie_verifier.test.ts "a DtlsClient connects through an external HelloVerifyRequest listener and exchanges application data"
  - tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello the verifier does not accept with true changes nothing (%s)"
  - tests/e2e/self12_external_cookie_verifier.test.ts "a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again"
+ - tests/e2e/self12_external_cookie_verifier.test.ts "an accepted ClientHello whose negotiation fails is not committed ($mode)"
+ - tests/e2e/readme_examples.test.ts "the external HelloVerifyRequest listener example of the README connects a DtlsClient"
 
 ***
 

@@ -22,7 +22,15 @@ export type ClientHelloEvent =
   /** The genuine cookie, but no version the server supports. */
   | "noCommonVersion"
   /** The genuine ClientHello with its end cut off: does not parse. */
-  | "malformed";
+  | "malformed"
+  /** A valid cookie, but no common cipher suite, curve, signature algorithm or SRTP profile. */
+  | "unnegotiable"
+  /** The genuine ClientHello in fragments: any order, one may arrive twice. */
+  | "genuineFragments"
+  /** Only some of those fragments. */
+  | "someFragments"
+  /** A fragment with random bytes that claims to belong to the genuine ClientHello. */
+  | "forgedFragment";
 
 const allEvents = [
   "genuine",
@@ -35,6 +43,10 @@ const allEvents = [
   "dtls13WithCookie",
   "noCommonVersion",
   "malformed",
+  "unnegotiable",
+  "genuineFragments",
+  "someFragments",
+  "forgedFragment",
 ] as const satisfies readonly ClientHelloEvent[];
 
 /** What the verifier does with each call. */
@@ -57,7 +69,7 @@ export type VerifierFault = "false" | "throw" | "promise" | "rejection" | "one";
 export const drawScenario = (random: SeededRandom, steps: number) => {
   const verifier: VerifierMode = random.pick(["honest", "unreliable"] as const);
   const events: ClientHelloEvent[] = [...Array(steps).keys()].map(() =>
-    random.chance(0.15) ? "genuine" : random.pick(allEvents),
+    random.chance(0.25) ? "genuine" : random.pick(allEvents),
   );
   const dualStack = random.chance(0.6);
   const nested: ClientHelloEvent | undefined = random.chance(0.5)
@@ -79,6 +91,79 @@ export const drawScenario = (random: SeededRandom, steps: number) => {
     identityMode,
   };
 };
+
+/** The byte ranges `[start, end)` of `length` bytes cut into 2 to 4 fragments. */
+const drawRanges = (random: SeededRandom, length: number) => {
+  const cuts = new Set<number>();
+  const count = random.int(1, 4);
+  while (cuts.size < count) cuts.add(random.int(1, length));
+  const bounds = [0, ...[...cuts].sort((a, b) => a - b), length];
+  return bounds.slice(1).map((end, i): [number, number] => [bounds[i], end]);
+};
+
+const shuffle = <T>(random: SeededRandom, items: T[]) => {
+  const rest = [...items];
+  const shuffled: T[] = [];
+  while (rest.length > 0) {
+    shuffled.push(...rest.splice(random.int(0, rest.length), 1));
+  }
+  return shuffled;
+};
+
+/** Delivery order of the fragments of a ClientHello of `length` bytes. */
+export const drawFragments = (
+  random: SeededRandom,
+  length: number,
+  kind: "genuineFragments" | "someFragments",
+): [number, number][] => {
+  const ranges = shuffle(random, drawRanges(random, length));
+  if (kind === "someFragments") return ranges.slice(1);
+  return random.chance(0.3) ? [...ranges, random.pick(ranges)] : ranges;
+};
+
+/** A forged fragment: a range of a ClientHello of `length` bytes and its bytes. */
+export const drawForgedFragment = (random: SeededRandom, length: number) => {
+  const [start, end] = random.pick(drawRanges(random, length));
+  const body = Buffer.from(Array.from({ length }, () => random.int(0, 256)));
+  return { start, end, body };
+};
+
+/** What the peer of a connected server receives (`acceptPeerRestart`). */
+export type RestartEvent =
+  | Exclude<ClientHelloEvent, "dtls13Cookieless" | "someFragments">
+  /** A copy of the ClientHello the connected association was committed with. */
+  | "associationCopy";
+
+const restartEvents = [
+  "genuine",
+  "cookieless",
+  "otherSource",
+  "tamperedCookie",
+  "otherParameters",
+  "otherValidHandshake",
+  "dtls13WithCookie",
+  "noCommonVersion",
+  "malformed",
+  "unnegotiable",
+  "genuineFragments",
+  "forgedFragment",
+  "associationCopy",
+] as const satisfies readonly RestartEvent[];
+
+/** A random peer-restart scenario: events in delivery order, verifier, versions and identity mode. */
+export const drawRestartScenario = (random: SeededRandom, steps: number) => ({
+  verifier: random.pick(["honest", "unreliable"] as const) as VerifierMode,
+  events: [...Array(steps).keys()].map(
+    (): RestartEvent =>
+      random.chance(0.15) ? "genuine" : random.pick(restartEvents),
+  ),
+  dualStack: random.chance(0.5),
+  identityMode: random.pick([
+    "datagram-address",
+    "unpinned",
+    "authenticated-single-peer",
+  ] as const),
+});
 
 /** The unreliable verifier's answer for one call: undefined keeps the honest one. */
 export const drawFault = (random: SeededRandom): VerifierFault | undefined =>

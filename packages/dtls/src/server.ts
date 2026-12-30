@@ -499,7 +499,7 @@ export class DtlsServer extends DtlsSocket {
    * listener answers it), a copy for the pending successor goes to it, and
    * another one starts a successor only when the verifier accepts its cookie.
    * The successor accepts exactly that ClientHello, so the verifier is asked
-   * once per restart.
+   * once per successor.
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a peer restart through the listener asks the verifier once and switches to the new association"
    */
   private handleExternallyVerifiedPeerRestart(
@@ -957,8 +957,10 @@ export class DtlsServer extends DtlsSocket {
   /**
    * A DTLS 1.2 ClientHello in the external cookie mode
    * (`Options.verifyHelloVerifyCookie`) before the commit: never a
-   * HelloVerifyRequest. The verifier is asked once about a cookie and only
-   * its `true` commits; everything else is dropped without any state change.
+   * HelloVerifyRequest. The verifier is asked about the cookie; only its
+   * `true` and a successful negotiation commit. Anything else changes no
+   * state, except that a failed negotiation is fatal for an association with
+   * peer authentication ({@link commitCookieClientHello}).
    * After the commit: {@link handleClientHelloDuringExternalHandshake}.
    * Returns false when the handshake handler must stop.
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again"
