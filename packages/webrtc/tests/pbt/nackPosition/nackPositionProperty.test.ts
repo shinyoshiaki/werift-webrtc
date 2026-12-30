@@ -8,6 +8,7 @@ import {
   SRTP_REPLAY_WINDOW_SIZE,
   SrtpReplayWindow,
 } from "../../../src/imports/rtp";
+import { LOST_SIZE, MAX_HOLES } from "../../../src/media/receiver/nack";
 import {
   createMediaRtpPacket,
   createRtxRtpPacket,
@@ -29,7 +30,9 @@ import { randomNackArrivals } from "./generator";
  *   except those that were once older than the 150 newest missing ones, and
  *   nothing else is;
  * - missing numbers stay verifiable for a late RTX (`holeCountOf`) while there
- *   were never more than the ledger keeps (1,024).
+ *   were never more than the ledger keeps (1,024);
+ * - the numbers kept stay within their bounds: 1,024 missing ones and 150
+ *   restored ahead of the media.
  *
  * CI runs `WERIFT_NACK_POSITION_SEEDS` (default 100) seeds from
  * `WERIFT_NACK_POSITION_SEED` (default 1), `WERIFT_NACK_POSITION_STEPS`
@@ -53,6 +56,7 @@ describe("the position of NACK (property)", propertyOptions(), () => {
     "RTX from before the jump": 0,
     "more missing numbers than NACK asks for": 0,
     "missing numbers asked for": 0,
+    "restored numbers remembered": 0,
   };
 
   test.each(cases)(
@@ -149,6 +153,13 @@ describe("the position of NACK (property)", propertyOptions(), () => {
           expect(nack.lostSeqNumbers, at).toEqual(
             wanted.map((n) => n & 0xffff),
           );
+          // Assert: 覚えている番号は、どちらも上限を超えない
+          const restored = nack.restoredCountOf(defaultVideoSsrc);
+          expect(restored, at).toBeLessThanOrEqual(LOST_SIZE);
+          expect(nack.holeCountOf(defaultVideoSsrc), at).toBeLessThanOrEqual(
+            MAX_HOLES,
+          );
+          if (restored > 0) coverage["restored numbers remembered"]++;
           // Assert: 求めなくなった欠落も、遅い RTX のために残る
           if (!ledgerFull) {
             expect(nack.holeCountOf(defaultVideoSsrc), at).toBe(missing.length);

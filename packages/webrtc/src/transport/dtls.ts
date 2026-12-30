@@ -190,7 +190,9 @@ const certificateVerificationError = (reason: unknown) =>
 export type DtlsSendRtpResult = {
   /** On-wire SRTP size in bytes. */
   size: number;
-  /** Local clock immediately before ICE/UDP enqueue (RFC 8888 send time). */
+  /**
+   * {@link milliTime} immediately before ICE/UDP enqueue (RFC 8888 send time).
+   */
   sendingAtMs: number;
 };
 

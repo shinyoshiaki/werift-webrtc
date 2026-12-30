@@ -50,7 +50,9 @@ whatever is current when the async send completes.
 
 > **sendingAtMs**: `number`
 
-Wall-clock send time in milliseconds.
+Send time in epoch milliseconds of the monotonic clock (`milliTime()`).
+It does not follow a system clock correction: compare it with
+`milliTime()`, not `Date.now()`.
 
 ***
 
@@ -58,7 +60,7 @@ Wall-clock send time in milliseconds.
 
 > **sentAtMs**: `number`
 
-Wall-clock time when the send completed in milliseconds.
+When the send completed, on the same clock as [sendingAtMs](#sendingatms).
 
 ***
 

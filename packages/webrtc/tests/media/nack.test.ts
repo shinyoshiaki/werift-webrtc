@@ -10,6 +10,7 @@ import {
   RtpPacket,
 } from "../../../rtp/src";
 import {
+  LOST_SIZE,
   MAX_HOLES,
   MAX_NACK_STREAMS,
   NackHandler,
@@ -65,6 +66,22 @@ describe("media/nack", () => {
     // Assert: 102 から 200 も、受信済みの 203 も要求しない
     expect(nack.lostSeqNumbersOf(1)).toEqual([202, 204]);
     nack.close();
+  });
+
+  test("媒体が届かないまま RTX だけが届き続けても、覚える番号は上限で止まり、close で空になる", () => {
+    // Arrange
+    const nack = new NackHandler(new MockRTCRtpReceiver() as any);
+
+    // Act: 媒体より先に、上限の倍の番号を RTX で復元する
+    for (let seq = 0; seq < LOST_SIZE * 2; seq++) {
+      nack.addPacket(packet(1, seq), true);
+    }
+    const kept = nack.restoredCountOf(1);
+    nack.close();
+
+    // Assert
+    expect(kept).toBe(LOST_SIZE);
+    expect(nack.restoredCountOf(1)).toBe(0);
   });
 
   test("番号空間の半分を超えて先へ跳んだ媒体は、新しい位置から欠落を要求する", () => {
