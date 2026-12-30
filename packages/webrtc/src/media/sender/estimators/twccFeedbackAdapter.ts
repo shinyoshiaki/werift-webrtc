@@ -362,7 +362,7 @@ export class TwccFeedbackAdapter {
     if (!reordered) this.feedbackMissing = false;
     return {
       forward: true,
-      gap: unconfirmed || reordered || skipped,
+      gap: unconfirmed || reordered,
       unconfirmed,
       previous,
     };

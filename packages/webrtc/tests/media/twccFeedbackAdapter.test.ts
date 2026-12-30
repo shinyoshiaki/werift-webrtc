@@ -256,10 +256,10 @@ describe("TwccFeedbackAdapter", () => {
       return adapter.order;
     });
 
-    // Assert: 飛んだ番号は欠落だが、通常の feedback と確定している
+    // Assert: 番号が飛んでも報告は連続しているため、計測を区切らない
     for (const order of orders.slice(1)) {
       expect(order).toMatchObject({
-        gap: true,
+        gap: false,
         unconfirmed: false,
         previous: "regular",
       });

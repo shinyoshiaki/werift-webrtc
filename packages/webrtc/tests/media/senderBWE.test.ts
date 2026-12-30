@@ -295,6 +295,30 @@ describe("media/sender/senderBWE", () => {
     expect(notified[0]).toBeLessThanOrEqual(4_000_000);
   });
 
+  test("境界の損失を省く連続した feedback でも大きなフレームの計測を継続する", () => {
+    // Arrange: 5 fps、各 200 packet。旧受信側は未着の 12 番を報告しない
+    let nowMs = 10_000;
+    const estimator = new LightweightBandwidthEstimator({ clock: () => nowMs });
+    const arrivals = Array.from({ length: 222 }, (_, i) => {
+      const frameMs = 10_000 + Math.floor(i / 200) * 200;
+      const sentMs = frameMs + Math.floor((i % 200) * 0.02);
+      estimator.rtpPacketSent(twccSentInfo(i + 1, 1_000, sentMs));
+      return (frameMs + 20) * 1_000 + (i % 200) * 200;
+    });
+
+    // Act: 最初のフレームを 2 通に分け、次の先頭 22 個までを報告する
+    nowMs = 10_030;
+    estimator.receiveTWCC(wireTwccFeedback(1, arrivals.slice(0, 11), 0));
+    nowMs = 10_070;
+    estimator.receiveTWCC(wireTwccFeedback(13, arrivals.slice(12, 200), 1));
+    nowMs = 10_230;
+    estimator.receiveTWCC(wireTwccFeedback(201, arrivals.slice(200), 2));
+
+    // Assert: 221 個を 200 ms 分として数え、先頭 22 個だけのレートにはならない
+    expect(estimator.availableBitrate).toBeGreaterThan(8_000_000);
+    expect(estimator.availableBitrate).toBeLessThanOrEqual(8_840_000);
+  });
+
   test("feedback の 8 割が失われても、packet が届いていれば congestion と判定しない", () => {
     // Arrange: 50 packet/s を 60 秒送り、feedback の 8 割を失う
     const rng = seededRandom(1);
