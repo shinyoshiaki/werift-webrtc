@@ -44,7 +44,7 @@ CumulativeResult
 Optional sender clock for unit tests. Must match the
   domain of [SentInfo.sendingAtMs](../interfaces/SentInfo.md#sendingatms) / [SentInfo.sentAtMs](../interfaces/SentInfo.md#sentatms) used
   with this instance. Production omits this (defaults to
-  [milliTime](../variables/milliTime.md)).
+  [milliTime](../functions/milliTime.md)).
 
 #### Returns
 

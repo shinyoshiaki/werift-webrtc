@@ -9,6 +9,7 @@ import {
   RTCPeerConnection,
   RTCRtpSender,
 } from "../../src";
+import { milliTime } from "../../src/utils";
 
 describe("PeerConfig.bandwidthEstimator", () => {
   const pcs: RTCPeerConnection[] = [];
@@ -117,7 +118,7 @@ describe("PeerConfig.bandwidthEstimator", () => {
       probeTargets.push(cfg.targetBps),
     );
     gcc.setNetworkAvailable(true);
-    gcc.process(Date.now());
+    gcc.process(milliTime());
 
     // Assert: video sender は transport が切り替わり、その後の probe 目標も max 150 kbps 以下
     expect(estimators).toContain(gcc);
