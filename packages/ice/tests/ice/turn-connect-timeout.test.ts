@@ -29,7 +29,8 @@ describe("TURN stream connection timeout", () => {
 
       // Assert: タイムアウト後に gathering が完了し、host 候補だけが残る。
       expect(Date.now() - startedAt).toBeLessThan(1_000);
-      expect(connection.state).toBe("completed");
+      expect(connection.localCandidatesEnd).toBe(true);
+      expect(connection.state).toBe("new");
       expect(
         connection.localCandidates.some(({ type }) => type === "host"),
       ).toBe(true);
@@ -63,7 +64,8 @@ describe("TURN stream connection timeout", () => {
       await connection.gatherCandidates();
 
       // Assert: TURN failure が全体を止めず、候補なしで gathering が完了する。
-      expect(connection.state).toBe("completed");
+      expect(connection.localCandidatesEnd).toBe(true);
+      expect(connection.state).toBe("new");
       expect(connection.localCandidates).toEqual([]);
     } finally {
       await connection.close();

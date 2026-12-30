@@ -736,7 +736,9 @@ describe("iceGatheringCompletion", () => {
         // 保留した TURN を通し、残りの gathering を終わらせる
         pair.turn.release();
         const settled = await Promise.allSettled([applying, signalled]);
-        if (action !== "close") await gatheringComplete(held.pc);
+        // 取り消した初回 offer の gathering は transport ごと破棄され、完了を待つものがない
+        const discarded = action === "rollback" && side === "offerer";
+        if (action !== "close" && !discarded) await gatheringComplete(held.pc);
         await delay(100);
 
         // Assert: SLD の Promise は settle し、action ごとの世代の約束を守る
@@ -759,6 +761,8 @@ describe("iceGatheringCompletion", () => {
           // 取り消した offer の候補 / null は出ない
           expect(later).toEqual([]);
           expect(held.pc.localDescription).toBeNull();
+          // 次の offer が候補を集め直せるよう、未収集の transport に替わっている
+          expect(iceTransportOf(held.pc).gatheringState).toBe("new");
         } else if (action === "rollback") {
           // answer の世代はそのまま続き、host / relay / null が 1 回ずつ出る
           // (host は resolve 後に trickle するので取り消しの前後どちらにも来うる)

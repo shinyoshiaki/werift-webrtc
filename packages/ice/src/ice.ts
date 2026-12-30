@@ -1181,16 +1181,9 @@ export class Connection implements IceConnection {
         throw error;
       }
     }
-    // Gathering that finishes after connectivity checks began (an ICE restart
-    // keeps gathering from its servers) must not overwrite their state: the
-    // agent stays "new" while checking, and only the checks' outcome moves it.
-    if (
-      this.generation === generation &&
-      this.state === "new" &&
-      !this.checksBegun
-    ) {
-      this.setState("completed");
-    }
+    // Gathering never moves the connection state: only the checks' outcome
+    // does, so it becomes "connected" only with a selected pair. The end of
+    // gathering is `localCandidatesEnd` (`waitForLocalCandidatesEnd()`).
   }
 
   /** @see packages/ice/tests/ice/interface-enumeration.test.ts「an unexpected exception reports gathering-failed, ends the generation and rejects」 */

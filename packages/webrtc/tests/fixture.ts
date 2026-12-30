@@ -426,8 +426,8 @@ export const preparedIceTransportPair = async () => {
 
   gatherer2.localCandidates.forEach(transport1.addRemoteCandidate);
   gatherer1.localCandidates.forEach(transport2.addRemoteCandidate);
-  expect(transport1.state).toBe("completed");
-  expect(transport2.state).toBe("completed");
+  expect(transport1.state).toBe("new");
+  expect(transport2.state).toBe("new");
 
   transport1.setRemoteParams(gatherer2.localParameters);
   transport2.setRemoteParams(gatherer1.localParameters);
