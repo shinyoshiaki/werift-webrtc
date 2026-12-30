@@ -1123,6 +1123,7 @@ export async function startActivationWaiting(
       dtlsTransports: live,
       iceTransports: live.map((transport) => transport.iceTransport),
       setConnectionState,
+      isIdle: () => false,
     } as any,
     {} as any,
     { sctpTransport: undefined } as any,

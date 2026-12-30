@@ -333,9 +333,44 @@ export async function sendAndExpectRtp(
   ]);
 }
 
+type SsrcRoute = {
+  ssrc: number;
+  endpoint: RTCRtpReceiver | RTCRtpSender;
+  origin: "sender" | "sdp" | "learned";
+};
+
+/** Every SSRC route of the router, of every RTP session. */
+const ssrcRoutes = (pc: RTCPeerConnection) =>
+  (pc as unknown as { router: { routeEntries: SsrcRoute[] } }).router
+    .routeEntries;
+
+/**
+ * The endpoint a packet of `ssrc` reaches in the RTP session of `endpoint`
+ * (its DTLS transport): a sender's route over a description's over a learned
+ * one. An SSRC is unique per RTP session only (RFC 3550 section 8), so
+ * without BUNDLE two m-lines may both route one SSRC. `RtpRouter.ssrcTable`
+ * shows one route per SSRC and cannot tell them apart (leak seed 1302).
+ */
+function routedInSessionOf(
+  pc: RTCPeerConnection,
+  ssrc: number,
+  endpoint: SsrcRoute["endpoint"],
+) {
+  const transport = endpoint.dtlsTransport;
+  const routes = ssrcRoutes(pc).filter(
+    (route) =>
+      route.ssrc === ssrc &&
+      (!transport ||
+        !route.endpoint.dtlsTransport ||
+        route.endpoint.dtlsTransport === transport),
+  );
+  return (["sender", "sdp", "learned"] as const)
+    .map((origin) => routes.find((route) => route.origin === origin))
+    .find((route) => route)?.endpoint;
+}
+
 function assertDescriptionBindings(pc: RTCPeerConnection) {
   const internal = pc as unknown as {
-    router: { ssrcTable: Record<number, unknown> };
     negotiation: {
       inspect: () => {
         phase: string;
@@ -429,18 +464,19 @@ function assertDescriptionBindings(pc: RTCPeerConnection) {
       }
       // app の stop() は pipeline をその場で解放する (port 0 は次の自分の offer で交渉)。
       // 受信 codec がない m-line (offer と共通の codec がない remote answer、
-      // `resolveAnswerCodecs`) は受信経路を登録しない。
+      // `resolveAnswerCodecs`) は受信経路を登録しない。受信するかは交渉済みの方向で決まる。
+      // `direction` は次の交渉への希望で、変えただけでは経路は変わらない (W3C webrtc-pc 5.4)。
       if (
         !transceiver.stopping &&
         transceiver.codecs.length > 0 &&
         ["sendonly", "sendrecv"].includes(media.direction ?? "inactive") &&
-        ["recvonly", "sendrecv"].includes(transceiver.direction) &&
+        ["recvonly", "sendrecv"].includes(transceiver.currentDirection ?? "") &&
         !sendsByRid(media) &&
         media.ssrc[0]
       ) {
-        expect(internal.router.ssrcTable[media.ssrc[0].ssrc]).toBe(
-          transceiver.receiver,
-        );
+        expect(
+          routedInSessionOf(pc, media.ssrc[0].ssrc, transceiver.receiver),
+        ).toBe(transceiver.receiver);
       }
       const remoteDtls = (
         transceiver.dtlsTransport as unknown as {
@@ -673,7 +709,9 @@ function assertEffectiveValues(pc: RTCPeerConnection, snapshot: Snapshot) {
       }
     }
     // remote pranswer の SSRC は、current と衝突しなければ即座に、衝突すれば
-    // staged として、その receiver に届く。
+    // staged として、その receiver に届く。衝突は RTP session (transport) ごとに決まり、
+    // 別 transport の m-line が同じ SSRC を使っていても即座に届く。remote pranswer が送る
+    // m-line は、保留中に `direction` を変えても受信する (W3C webrtc-pc 5.4)。
     // RID で送る m-line の a=ssrc は経路にならない ({@link sendsByRid})。
     const pranswerMedia =
       snapshot.pendingRemote?.type === "pranswer"
@@ -684,13 +722,12 @@ function assertEffectiveValues(pc: RTCPeerConnection, snapshot: Snapshot) {
     if (
       pranswerMedia &&
       !sendsByRid(pranswerMedia) &&
-      ["sendonly", "sendrecv"].includes(pranswerMedia.direction ?? "") &&
-      ["recvonly", "sendrecv"].includes(transceiver.direction)
+      transceiver.codecs.length > 0 &&
+      ["sendonly", "sendrecv"].includes(pranswerMedia.direction ?? "")
     ) {
       const router = (
         pc as unknown as {
           router: {
-            ssrcTable: Record<number, unknown>;
             staged: { ssrc: [number, unknown][] };
           };
         }
@@ -706,7 +743,8 @@ function assertEffectiveValues(pc: RTCPeerConnection, snapshot: Snapshot) {
       for (const { ssrc } of pranswerMedia.ssrc) {
         if (unusedRtx.includes(ssrc)) continue;
         expect(
-          router.ssrcTable[ssrc] === transceiver.receiver ||
+          routedInSessionOf(pc, ssrc, transceiver.receiver) ===
+            transceiver.receiver ||
             router.staged.ssrc.some(
               ([staged, receiver]) =>
                 staged === ssrc && receiver === transceiver.receiver,
@@ -847,15 +885,9 @@ function currentMediaByTransport(
  * deferred (`RTCRtpReceiver.deferredRemote`).
  */
 function assertLearnedRoutes(pc: RTCPeerConnection) {
-  type Entry = {
-    ssrc: number;
-    endpoint: RTCRtpReceiver | { dtlsTransport?: unknown; stopped?: boolean };
-    origin: "sender" | "sdp" | "learned";
-  };
-  const { router } = pc as unknown as { router: { routeEntries: Entry[] } };
-  const entries = router.routeEntries;
-  const transportOf = (e: Entry) => e.endpoint.dtlsTransport;
-  const sameSession = (a: Entry, b: Entry) =>
+  const entries = ssrcRoutes(pc);
+  const transportOf = (e: SsrcRoute) => e.endpoint.dtlsTransport;
+  const sameSession = (a: SsrcRoute, b: SsrcRoute) =>
     !transportOf(a) || !transportOf(b) || transportOf(a) === transportOf(b);
   for (const entry of entries) {
     const label = `${entry.origin} route of SSRC ${entry.ssrc}`;
@@ -936,7 +968,6 @@ function assertLearnedRoutes(pc: RTCPeerConnection) {
 function assertRouteTables(pc: RTCPeerConnection, snapshot: Snapshot) {
   const internal = pc as unknown as {
     router: {
-      ssrcTable: Record<number, unknown>;
       ridTable: Record<string, unknown>;
       extIdUriMap: Record<number, string>;
       staged: { ssrc: unknown[]; rid: unknown[] };
@@ -981,7 +1012,7 @@ function assertRouteTables(pc: RTCPeerConnection, snapshot: Snapshot) {
     if (transceiver.codecs.length === 0) {
       expect(tables.codecs).toEqual({});
       for (const { ssrc } of media.ssrc) {
-        expect(router.ssrcTable[ssrc]).not.toBe(receiver);
+        expect(routedInSessionOf(pc, ssrc, receiver)).not.toBe(receiver);
       }
       continue;
     }
@@ -1013,7 +1044,7 @@ function assertRouteTables(pc: RTCPeerConnection, snapshot: Snapshot) {
     for (const { ssrc } of media.ssrc) {
       if (unusedRtx.has(ssrc)) continue;
       // current SDP の SSRC は current の receiver に届く。
-      expect(router.ssrcTable[ssrc]).toBe(receiver);
+      expect(routedInSessionOf(pc, ssrc, receiver)).toBe(receiver);
       if (rtxSsrcs.has(ssrc)) continue;
       // その SSRC の track は receiver の tracks に属する。
       const track = receiver.trackBySSRC[ssrc];
@@ -1036,17 +1067,14 @@ function sendsByRid(media: MediaDescription) {
 
 function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
   const internal = pc as unknown as {
-    router: {
-      ssrcTable: Record<number, unknown>;
-      ridTable: Record<string, unknown>;
-    };
+    router: { ridTable: Record<string, unknown> };
   };
   // router は peer に残る sender/receiver だけを参照する (orphan route なし)。
   const endpoints = new Set<unknown>(
     pc.getTransceivers().flatMap((t) => [t.sender, t.receiver]),
   );
   for (const endpoint of [
-    ...Object.values(internal.router.ssrcTable),
+    ...ssrcRoutes(pc).map((route) => route.endpoint),
     ...Object.values(internal.router.ridTable),
   ]) {
     expect(endpoints.has(endpoint)).toBe(true);
@@ -1055,9 +1083,9 @@ function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
   // (アプリが pending 中に追加し、rollback 後も残る sender を含む)。
   for (const transceiver of pc.getTransceivers()) {
     if (transceiver.stopped || transceiver.stopping) continue;
-    expect(internal.router.ssrcTable[transceiver.sender.ssrc]).toBe(
-      transceiver.sender,
-    );
+    expect(
+      routedInSessionOf(pc, transceiver.sender.ssrc, transceiver.sender),
+    ).toBe(transceiver.sender);
   }
   for (const [index, media] of (
     snapshot.currentRemote?.media ?? []
@@ -1181,7 +1209,9 @@ function assertRouterAndCodecs(pc: RTCPeerConnection, snapshot: Snapshot) {
       }
     }
     // 実際の PLI 送信判定も、その SSRC の current SDP の codec の RTCP feedback に従う。
-    for (const { ssrc } of media.ssrc) {
+    // 受信表と同じく、current でこの peer が受信する m-line だけを検査する: 受信しない
+    // m-line には守るべき受信中の codec がなく、受信を始める提案の値がすぐ入る。
+    for (const { ssrc } of receivesInCurrent ? media.ssrc : []) {
       if (!transceiver.receiver.trackBySSRC[ssrc]) continue;
       const { payloadType, allowed } =
         transceiver.receiver.pliNegotiation(ssrc);
@@ -1424,8 +1454,14 @@ function assertSctpBinding(pc: RTCPeerConnection, snapshot: Snapshot) {
   }
   if (applicationRejected) {
     // proposal が起動した association は final answer の拒否で閉じ、束縛も解除される。
-    expect(sctp.mid).toBeUndefined();
-    expect(sctp.mLineIndex).toBeUndefined();
+    // 適用前の createOffer が予約した新しい MID だけは、拒否された位置とともに残ってよい
+    // (RFC 9429 5.2.2)。current の m-line の MID とは重ならない。
+    if (sctp.mid === undefined) {
+      expect(sctp.mLineIndex).toBeUndefined();
+    } else {
+      expect(media.map(([, m]) => m.rtp.muxId)).not.toContain(sctp.mid);
+      expect(media[sctp.mLineIndex ?? -1]?.[1].kind).toBe("application");
+    }
     expect(pc.sctpRemotePort).toBeUndefined();
     expect(sctp.associationActive).toBe(false);
     return;
@@ -1498,6 +1534,14 @@ function assertNoOrphanTransports(pc: RTCPeerConnection) {
       prepared.add(transceiver.dtlsTransport);
     }
     if (baseline.sctp.dtlsTransport) prepared.add(baseline.sctp.dtlsTransport);
+    // transaction 中にアプリが足した transceiver は baseline になく、rollback で作成時の
+    // 状態へ戻る。提案が別の transport へ移しても、作成時の transport は保たれる
+    // (commit で停止し、stable のこの検査で確かめる)。
+    for (const transceiver of pc.getTransceivers()) {
+      if (baseline.transceivers.states.has(transceiver)) continue;
+      const created = transceiver.createdNegotiationState?.dtlsTransport;
+      if (created) prepared.add(created);
+    }
   }
   const seen = seenTransports.get(pc) ?? new Set<DtlsTransport>();
   seenTransports.set(pc, seen);

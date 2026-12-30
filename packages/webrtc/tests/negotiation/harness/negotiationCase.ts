@@ -542,8 +542,8 @@ export class NegotiationCase {
    * side stopped delivers RTP from the local track to the other peer, and
    * every DataChannel open on both peers delivers a message both ways: one
    * packet arrives within 2 s, so a lost packet fails. Only settled
-   * transports count (DTLS connected, a nominated pair of the current ICE
-   * generation): after an operation an unsettled one is skipped without
+   * transports count (DTLS connected on both peers, a nominated pair of the
+   * sender's current ICE generation): after an operation an unsettled one is skipped without
    * waiting, so the check does not move the scene's own check points; at the
    * end (`final`) the check waits 10 s for it to settle. It holds while both peers have the
    * same current session (each one's current local description, without
@@ -609,6 +609,9 @@ export class NegotiationCase {
         // まだ確立していなければ、操作の後は待たずに対象外 (シーンの時点を変えない)、
         // 最後は確立を待ってから検査する。
         if (!(await this.ready(transceiver.dtlsTransport, final))) continue;
+        // DTLS は両側で同時には完了しない。受信側の完了前に届く RTP は、既定の
+        // `warp.earlyMediaPolicy: "drop"` では捨てられるので対象にしない。
+        if (!(await this.receives(remote.dtlsTransport, final))) continue;
         this.delivered.push({
           from,
           to,
@@ -646,6 +649,22 @@ export class NegotiationCase {
   }
 
   // --- internals -------------------------------------------------------------
+
+  /**
+   * Whether the receiving side of a settled transport finished its DTLS
+   * handshake too; at the end of a scene, wait 10 s for it. A `failed` or
+   * `closed` one is not skipped, so the lost packet is reported.
+   */
+  private async receives(transport: RTCDtlsTransport, final: boolean) {
+    const connecting = () => ["new", "connecting"].includes(transport.state);
+    if (!connecting() || !final) return !connecting();
+    await waitUntil(
+      () => !connecting(),
+      `${this.name}: the receiving transport did not connect`,
+      10_000,
+    );
+    return true;
+  }
 
   /** Whether `transport` is settled; at the end of a scene, wait 10 s for it. */
   private async ready(transport: RTCDtlsTransport, final: boolean) {
