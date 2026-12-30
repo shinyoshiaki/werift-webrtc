@@ -447,6 +447,9 @@ export class Connection implements IceConnection {
    * ICE restarts: the values the peer took only grow.
    */
   private renominatesAfterFailover = false;
+  /** The pairs `probeRelayPairs` has still to check, and the timer of the next. */
+  private readonly relayProbes = new Set<CandidatePair>();
+  private relayProbeTimer?: ReturnType<typeof setTimeout>;
   /**
    * The controlling agent's choice among the selection and the monitored
    * backups by receiving state and RTT (libwebrtc's ICE controller).
@@ -995,6 +998,7 @@ export class Connection implements IceConnection {
     this.selection.clearRetries();
     this.failover.reset();
     this.switching.stop();
+    this.clearRelayProbes();
     this.clearConsentExpiredGrace();
   }
 
@@ -2952,7 +2956,10 @@ export class Connection implements IceConnection {
     for (const pair of this.checkList) {
       pair.iceControlling = iceControlling;
     }
-    if (roleChanged) this.failover.refresh();
+    if (roleChanged) {
+      this.failover.refresh();
+      this.probeRelayPairs(this.checkList);
+    }
     if (becameControlling) this.confirmSelections();
   }
 
@@ -3161,6 +3168,7 @@ export class Connection implements IceConnection {
             if (this.failoverEnabled()) this.failover.prunedWithoutCheck(p);
           }
         }
+        this.probeRelayPairs(this.checkList);
         this.updateLinkState();
         // SPED cannot ride a relay / TURN selection: with support undecided
         // nothing would carry the handshake, so send it directly.
@@ -3929,6 +3937,7 @@ export class Connection implements IceConnection {
     this.checkList.push(pair);
     this.sortCheckList();
     this.wakeIncomingCheckWaits();
+    this.probeRelayPairs([pair]);
     this.nomination.pairAdded(pair, best);
     // A pair that may replace the selection is checked after it too.
     const selected = this.nominated;
@@ -4336,11 +4345,7 @@ export class Connection implements IceConnection {
       thresholds: () => this.failoverThresholds,
       movesSelectionUp: () => this.iceControlling && this.replacesSelection(),
       ping: (pair, signal) => this.pingBackup(pair, signal),
-      validated: (pair) => {
-        pair.updateState(CandidatePairState.SUCCEEDED);
-        if (pair.remoteNominated && !this.iceControlling) pair.nominated = true;
-        this.checkComplete(pair);
-      },
+      validated: (pair) => this.validateBackup(pair),
       dropped: (pair) => {
         if (pair !== this.nominated) {
           pair.updateState(CandidatePairState.FAILED);
@@ -4547,7 +4552,18 @@ export class Connection implements IceConnection {
    * selection moves to it), a single transmission with the consent response
    * timeout. Resolves true when it was answered from the pair's address.
    */
-  private async pingBackup(pair: CandidatePair, signal: AbortSignal) {
+  private async pingBackup(
+    pair: CandidatePair,
+    signal: AbortSignal,
+    options: TransactionRequestOptions = {
+      retransmissions: 0,
+      responseTimeout:
+        pair.rtt === undefined
+          ? BACKUP_UNKNOWN_RTT_RESPONSE_TIMEOUT
+          : consentResponseTimeoutMs(pair.rtt),
+      integrityAlgorithm: this.options.messageIntegrity,
+    },
+  ) {
     const { iceControlling } = this;
     const request = this.buildRequest({
       nominate: false,
@@ -4557,19 +4573,15 @@ export class Connection implements IceConnection {
       localCandidate: pair.localCandidate,
     });
     pair.requestsSent++;
+    const { retransmissionsSent } = pair;
     const startedAt = performance.now();
     try {
       const [, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
         ...this.integrityRequestArgs(this.remotePassword, {
-          retransmissions: 0,
-          responseTimeout:
-            pair.rtt === undefined
-              ? BACKUP_UNKNOWN_RTT_RESPONSE_TIMEOUT
-              : consentResponseTimeoutMs(pair.rtt),
+          ...options,
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
-          integrityAlgorithm: this.options.messageIntegrity,
         }),
       );
       if (
@@ -4580,8 +4592,10 @@ export class Connection implements IceConnection {
         return false;
       }
       pair.responsesReceived++;
-      const rtt = (performance.now() - startedAt) / 1000;
-      pair.recordRoundTrip(rtt);
+      // The answer to a request sent again does not tell which copy it answers.
+      if (pair.retransmissionsSent === retransmissionsSent) {
+        pair.recordRoundTrip((performance.now() - startedAt) / 1000);
+      }
       return true;
     } catch (error) {
       // 487: repair the role conflict as a check does (RFC 8445 §7.2.5.1).
@@ -4594,6 +4608,90 @@ export class Connection implements IceConnection {
       }
       return false;
     }
+  }
+
+  /** A pair checked outside the checklist answered: it is valid now. */
+  private validateBackup(pair: CandidatePair) {
+    pair.updateState(CandidatePairState.SUCCEEDED);
+    if (pair.remoteNominated && !this.iceControlling) pair.nominated = true;
+    this.checkComplete(pair);
+  }
+
+  /**
+   * Controlled agent, after the selection: check once each of `pairs` that is
+   * on a TURN relay, outranks the selection and was never checked (one
+   * transaction, resent as an ordinary check), paced by Ta. The controlling
+   * peer moves the selection, but its checks pass a relay only from an address the agent sent to (a TURN
+   * permission, RFC 8656 §9), and a peer that was not told the candidate
+   * learns the relay only from a check. The backup checks (`FailoverMonitor`)
+   * try one pair per socket at a time, so the peer's unreachable host
+   * candidates, which rank first, would keep both agents off a late relay.
+   * Test: tests/ice/turn-late-relay.test.ts "$role, $dead unreachable host candidates of the peer: both agents move to the UDP relay"
+   * @see tests/pbt/lateRelay/lateRelayProperty.test.ts "both agents move to a late UDP relay whatever unreachable candidates the peer signals"
+   */
+  private probeRelayPairs(pairs: readonly CandidatePair[]) {
+    if (this.iceControlling || this.iceLite || !this.nominated) return;
+    for (const pair of pairs) {
+      if (this.awaitsProbe(pair)) this.relayProbes.add(pair);
+    }
+    // Not at once: a pair added for a check of the peer gets a triggered check.
+    if (this.relayProbes.size > 0) {
+      this.relayProbeTimer ??= setTimeout(() => this.sendRelayProbe(), 0);
+    }
+  }
+
+  /** See `probeRelayPairs`. */
+  private awaitsProbe(pair: CandidatePair) {
+    return (
+      pair.localCandidate.type === "relay" &&
+      pair.requestsSent === 0 &&
+      !!this.nominated &&
+      this.outranks(pair, this.nominated) &&
+      this.replacesWith(pair) &&
+      this.checkList.includes(pair)
+    );
+  }
+
+  private sendRelayProbe() {
+    this.relayProbeTimer = undefined;
+    if (this.iceControlling || !this.nominated) {
+      this.relayProbes.clear();
+      return;
+    }
+    for (const pair of this.relayProbes) {
+      this.relayProbes.delete(pair);
+      // Checked meanwhile (a backup check, a triggered check).
+      if (!this.awaitsProbe(pair)) continue;
+      this.relayProbeTimer = setTimeout(
+        () => this.sendRelayProbe(),
+        RELAY_PROBE_INTERVAL_MS,
+      );
+      void this.probeRelayPair(pair);
+      return;
+    }
+  }
+
+  private async probeRelayPair(pair: CandidatePair) {
+    const answered = await this.pingBackup(
+      pair,
+      this.remoteChecks.signal,
+      this.nominationRequestOptions(pair),
+    );
+    if (
+      answered &&
+      !this.iceControlling &&
+      this.checkList.includes(pair) &&
+      pair.state !== CandidatePairState.SUCCEEDED
+    ) {
+      this.validateBackup(pair);
+    }
+  }
+
+  /** Drop the checks `probeRelayPairs` has not sent yet (a restart, close). */
+  private clearRelayProbes() {
+    if (this.relayProbeTimer !== undefined) clearTimeout(this.relayProbeTimer);
+    this.relayProbeTimer = undefined;
+    this.relayProbes.clear();
   }
 
   /**
@@ -4694,6 +4792,9 @@ export class Connection implements IceConnection {
     });
   }
 }
+
+/** Ta (ms): the spacing of the checks of `probeRelayPairs`. */
+const RELAY_PROBE_INTERVAL_MS = 20;
 
 /** Replaced remote ufrags remembered to recognise their late checks. */
 const RETIRED_REMOTE_USERNAMES_MAX = 4;

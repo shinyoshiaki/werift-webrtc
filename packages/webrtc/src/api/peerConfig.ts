@@ -283,7 +283,8 @@ export interface PeerConfig {
    * allocation at which its TCP fallback starts while UDP has not completed
    * (`IceOptions.turnTcpFallbackDelayMs`). Defaults to 500 when undefined;
    * `0`: together with UDP; `false`: only once UDP failed, about 6.4 s where
-   * UDP is blocked. With `iceNomination: "regular"` undefined means `false`.
+   * UDP is blocked. With `iceNomination: "regular"`, which moves no selection
+   * while werift is controlling, undefined means `false`.
    * A negative or non-finite value, or one above 2147483647, counts as
    * `undefined`.
    *
@@ -394,7 +395,8 @@ export interface PeerConfig {
    * Even when false, a controlling agent that moved off a selected pair that
    * stopped working (`iceFailover`) sends NOMINATION next to USE-CANDIDATE
    * from then on, so that a peer such as Pion follows it to a lower-priority
-   * pair.
+   * pair. A selection, also the first one after an ICE restart, then takes one
+   * more round trip.
    */
   iceRenomination: boolean;
   /**

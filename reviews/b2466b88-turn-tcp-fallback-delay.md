@@ -107,7 +107,7 @@ UDP が遮断された網で、`turn:` URL だけを設定した利用者が TCP
 | 数値(`0` は同時) | その時間で始める | その時間で始める |
 | `false` | 早く始めない | 早く始めない |
 
-`"regular"` は、一度選んだ経路を変えない設定です。往復300ms の網で500ms を当てはめると、UDP が使えるのに TCP のままになりました。そのため自動では適用しません。
+`"regular"` は、werift が経路を決める側のとき、一度選んだ経路を変えない設定です。相手が決める側なら、相手の指名に従って移ります。どちらになるかは候補を集め始める時点では決まっていません。往復300ms の網で500ms を当てはめると、UDP が使えるのに TCP のままになりました。そのため自動では適用しません。
 
 ③ 待ち時間があれば [packages/ice/src/candidateGatherer.ts:1247](review-diff:packages/ice/src/candidateGatherer.ts:1247) から第2章の競争に入ります。
 
@@ -167,6 +167,27 @@ TCP が先に成功しても UDP をやめず、成功したら2つ目の候補�
 
 ⑥ [packages/ice/src/internal/turnTcpFallback.ts:122](review-diff:packages/ice/src/internal/turnTcpFallback.ts:122) で返した TCP の割り当ては閉じません。UDP が途中で切れたら TCP へ戻ります。
 
+### 相手に届かない候補が混ざっていても移る
+
+TURN サーバーは、werift が一度でも送信した IP からの通信だけを通します(permission)。相手が経路を決める側でも、werift が先に相手の IP へ check を送らなければ、相手の check は新しい中継を通れません。
+
+以前は、新しい中継から1ペアずつしか確認しませんでした。相手の LAN 内アドレスのように届かない候補が3件以上あると、届くアドレスの順番が来ず、TCP のままでした。
+
+今は、選択中の経路より優先度が高い中継のペアすべてへ、20ms 間隔で1回ずつ check を送ります(`packages/ice/src/ice.ts` の `probeRelayPairs()`)。後から来た中継にも、後から届いた相手の候補にも効きます。優先度が低い中継には送りません。
+
+| 相手の届かない候補 | 修正前(werift が controlled) | 修正後 |
+| ---: | --- | --- |
+| 0件 | すぐ移る | すぐ移る |
+| 1件 | 6.6秒 | 1.5秒以内 |
+| 2件 | 13.2秒 | 1.5秒以内 |
+| 3〜4件 | 45秒でも移らない | 1.5秒以内 |
+
+修正前はレビューでの測定、修正後は仮想ネットワークのテストの上限です。
+
+乱数テストで、werift が経路を決める側の不具合も1つ見つかりました。届かない候補が UDP の中継の直前に届くと、届くペアの確認が約7.5秒止まっていました。`packages/ice/src/failover.ts` の `replace()` で直しています。
+
+### 成功の順番が違う場合
+
 TCP を始めた後に UDP が**先に**成功した場合は、UDP だけを使います。TCP は [packages/ice/src/internal/turnTcpFallback.ts:96](review-diff:packages/ice/src/internal/turnTcpFallback.ts:96) で中止し、行き違いで成功した分は [packages/ice/src/internal/turnTcpFallback.ts:112](review-diff:packages/ice/src/internal/turnTcpFallback.ts:112) で解放します。`"regular"` で数値を指定した場合も、先に成功した1つだけを使います([packages/ice/src/candidateGatherer.ts:1408](review-diff:packages/ice/src/candidateGatherer.ts:1408))。両方失敗したときだけ、エラーを1回通知します。
 
 **確認方法:**
@@ -176,6 +197,8 @@ TCP を始めた後に UDP が**先に**成功した場合は、UDP だけを使
 - `"regular"` は先着1つのまま: [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:285](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:285)
 - 同時に成功しても余りが残らない: [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:346](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:346)
 - 成否と時刻を乱数で変えるプロパティテスト: [packages/ice/tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts:142](review-diff:packages/ice/tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts:142)
+- 届かない候補が0〜4件あっても移る: `packages/ice/tests/ice/turn-late-relay.test.ts`(仮想と実物の TURN サーバー)
+- 役割、候補、時期を乱数で変えて移行を確かめる: `packages/ice/tests/pbt/lateRelay/lateRelayProperty.test.ts`
 - `RTCPeerConnection` を通した確認: [packages/webrtc/tests/integrate/turnTcpThenUdp.test.ts:18](review-diff:packages/webrtc/tests/integrate/turnTcpThenUdp.test.ts:18)
 
 **差分の読み順:** [packages/ice/src/internal/turnTcpFallback.ts:64](review-diff:packages/ice/src/internal/turnTcpFallback.ts:64) → [packages/ice/src/internal/turnTcpFallback.ts:151](review-diff:packages/ice/src/internal/turnTcpFallback.ts:151) → [packages/ice/src/internal/turnTcpFallback.ts:110](review-diff:packages/ice/src/internal/turnTcpFallback.ts:110) → [packages/ice/src/internal/turnTcpFallback.ts:118](review-diff:packages/ice/src/internal/turnTcpFallback.ts:118) → [packages/ice/src/candidateGatherer.ts:1404](review-diff:packages/ice/src/candidateGatherer.ts:1404) → [packages/ice/src/candidateGatherer.ts:1302](review-diff:packages/ice/src/candidateGatherer.ts:1302)
@@ -203,6 +226,7 @@ TCP を始めた後に UDP が**先に**成功した場合は、UDP だけを使
 - **種類の優先度:** 中継は RFC の推奨値 0 のままです。
 - **local preference:** 0〜65535 の範囲で実装が選ぶ値です。RFC は、遅延や損失などを考慮してよいとしています(5.1.2.2)。UDP > TCP > TLS の順は libwebrtc と pion も同じですが、32767 と 16383 という数値は werift が決めたものです。
 - **foundation:** 方式が違えば分けます。libwebrtc も中継の方式を foundation に含めます。
+- **check の PRIORITY:** 中継から送る check にも同じ順位を付けます(RFC 8445 7.1.1)。以前は TCP の中継からでも UDP と同じ値でした。候補を知らされず check だけで中継を知る相手も、UDP を上と判断できます(`packages/ice/src/internal/checkMessages.ts`)。
 - **残る差:** RFC は、同じ種類の候補の優先度を互いに違う値にするよう求めています(MUST)。同じサーバーの UDP と TCP は今回から別の値になりました。複数の TURN サーバーを同じ方式で使うと、今回の変更前と同じく同じ値になります。
 
 ### 他の実装との互換性
@@ -231,6 +255,7 @@ TCP で先に繋がり、後から UDP が使えるようになる場面を、�
 - 離れる経路の値を1、新しい経路の値を2以上にします。切り替え中に旧経路の確認が届いても、相手は引き戻されません。
 - 指名に応答がなければ、残る経路に次の値を与えます。相手だけが移った場合も戻せます(`packages/ice/src/nomination/selectionReplacement.ts` の `nominateSelection()`)。
 - 切り替えが起きるまでの指名、`"regular"`、交渉済みの renomination は変わりません。
+- 最初の切り替えの後は、選択のたびに指名の確認が1往復増えます。ICE restart 後の最初の選択も同じです。
 - 交渉なしで送る点は、renomination の仕様草案から外れます。知らない相手はこの属性を無視します。
 
 UDP を20秒遮断した測定(各1回)では、pion v4.2.3、v4.2.4、v4.4.11 が約4秒で両方向とも復旧しました。動作は `packages/ice/tests/ice/failover-renomination.test.ts` で確かめます。
@@ -426,7 +451,14 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 
 ## 検証結果
 
-NOMINATION を加えた後のコード(2026-12-30、未コミットの状態)では、次を確認しました。
+届かない候補があっても移る修正の後のコード(2026-12-30、未コミットの状態)では、次を確認しました。
+
+- `test:small`、全体の型検査、ice の `pbt:deep`、`sans-io:scriptc`、公開型の検査: 成功。ice は4915件成功、19件スキップ。
+- Chrome 159 での ICE の E2E(10件): 成功。
+- 修正前のコードでは、新しい回帰テストの8件が失敗しました。
+- CI、全 E2E、pion と Firefox を相手にした再確認は、まだ実行していません。第3章の相互接続の表は、この修正より前の測定です。
+
+NOMINATION を加えた後、上の修正より前のコード(2026-12-30)では、次を確認しました。
 
 - `test:small`(全パッケージのテスト)、全体の型検査、ice の `pbt:deep`、公開型の検査: 成功。ice は4791件成功、19件スキップ。
 - Chrome 159 での ICE の E2E(10件): 成功。

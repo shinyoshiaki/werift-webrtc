@@ -1,6 +1,7 @@
 import * as dgram from "node:dgram";
 import * as net from "node:net";
 import type { Address } from "../../../common/src";
+import { Candidate } from "../../src/candidate";
 import type { Connection } from "../../src/ice";
 import type { IceOptions } from "../../src/iceBase";
 import { parseMessage } from "../../src/stun/message";
@@ -257,6 +258,30 @@ export function relayOver(connection: Connection, transport: "udp" | "tcp") {
   return turnAllocations(connection).find(
     ({ turn }) => turn.transport.type === transport,
   )?.localCandidate;
+}
+
+/**
+ * Tell `connection` of `count` host candidates nothing answers from, each on
+ * an IP address of its own and ranked above the host candidates of an agent.
+ */
+export async function addUnreachableHosts(
+  connection: Connection,
+  count: number,
+) {
+  for (let index = 0; index < count; index++) {
+    await connection.addRemoteCandidate(
+      new Candidate(
+        `unreachable-${index}`,
+        1,
+        "udp",
+        // 65535 は実際のホスト候補も使うため、type preference で上に置く
+        ((127 << 24) | ((65_535 - index) << 8) | 255) >>> 0,
+        `127.0.1.${index + 1}`,
+        9,
+        "host",
+      ),
+    );
+  }
 }
 
 /** Whether both agents selected the same path, through the relay over `transport`. */

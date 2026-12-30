@@ -56,9 +56,15 @@ that block UDP do not wait for that failure:
   selection (regular nomination) or an agent is ICE-lite. A peer that was
   never told the UDP candidate (no trickle ICE) learns it as peer-reflexive
   from the checks sent through it; a werift peer then moves as well.
-- `nomination: "regular"` never moves a selection, so there `undefined` means
-  `false`. With a number the first allocation that succeeds is the only one
-  and the other attempt is cancelled.
+- With `nomination: "regular"`, `undefined` means `false`: while the agent is
+  controlling it never moves a selection, so a TCP relay selected first would
+  stay (while controlled it follows the peer's nominations, but the role may
+  still change after gathering). With a number the first allocation that
+  succeeds is the only one and the other attempt is cancelled.
+- A TURN server passes only datagrams from IP addresses the agent sent to. A
+  controlled agent therefore checks every pair of the new relay that outranks
+  the selection once, 20 ms apart, so that the controlling peer's checks
+  arrive whatever unreachable candidates it also signalled.
 - Both failing is reported once (`onIceCandidateError`); UDP failing after TCP
   succeeded is not reported. `close()` and `restart()` cancel every running
   attempt at once.
@@ -331,8 +337,10 @@ a path broken in one direction).
   controlling agent sends `NOMINATION` (0xC001) with increasing values next to
   `USE-CANDIDATE` even when `renomination` was not negotiated (beyond
   draft-thatcher-ice-renomination, which negotiates it first). The attribute is
-  comprehension-optional: a peer that does not know it ignores it. Before a
-  failover nothing changes. In tests, Chrome, werift and pion/ice v4.2.3 and
+  comprehension-optional: a peer that does not know it ignores it. From then on
+  a separate check nominates, as with negotiated renomination, so a selection
+  (also the first one after an ICE restart) takes one more round trip. Before
+  a failover nothing changes. In tests, Chrome, werift and pion/ice v4.2.3 and
   later moved to the backup. Firefox and earlier pion/ice versions stayed on
   the old path: the peer's data stops until that path works again or an ICE
   restart, and werift may stay `connected` meanwhile, because the peer still

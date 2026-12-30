@@ -222,7 +222,7 @@ candidates of the representative sockets (`iceGatheringCompletion:
 "blocking"`, werift's own behavior). A slow or unreachable STUN / TURN
 server therefore delays it by up to `iceStunGatherTimeout` /
 `iceTurnConnectTimeout` (or a UDP TURN transaction timeout, about 6.4 s; see
-[below](#networks-that-block-udp-start-the-turn-tcp-fallback-earlier) to
+[below](#networks-that-block-udp-the-turn-tcp-fallback) to
 shorten it where UDP is blocked). With
 `iceGatheringCompletion: "standard"` it behaves as W3C webrtc-pc and Trickle
 ICE (RFC 8838) define and browsers do: it resolves as soon as the
@@ -369,8 +369,11 @@ const pc = new RTCPeerConnection({
   connection closes or restarts ICE. The TCP one stays as a failover backup.
 - The connection stays on TCP when the controlling peer does not replace its
   selection (regular nomination) or a peer is ICE-lite.
-- `iceNomination: "regular"` never moves a selection, so there the default is
-  `false`. With a number the first allocation that succeeds is the only one.
+- With `iceNomination: "regular"` the default is `false`: while werift is
+  controlling it never moves a selection, so a TCP relay selected first would
+  stay (while controlled it follows the peer's nominations, but the role is
+  not known when gathering starts). With a number the first allocation that
+  succeeds is the only one.
 - `iceGatheringState` becomes `complete`, and the end-of-candidates `null`
   comes, only once UDP succeeded or failed (about 6.4 seconds where it is
   blocked). `setLocalDescription()` with `iceGatheringCompletion: "blocking"`

@@ -263,7 +263,9 @@ the pair with the largest value. Defaults to false.
 
 Even without it, a controlling agent that moves off a selected pair that
 stopped working (see `failover`) sends NOMINATION next to USE-CANDIDATE
-from then on.
+from then on. Ordinary checks then carry neither, as with negotiated
+renomination, so each selection, also the first one after an ICE restart,
+takes one more round trip for the nominating check.
 
 ***
 
@@ -416,8 +418,9 @@ the TCP fallback starts while UDP has not completed. Applies to the
 - `0`: UDP and TCP start together.
 - `false`: TCP starts only once UDP failed, about 6.4 s where UDP is not
   answered. Also the default with `nomination: "regular"`, which never
-  moves from a TCP relay to a slower UDP one: a number starts TCP early
-  there too.
+  moves from a TCP relay to a slower UDP one while the agent is
+  controlling (while controlled it follows the peer's nominations): a
+  number starts TCP early there too.
 
 A negative or non-finite value, or one above 2147483647, counts as
 `undefined`.
@@ -451,6 +454,7 @@ gathering waits for both.
 
  - tests/ice/turn-tcp-fallback-delay.test.ts
  - tests/ice/turn-tcp-then-udp.test.ts
+ - tests/ice/turn-late-relay.test.ts
 
 ***
 
