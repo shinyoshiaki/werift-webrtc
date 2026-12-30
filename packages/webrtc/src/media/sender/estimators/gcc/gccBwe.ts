@@ -837,7 +837,8 @@ export class GccBandwidthEstimator
     //
     // Consume pending probe before deciding recovery (pin FetchAndReset before
     // MaybeUpdateEstimate — any probe estimate suppresses recovered_from_overuse).
-    const probeBps = this.probe.takePendingEstimateBps();
+    // Without a delay sample it cannot be applied: leave it for the next one.
+    const probeBps = delayFeedback ? this.probe.takePendingEstimateBps() : 0;
     // pin ignore_probes_lower_than_network_estimate_ (default enabled):
     // drop a probe below both last delay estimate and NSE link_capacity_lower.
     let hasProbeEstimate = probeBps > 0;

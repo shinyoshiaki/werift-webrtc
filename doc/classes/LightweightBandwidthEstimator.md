@@ -17,7 +17,7 @@ unconditionally.
 
 Only packets reported in order count toward the rates: a packet that a later
 feedback corrects to received does not, and the time covered by feedback that
-did not arrive is left out.
+did not arrive is left out (see `CumulativeResult`).
 
 ## See
 

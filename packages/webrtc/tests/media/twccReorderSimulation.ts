@@ -12,11 +12,16 @@ export type PathPacket = {
   lost?: boolean;
 };
 
-/** A constant-rate stream over a path without a bottleneck. */
+/** A stream over a path without a bottleneck. */
 export type TwccPath = {
   /** Extended transport-wide sequence number of the first packet. */
   firstSeq: number;
+  /** Constant send interval, unless {@link sendOffsetsMs} is given. */
   intervalMs: number;
+  /** Send time of each packet from the start of the stream (bursts). */
+  sendOffsetsMs?: number[];
+  /** Speed at which the link passes bursts on (default: at once). */
+  linkBps?: number;
   /** One-way delay of media and feedback. */
   baseDelayMs: number;
   /** Offset of the receiver's 100ms feedback timer. */
@@ -40,16 +45,22 @@ const FLUSH_INTERVAL_MS = 100;
 const START_MS = 10_000;
 
 const sentAtMs = (path: TwccPath, index: number) =>
-  START_MS + index * path.intervalMs;
+  START_MS + (path.sendOffsetsMs?.[index] ?? index * path.intervalMs);
 
 /** Act: run a real `ReceiverTWCC` over the path and return its feedback. */
 export function receiveOverPath(path: TwccPath): PathFeedback[] {
+  let linkFreeAtMs = 0;
   const arrivals = path.packets
-    .map(({ lateMs = 0, lost }, i) => ({
-      seq: path.firstSeq + i,
-      atMs: sentAtMs(path, i) + path.baseDelayMs + lateMs,
-      lost,
-    }))
+    .map(({ sizeBytes, lateMs = 0, lost }, i) => {
+      linkFreeAtMs =
+        Math.max(linkFreeAtMs, sentAtMs(path, i)) +
+        (sizeBytes * 8_000) / (path.linkBps ?? Number.POSITIVE_INFINITY);
+      return {
+        seq: path.firstSeq + i,
+        atMs: linkFreeAtMs + path.baseDelayMs + lateMs,
+        lost,
+      };
+    })
     .filter(({ lost }) => !lost)
     .sort((a, b) => a.atMs - b.atMs);
   // ReceiverTWCC は sendRtcp の失敗を握りつぶすので、保存だけして後で直列化する
@@ -145,6 +156,14 @@ export function disturbFeedback(
     .filter(({ lost }) => !lost)
     .map(({ f }) => f)
     .sort((a, b) => a.atMs - b.atMs);
+}
+
+/** Arrange: the receiver starts to count at 0 again from the n-th feedback. */
+export function restartFeedbackCount(feedbacks: PathFeedback[], n: number) {
+  feedbacks.slice(n).forEach((f, i) => {
+    f.twcc.fbPktCount = i & 0xff;
+  });
+  return feedbacks;
 }
 
 /**

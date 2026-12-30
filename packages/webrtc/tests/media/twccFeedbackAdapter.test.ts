@@ -65,7 +65,7 @@ describe("TwccFeedbackAdapter", () => {
     const adapter = new TwccFeedbackAdapter(60_000);
     adapter.onSent(twccSentInfo(32768, 100, 1_000));
 
-    // Act
+    // Act: 0 の送信確認を遅れて渡す
     adapter.onSent(twccSentInfo(0, 100, 900));
 
     // Assert: 0 は span の外なので残らず、16-bit 番号 0 の候補が 2 世代にならない
@@ -215,6 +215,29 @@ describe("TwccFeedbackAdapter", () => {
       { extSeq: 3, late: true, correction: false },
     ]);
     expect(adapter.order.forward).toBe(false);
+  });
+
+  test("報告が隙間なく続いたまま fbPktCount が 0 に戻ったら、順序外ではなく数え直しとして扱う", () => {
+    // Arrange: 6 packet を送り、count 40 まで報告を受けている
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 6; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const receive = (base: number, count: number) =>
+      adapter.onFeedback(
+        wireTwccFeedback(base, [1_010_000, 1_011_000], count),
+        1_100,
+      );
+    receive(1, 40);
+
+    // Act: 続きの番号を count 0 と 1 で受ける
+    const orders = [3, 5].map((base, count) => {
+      receive(base, count);
+      return adapter.order;
+    });
+
+    // Assert: 2 通目には欠落も順序の乱れもない
+    expect(orders[1]).toMatchObject({ gap: false, unconfirmed: false });
   });
 });
 

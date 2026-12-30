@@ -1,3 +1,5 @@
+import { seededRandom } from "../../../pbt/src";
+import { GccBandwidthEstimator } from "../../src";
 import {
   LightweightBandwidthEstimator,
   SenderBandwidthEstimator,
@@ -5,7 +7,11 @@ import {
 import { milliTime } from "../../src/utils";
 import { pendingFeedback, recordSentPackets } from "../fixture";
 import { bitrateAt, runGccSimulation } from "./gccSimulation";
-import { estimateOverPath, receiveOverPath } from "./twccReorderSimulation";
+import {
+  disturbFeedback,
+  estimateOverPath,
+  receiveOverPath,
+} from "./twccReorderSimulation";
 import { twccSentInfo, wireTwccFeedback } from "./twccTestUtils";
 
 describe("media/sender/senderBWE", () => {
@@ -82,7 +88,7 @@ describe("media/sender/senderBWE", () => {
         );
         corrections += feedbacks.filter((f) => f.correction).length;
 
-        // Act
+        // Act: feedback を推定器に渡す
         const { samples } = estimateOverPath(
           path,
           feedbacks,
@@ -158,7 +164,7 @@ describe("media/sender/senderBWE", () => {
           ],
         };
 
-        // Act
+        // Act: 訂正あり・なしで開始を模擬する
         const corrected = runGccSimulation(scenario);
         const uncorrected = runGccSimulation({
           ...scenario,
@@ -199,7 +205,7 @@ describe("media/sender/senderBWE", () => {
       ],
     };
 
-    // Act
+    // Act: 訂正あり・なしで送信を模擬する
     const corrected = runGccSimulation(scenario);
     const uncorrected = runGccSimulation({ ...scenario, corrections: false });
 
@@ -208,5 +214,137 @@ describe("media/sender/senderBWE", () => {
     const lowest = (run: typeof corrected) =>
       Math.min(...run.samples.filter((e) => e.tMs > 3_000).map((e) => e.bps));
     expect(lowest(corrected)).toBeGreaterThan(lowest(uncorrected) * 0.95);
+  });
+
+  test("映像のフレーム単位の送信で feedback が 1% 失われても、実レートの 2 倍を超える値を通知しない", () => {
+    let gaps = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      // Arrange: 30fps × 20 packet を 20 秒、50 Mbps のリンクで送る
+      const rng = seededRandom(seed);
+      const sizeBytes = 1_100;
+      const sendOffsetsMs = Array.from({ length: 30 * 20 * 20 }, (_, i) =>
+        Math.floor((Math.floor(i / 20) * 1_000) / 30 + (i % 20) * 0.1),
+      );
+      const path = {
+        firstSeq: 1,
+        intervalMs: 1_000 / (30 * 20),
+        sendOffsetsMs,
+        linkBps: 50_000_000,
+        baseDelayMs: 20,
+        flushPhaseMs: rng.between(0, 100),
+        packets: sendOffsetsMs.map(() => ({ sizeBytes })),
+      };
+      const feedbacks = disturbFeedback(receiveOverPath(path), () => {
+        const lost = rng.chance(0.01);
+        if (lost) gaps++;
+        return { lost };
+      });
+
+      // Act: feedback を推定器に渡す
+      const { samples } = estimateOverPath(
+        path,
+        feedbacks,
+        (clock) => new LightweightBandwidthEstimator({ clock }),
+      );
+
+      // Assert: 最大でも実レート (5.28 Mbps) の 2 倍以下
+      expect(Math.max(...samples.map((s) => s.bitrate))).toBeLessThan(
+        5_280_000 * 2,
+      );
+    }
+    // Assert: feedback の損失が実際に起きている
+    expect(gaps).toBeGreaterThan(0);
+  });
+
+  test("計測した packet をすべて同じ 1ms 内に送った場合は通知せず、時間が進んでから有限の値を通知する", () => {
+    // Arrange: 25 packet のフレームを 100ms 間隔で 2 つ、どちらも同じ時刻に送る
+    let nowMs = 10_000;
+    const estimator = new LightweightBandwidthEstimator({ clock: () => nowMs });
+    const notified: number[] = [];
+    estimator.onAvailableBitrate.subscribe((bps) => notified.push(bps));
+    const sendFrame = (firstSeq: number) => {
+      for (let i = 0; i < 25; i++) {
+        estimator.rtpPacketSent(twccSentInfo(firstSeq + i, 1_000, nowMs));
+      }
+    };
+    const report = (firstSeq: number, atMs: number, count: number) =>
+      estimator.receiveTWCC(
+        wireTwccFeedback(
+          firstSeq,
+          Array.from({ length: 25 }, (_, i) => atMs * 1_000 + i * 250),
+          count,
+        ),
+      );
+    sendFrame(1);
+
+    // Act: 1 つ目のフレームだけを報告する
+    nowMs = 10_100;
+    sendFrame(26);
+    report(1, 10_020, 0);
+
+    // Assert: 送信時間が 0ms なので何も通知しない
+    expect(notified).toEqual([]);
+
+    // Act: 2 つ目のフレームを報告する
+    nowMs = 10_200;
+    report(26, 10_120, 1);
+
+    // Assert: 50 packet を 100ms あまりで受信したレートを通知する
+    expect(notified).toHaveLength(1);
+    expect(notified[0]).toBeGreaterThan(3_500_000);
+    expect(notified[0]).toBeLessThanOrEqual(4_000_000);
+  });
+
+  test("feedback の 8 割が失われても、packet が届いていれば congestion と判定しない", () => {
+    // Arrange: 50 packet/s を 60 秒送り、feedback の 8 割を失う
+    const rng = seededRandom(1);
+    const path = {
+      firstSeq: 1,
+      intervalMs: 20,
+      baseDelayMs: 40,
+      flushPhaseMs: 0,
+      packets: Array.from({ length: 3_000 }, () => ({ sizeBytes: 200 })),
+    };
+    const feedbacks = disturbFeedback(receiveOverPath(path), () => ({
+      lost: rng.chance(0.8),
+    }));
+
+    // Act: feedback を推定器に渡す
+    const { estimator, samples } = estimateOverPath(
+      path,
+      feedbacks,
+      (clock) => new LightweightBandwidthEstimator({ clock }),
+    );
+
+    // Assert: score は最良のままで、congestion にならない
+    expect(Math.max(...samples.map((s) => s.score!))).toBe(1);
+    expect(estimator.congestion).toBe(false);
+  });
+
+  test("GCC は、全 packet が損失の feedback では probe の結果を捨てず、次の feedback で使う", () => {
+    // Arrange: 未適用の probe の結果 (2 Mbps) がある
+    let nowMs = 10_000;
+    const gcc = new GccBandwidthEstimator(300_000, { clock: () => nowMs });
+    const { probe } = gcc as unknown as {
+      probe: { pendingEstimateBps: number };
+    };
+    for (let seq = 1; seq <= 4; seq++) {
+      gcc.rtpPacketSent(twccSentInfo(seq, 1_000, nowMs + seq * 10));
+    }
+    probe.pendingEstimateBps = 2_000_000;
+
+    // Act: 遅延の情報がない (全損失の) feedback を受ける
+    nowMs = 10_100;
+    gcc.receiveTWCC(wireTwccFeedback(1, [undefined, undefined], 0));
+
+    // Assert: まだ適用されていない
+    expect(gcc.availableBitrate).toBeLessThan(1_000_000);
+
+    // Act: 受信時刻のある feedback を受ける
+    nowMs = 10_150;
+    gcc.receiveTWCC(wireTwccFeedback(3, [10_060_000, 10_070_000], 1));
+
+    // Assert: probe の結果が反映される
+    expect(gcc.availableBitrate).toBeGreaterThan(1_500_000);
   });
 });

@@ -30,7 +30,7 @@ const kLightweightSentInfoMaxAgeMs = 10_000;
  *
  * Only packets reported in order count toward the rates: a packet that a later
  * feedback corrects to received does not, and the time covered by feedback that
- * did not arrive is left out.
+ * did not arrive is left out (see `CumulativeResult`).
  *
  * @see CumulativeResult
  */
@@ -121,7 +121,11 @@ export class LightweightBandwidthEstimator
     if (packets.length === 0) return;
 
     const elapsedMs = nowMs - this.cumulativeResult.firstPacketSentAtMs;
-    if (elapsedMs > 1000) {
+    // With missing feedback it can take longer until enough time is measured,
+    // although the packets arrive: that is no congestion, measure on.
+    const { hasGap, addedPackets } = this.cumulativeResult;
+    const stillMeasuring = hasGap && addedPackets >= 20;
+    if (elapsedMs > 1000 && !stillMeasuring) {
       this.cumulativeResult.reset();
 
       // Congestion may be occurring.
@@ -140,6 +144,8 @@ export class LightweightBandwidthEstimator
 
     // An unconfirmed feedback may be such a correction: publish without it.
     if (unconfirmed) this.publishBitrate(elapsedMs);
+    // A measurement that was reset above starts after the gap, too.
+    if (gap) this.cumulativeResult.closeSegment();
 
     for (const packet of packets) {
       // Timing sample only: lost / ReceivedWithoutDelta carry no recvMs
@@ -158,11 +164,16 @@ export class LightweightBandwidthEstimator
 
   /** Publish the measured rate once it covers enough packets and time. */
   private publishBitrate(elapsedMs: number) {
-    if (elapsedMs >= 100 && this.cumulativeResult.numPackets >= 20) {
-      this.availableBitrate = Math.min(
-        this.cumulativeResult.sendBitrate,
-        this.cumulativeResult.receiveBitrate,
-      );
+    const { numPackets, hasGap, sendIntervalMs, sendBitrate, receiveBitrate } =
+      this.cumulativeResult;
+    // Time without reports does not count: next to it, a few video frames
+    // could otherwise pass for a rate measured over their few milliseconds.
+    const measuredMs = hasGap ? sendIntervalMs : elapsedMs;
+    if (measuredMs >= 100 && numPackets >= 20) {
+      const bitrate = Math.min(sendBitrate, receiveBitrate);
+      // All packets sent (or received) at once: measure on until time passes.
+      if (!Number.isFinite(bitrate)) return;
+      this.availableBitrate = bitrate;
       this.cumulativeResult.reset();
 
       if (this.congestionCounter > -COUNTER_MAX) {

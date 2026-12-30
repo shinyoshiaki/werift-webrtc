@@ -6,12 +6,9 @@ ide:
   dock: right
   baseCommit: "8afecb6aa615361edbe3bf6b955df8eb27eb2d94"
   lineBase:
-    ".": "442aacabb6685c35c9daf13e5dd71fad390258b2"
-    "changelog.md": "working@442aacabb6685c35c9daf13e5dd71fad390258b2"
-    "packages/webrtc/README.md": "working@442aacabb6685c35c9daf13e5dd71fad390258b2"
-    "packages/webrtc/src/media/receiver/receiverTwcc.ts": "working@442aacabb6685c35c9daf13e5dd71fad390258b2"
-    "packages/webrtc/src/media/sender/estimators/gcc/constants.ts": "working@442aacabb6685c35c9daf13e5dd71fad390258b2"
-    "packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts": "working@442aacabb6685c35c9daf13e5dd71fad390258b2"
+    ".": "7b344f15bc58a8e216f10696b631b35b82d8a642"
+    "changelog.md": "working@7b344f15bc58a8e216f10696b631b35b82d8a642"
+    "packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts": "working@7b344f15bc58a8e216f10696b631b35b82d8a642"
 ---
 # TWCC: 遅れて届いた packet の「未受信」報告を訂正する (#1001)
 
@@ -80,8 +77,9 @@ ide:
 **結論:** 訂正の到着が遅いのは並べ替えのためなので、レート・probe・遅延の測定から外します。
 
 - **訂正の識別:** `TwccFeedbackAdapter` が、報告済みの番号より後ろの packet に `late`、訂正に `correction` を付けます。未受信の報告が失われた場合は、`fbPktCount` の欠落と、次の feedback が番号を飛ばしたことから、直前の feedback が訂正だったと判定します。
-- **`lightweight`:** 順番どおりに報告された packet だけを計測します。訂正を加えると、計測済みの区間へ送信時間だけが伸び、`availableBitrate` が実レートの約 0.3 倍まで下がることがありました。失われた feedback の時間も計測から除きます。
-- **GCC:** 訂正は損失と受信済みレートにだけ使い、probe・遅延検出・RTT には使いません。以前は、開始直後の probe packet が 1 個遅れるだけで推奨ビットレートが 1/4〜1/2 になることがありました。訂正かどうか未確定の feedback は、次の feedback まで probe と遅延検出を保留します。
+- **`lightweight`:** 順番どおりに報告された packet だけを計測します。訂正を加えると、計測済みの区間へ送信時間だけが伸び、`availableBitrate` が実レートの約 0.3 倍まで下がることがありました。失われた feedback の時間も計測から除きます。欠落の前後では、送信間隔がわかるバースト（映像の 1 フレームなど、5ms 以内の送信）だけを数え、数えた送信時間が 100ms 以上になってから公開します。以前の差分は経過時間で公開を判断したため、映像で feedback が 1 つ失われると実レートの 10 倍を超える値や `NaN` を出すことがありました。
+- **GCC:** 訂正は損失と受信済みレートにだけ使い、probe・遅延検出・RTT には使いません。以前は、開始直後の probe packet が 1 個遅れるだけで推奨ビットレートが 1/4〜1/2 になることがありました。訂正かどうか未確定の feedback は、次の feedback まで probe と遅延検出を保留します。受信時刻のない（自分の packet が全損失の）feedback では、probe の結果を使わずに次へ残します。
+- **`fbPktCount` の数え直し:** 報告が続いたまま番号だけが戻った場合は、受信側の数え直しとみなし、欠落や順序外として扱いません。
 
 ### 4. テストと文書
 
@@ -114,13 +112,13 @@ ide:
 ## レビュアーが確認すべき点・リスク
 
 1. **RTCP の増加:** 並べ替えが多い経路では、訂正の区間ごとに RTCP が 1 通増え、`fbPktCount` も進みます。チケットには、約 117 万件の模擬到着で 1 回の送信の最大が 11 通だったと記載されています（今回は再測定していません）。
-2. **feedback 損失時の挙動の変更:** `lightweight` は、feedback が失われた区間を計測から除くようになりました。GCC は、feedback が失われた直後の probe と遅延検出を次の feedback まで（通常 100ms 以内）遅らせます。
+2. **feedback 損失時の挙動の変更:** `lightweight` は、feedback が失われた区間を計測から除くようになりました。GCC は、feedback が失われた直後の probe と遅延検出を次の feedback まで（通常 100ms 以内）遅らせます。`lightweight` は、失われる feedback が多いほど公開の間隔が延びます。模擬では、送信レートを下げたあと追従するまでの時間は損失 5〜20% で `develop` と同程度（中央値 0.2〜0.3 秒）、損失 50% では中央値 0.4〜0.6 秒・最大約 1.6 秒でした（`develop` は中央値 0.1〜0.3 秒・最大約 0.9 秒）。
 3. **GCC の損失集計:** 遅着の受信が打ち消せるのは、まだ確定していない観測区間の損失だけです。確定済みの区間は書き換わりません。packet 数は、未受信と受信の両方で数えられます（`GCC_KNOWN_DIFFERENCES` の記載どおりです）。
 4. **訂正は再送されない:** 訂正の RTCP 自体が失われた場合、その番号を再び訂正することはありません。
 5. **他実装の送信側:** 追加の訂正 feedback が Chrome などに与える影響は確認されていません。
 6. **テストの拡張案（任意、レビューの提案）:** cursor から 255〜257 番号前の遅着を、周回と組み合わせて PBT で意図的に生成すると、期限切れの回帰も検出できます。
 
-wire 形式は変えていません。公開型 `TwccPacketFeedback` には `late` と `correction` が増えました。
+wire 形式は変えていません。公開型 `TwccPacketFeedback` には必須の `late` と `correction` が増えたため、この型の値を自分で作る TypeScript コードは修正が必要です（changelog に記載）。
 
 ## 検証結果
 
@@ -129,8 +127,8 @@ wire 形式は変えていません。公開型 `TwccPacketFeedback` には `lat
 | この文書の作成時 | `receiverTwcc.test.ts`、`twccFeedbackAdapter.test.ts` | 28 件成功 |
 | 自動レビュー | 上記と `receiver`・`receiverRekey`・`twcc` の PBT | 451 件成功 |
 | 推定器の修正後 | `npm run type`、`test:sans-io`、`sans-io:scriptc`、`test:types`、`test:sim` | 成功 |
-| 推定器の修正後 | `pbt:deep`（`twcc,bwe,sender,receiver,receiverRekey`） | 6,600 件成功、失敗 0 |
-| 推定器の修正後 | `packages/webrtc` の全テスト | 8,677 件成功、1 件失敗（WPT submodule が未取得のため） |
+| 推定器の修正後 | `pbt:deep`（`twcc,bwe,sender,receiver,receiverRekey`） | 6,900 件成功、失敗 0 |
+| 推定器の修正後 | `packages/webrtc` の全テスト | 8,706 件成功、1 件失敗（WPT submodule が未取得のため） |
 | チケット記載 | `npm run type`、`sans-io:check`、`doc:check`、変更ファイルの Biome、`test:sim` | 成功 |
 | チケット記載 | `pbt:deep -- --suite twcc,bwe,sender,receiver,receiverRekey` | 5,400 件成功、失敗 0 |
 | チケット記載 | `packages/webrtc` の全テスト | 39 件失敗（同じ環境の `develop` と同じ件数。独自の比較はしていません） |

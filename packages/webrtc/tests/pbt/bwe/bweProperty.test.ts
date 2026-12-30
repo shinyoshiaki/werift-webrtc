@@ -16,11 +16,13 @@ import {
   estimateOverPath,
   receiveOverPath,
   receiveWithoutCorrections,
+  restartFeedbackCount,
   type TwccPath,
 } from "../../media/twccReorderSimulation";
 import { syntheticTwccFeedback, twccSentInfo } from "../../media/twccTestUtils";
 import {
   randomBitrateUpdates,
+  randomBurstPath,
   randomConstantRateStream,
   randomGccScenario,
   randomLateProbeScenario,
@@ -64,7 +66,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
       // Arrange: 制約と、経路・送信レート・ロス・feedback 途絶がランダムなフェーズ列
       const scenario = randomGccScenario(seededRandom(seed), steps, seed);
 
-      // Act
+      // Act: フェーズ列を GCC で模擬する
       const result = runGccSimulation(scenario);
 
       // Assert: 通知値は有限で、アプリが設定した範囲から出ない
@@ -106,7 +108,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
           }),
       );
 
-      // Act
+      // Act: 全 packet を 1 つの feedback で報告する
       bwe.receiveTWCC(syntheticTwccFeedback(results));
 
       // Assert: 累積バイトを、入力した送信・受信時刻の幅で割った低い方（独立に再計算）
@@ -130,7 +132,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
       const fired: number[] = [];
       bwe.onAvailableBitrate.subscribe((v) => fired.push(v));
 
-      // Act
+      // Act: 更新列を順に設定する
       for (const v of updates) bwe.availableBitrate = v;
 
       // Assert: 直前の値と違う更新だけが、その値のまま通知される
@@ -152,7 +154,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
         maxLossRate: 0,
       });
 
-      // Act
+      // Act: 訂正を含む feedback を推定器に渡す
       const { samples } = estimateOverPath(
         path,
         receiveOverPath(path),
@@ -175,6 +177,11 @@ describe("bandwidth estimator property", propertyOptions(), () => {
     lossReportMissing: 0,
     reorderedFeedback: 0,
     lateProbe: 0,
+    /** 欠落をまたいで計測した推定値の公開 */
+    publishedAcrossGap: 0,
+    /** フレームの間を報告する feedback の損失 */
+    lostBetweenFrames: 0,
+    restartedCount: 0,
   };
 
   test.each(cases)(
@@ -200,7 +207,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
         (n) => n > 1,
       ).length;
 
-      // Act
+      // Act: 訂正あり・なしの feedback を lightweight と GCC に渡す
       const corrected = estimateOverPath(
         path,
         feedbacks,
@@ -263,7 +270,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
         }
       }
 
-      // Act
+      // Act: 同じ損失・入れ替わりのもとで、訂正あり・なしを推定する
       const corrected = estimateOverPath(path, feedbacks, lightweight).samples;
       const uncorrected = estimateOverPath(path, regular, lightweight).samples;
 
@@ -285,18 +292,77 @@ describe("bandwidth estimator property", propertyOptions(), () => {
 
   test.each(cases)(
     title(
+      "lightweight: フレーム単位のバースト送信で feedback が失われても、通知は有限で、欠落をまたいで計測した値は実レートの 0.25〜2 倍に収まる",
+    ),
+    ({ seed }) => {
+      // Arrange: バースト送信・遅着・損失と、損失・入れ替わり・番号の 0 への戻りがある feedback
+      const rng = seededRandom(seed);
+      const path = randomBurstPath(rng, {
+        maxLateRate: 0.05,
+        maxLossRate: 0.05,
+      });
+      const returnPath = randomReturnPath(rng);
+      let sent = receiveOverPath(path);
+      if (rng.chance(0.5)) {
+        sent = restartFeedbackCount(sent, rng.int(20, 200));
+        covered.restartedCount++;
+      }
+      const feedbacks = disturbFeedback(sent, returnPath);
+      const delivered = new Set(feedbacks.map((f) => f.twcc));
+      const offsetOf = (seq: number) =>
+        path.sendOffsetsMs![(seq - path.firstSeq) & 0xffff]!;
+      for (const { twcc } of sent) {
+        const first = twcc.baseSequenceNumber;
+        const last = first + twcc.packetStatusCount - 1;
+        if (!delivered.has(twcc) && offsetOf(last) - offsetOf(first) > 10) {
+          covered.lostBetweenFrames++;
+        }
+      }
+
+      // Act: 通知値をすべて集め、欠落をまたいだ計測から公開した値を分けて記録する
+      const notified: number[] = [];
+      const acrossGap: number[] = [];
+      estimateOverPath(path, feedbacks, (clock) => {
+        const estimator = lightweight(clock);
+        const internal = estimator as unknown as {
+          cumulativeResult: { hasGap: boolean };
+        };
+        estimator.onAvailableBitrate.subscribe((bps) => {
+          notified.push(bps);
+          // 公開の時点では、計測はまだリセットされていない
+          if (internal.cumulativeResult.hasGap) acrossGap.push(bps);
+        });
+        return estimator;
+      });
+      covered.publishedAcrossGap += acrossGap.length;
+
+      // Assert: 通知値は常に有限な正の値
+      expect(notified.length).toBeGreaterThan(0);
+      expect(
+        notified.filter((bps) => !(Number.isFinite(bps) && bps > 0)),
+      ).toEqual([]);
+      // Assert: 欠落をまたいだ計測は、フレーム間の時間を落とさず、過去へも伸びない
+      for (const bps of acrossGap) {
+        expect(bps).toBeLessThan(pathBps(path) * 2);
+        expect(bps).toBeGreaterThan(pathBps(path) * 0.25);
+      }
+    },
+  );
+
+  test.each(cases)(
+    title(
       "gcc: 開始直後の probe packet が 1 個遅れても、訂正で推奨ビットレートの平均が 7 割を下回らない",
     ),
     ({ seed }) => {
       // Arrange: 遅れる probe packet・遅れ・失われる feedback・経路がランダムな開始
       const scenario = randomLateProbeScenario(seededRandom(seed), seed);
 
-      // Act
+      // Act: 訂正あり・なしで開始を模擬する
       const corrected = runGccSimulation(scenario);
       const uncorrected = runGccSimulation({ ...scenario, corrections: false });
       covered.lateProbe += corrected.corrections;
 
-      // Assert
+      // Assert: 訂正ありの平均は、訂正なしの 7 割を超える
       const average = (run: typeof corrected) =>
         mean(run.samples.map((s) => s.bps));
       expect(average(corrected)).toBeGreaterThan(average(uncorrected) * 0.7);
@@ -304,7 +370,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "計測のリセット直後の訂正・1 秒を超える遅着・1 回の送信で複数の訂正・未受信の報告が届いていない訂正・feedback の入れ替わり・probe の遅着が seed に含まれる",
+    "計測のリセット直後の訂正・1 秒を超える遅着・1 回の送信で複数の訂正・未受信の報告が届いていない訂正・feedback の入れ替わり・probe の遅着・欠落をまたいだ公開・フレーム間の feedback の損失・feedback 番号の 0 への戻りが seed に含まれる",
     () => {
       // Assert: 訂正の性質が空振りしていない
       expect(covered.afterReset).toBeGreaterThan(0);
@@ -313,6 +379,9 @@ describe("bandwidth estimator property", propertyOptions(), () => {
       expect(covered.lossReportMissing).toBeGreaterThan(0);
       expect(covered.reorderedFeedback).toBeGreaterThan(0);
       expect(covered.lateProbe).toBeGreaterThan(0);
+      expect(covered.publishedAcrossGap).toBeGreaterThan(0);
+      expect(covered.lostBetweenFrames).toBeGreaterThan(0);
+      expect(covered.restartedCount).toBeGreaterThan(0);
     },
   );
 });

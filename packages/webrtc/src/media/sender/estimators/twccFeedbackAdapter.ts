@@ -260,7 +260,7 @@ export class TwccFeedbackAdapter {
     }
     const out: TwccPacketFeedback[] = [];
     const highestBefore = this.highestReportedSeq;
-    const reordered = this.isReorderedFeedback(feedback.fbPktCount);
+    let reordered = this.isReorderedFeedback(feedback.fbPktCount);
     let first = Number.POSITIVE_INFINITY;
     let last = Number.NEGATIVE_INFINITY;
     for (const result of results) {
@@ -290,6 +290,15 @@ export class TwccFeedbackAdapter {
         late,
         correction,
       });
+    }
+    if (
+      reordered &&
+      highestBefore !== undefined &&
+      first === highestBefore + 1
+    ) {
+      // Continues the reports with an older count: the receiver restarted it.
+      this.lastFeedbackCount = (feedback.fbPktCount - 1) & 0xff;
+      reordered = false;
     }
     this.lastOrder = this.advanceOrder(
       feedback.fbPktCount,

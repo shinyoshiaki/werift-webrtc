@@ -95,6 +95,48 @@ export function randomReorderedPath(
   };
 }
 
+/**
+ * A video stream of about 10 seconds: each frame is a burst of packets sent
+ * every 0 to 0.5ms, on the whole-millisecond clock the sender uses
+ * (`milliTime()`), over a link that is faster than the stream.
+ */
+export function randomBurstPath(
+  rng: SeededRandom,
+  { maxLateRate, maxLossRate }: { maxLateRate: number; maxLossRate: number },
+): TwccPath {
+  const fps = rng.pick([10, 15, 24, 25, 30, 50, 60]);
+  const packetsPerFrame = rng.int(3, 40);
+  const spacingMs = rng.between(0, 0.5);
+  const sizeBytes = rng.int(600, 1_200);
+  const frames = fps * 10;
+  const streamBps = fps * packetsPerFrame * sizeBytes * 8;
+  const sendOffsetsMs = Array.from(
+    { length: frames * packetsPerFrame },
+    (_, i) =>
+      Math.floor(
+        (Math.floor(i / packetsPerFrame) * 1_000) / fps +
+          (i % packetsPerFrame) * spacingMs,
+      ),
+  );
+  const lateRate = rng.between(0, maxLateRate);
+  const lossRate = rng.between(0, maxLossRate);
+  const maxLateMs = rng.pick([30, 60, 150]);
+  return {
+    firstSeq: rng.int(1, 0xffff),
+    intervalMs: 1_000 / (fps * packetsPerFrame),
+    sendOffsetsMs,
+    linkBps: streamBps * rng.between(3, 20),
+    baseDelayMs: rng.between(5, 100),
+    flushPhaseMs: rng.between(0, 100),
+    packets: sendOffsetsMs.map((ms) => ({
+      sizeBytes,
+      lateMs:
+        rng.chance(lateRate) && ms < 9_800 ? rng.between(1, maxLateMs) : 0,
+      lost: rng.chance(lossRate),
+    })),
+  };
+}
+
 /** A return path that loses up to 20% and delays up to 10% of the feedback. */
 export function randomReturnPath(rng: SeededRandom): ReturnPath {
   const lossRate = rng.between(0.01, 0.2);
