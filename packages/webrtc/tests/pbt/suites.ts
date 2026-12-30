@@ -37,6 +37,8 @@
  *             (receiver jitter against a BigInt model over timestamp wraps, pauses and jumps)
  *   receiverReport tests/pbt/receiverReport/receiverReportProperty.test.ts, 300 seeds x 800 steps
  *             (loss and sequence fields of Receiver Reports against a model)
+ *   senderReport tests/pbt/senderReport/senderReportProperty.test.ts, 300 seeds x 60 steps
+ *             (Sender Report counts and `outbound-rtp` stats over 2^32 packets and octets)
  *   receiverRekey tests/pbt/receiverRekey/receiverRekeyProperty.test.ts, 300 seeds x 200 steps
  *             (receivers and TWCC feedback after new SRTP keys against a new receiver)
  *   nackPosition tests/pbt/nackPosition/nackPositionProperty.test.ts, 300 seeds x 200 arrivals
@@ -78,7 +80,7 @@
  *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
  *             (WPT browser-compatible PeerConnection config)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,receiverRekey,nackPosition,simulcastRtx,retransmissionHistory,retransmissionBudget,outgoingQueue,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,senderReport,receiverRekey,nackPosition,simulcastRtx,retransmissionHistory,retransmissionBudget,outgoingQueue,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,headerExtensionNegotiation,headerExtensionMode,headerExtensionForwarding,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
@@ -451,6 +453,10 @@ const config: DeepSearchConfig = {
     receiverReport: {
       file: "tests/pbt/receiverReport/receiverReportProperty.test.ts",
       prefix: "WERIFT_RECEIVER_REPORT",
+    },
+    senderReport: {
+      file: "tests/pbt/senderReport/senderReportProperty.test.ts",
+      prefix: "WERIFT_SENDER_REPORT",
     },
     nackPosition: {
       file: "tests/pbt/nackPosition/nackPositionProperty.test.ts",

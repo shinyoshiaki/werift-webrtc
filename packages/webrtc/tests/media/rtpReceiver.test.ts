@@ -139,6 +139,32 @@ describe("packages/webrtc/src/media/rtpReceiver.ts", () => {
     ).toEqual(ssrcs);
   });
 
+  test("Receiver Report を分けて送る間に鍵が入れ替わったら、前の鍵の残りは送らない", async () => {
+    // Arrange: 70 本の SSRC から受信し、1 つ目の datagram の送信中に鍵が入れ替わる。
+    // 送信ループの待ちは最短にする
+    const random = vi.spyOn(Math, "random").mockReturnValue(0);
+    const { receiver, dtls } = createVideoReceiver();
+    dtls.srtp = {} as typeof dtls.srtp;
+    const sent: number[] = [];
+    vi.spyOn(dtls, "sendRtcp").mockImplementation(async (packets) => {
+      sent.push(...packets.map((p) => (p as RtcpRrPacket).reports.length));
+      if (sent.length === 1) dtls.srtp = {} as typeof dtls.srtp;
+      return 0;
+    });
+    for (let ssrc = 1; ssrc <= 70; ssrc++) {
+      receiver.handleRtpBySsrc(createMediaRtpPacket({ ssrc }), {});
+    }
+
+    // Act: 次の周期の報告まで待つ
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThanOrEqual(4), 3000);
+    receiver.stop();
+    random.mockRestore();
+
+    // Assert: 1 回目の残りの 39 本分は、前の SR の時刻を含みうるので送らない。
+    //         次の周期に、新しい鍵ですべての SSRC を報告する
+    expect(sent.slice(0, 4)).toEqual([31, 31, 31, 8]);
+  });
+
   test("SRTP の鍵が入れ替わったら、番号が続いていても間の番号を NACK も損失計上もしない", () => {
     // Arrange: 95 から 100 を受信する
     const { receiver, dtls } = createVideoReceiver({ nack: true });

@@ -50,7 +50,7 @@ Limits that remain (SRTP replay protection is unchanged from `develop` and is no
 
 - **With unchanged keys, a stream that goes back does not recover.** SRTP drops everything from 1,024 (its replay window) to 32,768 numbers behind the highest one, so those packets reach neither the statistics nor the application until the numbers catch up. A peer needs new keys (DTLS restart) to continue behind. Once its numbers are back within the window, the ones there that were never received can show as loss until they arrive. Going back by more than 32,768 is the same as going ahead into the next cycle in 16 bits: SRTP delivers it, and the numbers between count as loss.
 - SRTP (RFC 3711 index estimation) rejects a forward jump over 32,768 packets except in the first cycle of the sequence numbers. When it lets one through, it looks like a restart and is not counted as loss.
-- **After such a jump of more than 32,768, reception of that SSRC stops at the next wrap of the numbers, until the keys change.** SRTP accepts the packets of the first cycle but does not advance its reference number (`commitPacketIndex` in `packages/rtp/src/srtp/context/context.ts`), so it estimates the wrong cycle afterwards. Reproduced with real `SrtpSession`s (0 to 100 received, 101 to 39,999 lost: accepted up to 65,535, everything rejected from 65,536). `develop` does the same. It concerns SRTP authentication and replay protection and is left to a separate ticket.
+- Such a jump in the first cycle used to stop the reception at the next wrap. Fixed later, see "Added requirement: a long jump in the first cycle" below.
 - A jump that lands within the replay window behind the highest number modulo 2^16 (64,513 or more ahead) is taken for a late packet until the numbers catch up.
 - A smaller jump ahead with unchanged keys counts as loss, because it looks the same as one.
 - **After new keys, the numbers between the last old packet and the first new one are never counted as loss**, also when the peer continued its numbers (100, new keys, 106: 101 to 105). They look the same as numbers never sent. For the same reason NACK does not ask for them, and TWCC does not report them. This is intended.
@@ -112,3 +112,76 @@ On earlier versions (since then, source changes only in `statistics.ts`, `receiv
 - `pbt:deep`, no failure: `bwe`, `sender` and `retransmissionHistory` 1000 seeds each, `receptionReport` (`packages/rtp`) 2000 seeds
 
 Not run: Firefox E2E, `npm run native:smoke`
+
+## Added requirement: a long jump in the first cycle (branch `fix/srtp-first-cycle-jump`)
+
+Requested after #1012 was merged, and done in this worktree on a separate branch from `develop` (`fd5997300`).
+
+**Problem.** With unchanged keys, when more than 32,768 consecutive numbers were lost or skipped in the first cycle of the sequence numbers, reception of that SSRC stopped at the next wrap until the keys changed. With 0 to 100 received and 101 to 39,999 lost, SRTP accepted the packets up to 65,535 and rejected everything from 65,536.
+
+**Cause.** The ROC of such a packet is estimated as the cycle before ROC 0 and corrected to 0, which is right, and the packet is accepted. `Context.commitPacketIndex` (`packages/rtp/src/srtp/context/context.ts`) then did not advance its reference (ROC, s_l) over a step of more than half a cycle. After the wrap it estimated ROC 0 again, and the replay window rejected the packets.
+
+**Fix.** The reference advances to every packet that is newer. Only a packet corrected to ROC 0 can be more than half a cycle ahead, and no cycle precedes ROC 0. On receive the authentication covers the ROC, so the packet is proven to be in the first cycle. libsrtp 2.7.0 and pion/srtp 3.0.4 follow the same rule (checked in their sources).
+
+**Requirements**
+
+- [x] Reception continues over the wraps that follow such a jump, with AES-CM and AES-GCM
+- [x] The replay window and the authentication are not loosened: a repeated or forged packet is rejected and does not move the reference
+- [x] The estimation after the first cycle is unchanged
+
+**What else changes**
+
+- The send side uses the same function. A sender whose own numbers jumped this way kept ROC 0 after the wrap, and used an SRTP index (IV) twice when a number repeated. It now uses ROC 1, as libsrtp does.
+- A sender that is given one number far ahead and then continues at the old ones (0, 65535, 1, ... or 1000, 40000, 1001, ...) now protects the following packets as the next cycle, as libsrtp does. Who receives them:
+
+  | Sender | Receiver | The number far ahead arrived | It was lost |
+  | --- | --- | --- | --- |
+  | with the fix | with the fix | received | **rejected** |
+  | with the fix | werift before the fix | **rejected** | **rejected** |
+  | before the fix | either | rejected | received |
+
+  This is kept on purpose. A special case for such senders would use the index (IV) of 65,535 twice in one cycle, and a receiver that got the packet, libsrtp included, would reject the stream. Numbers sent in order never do this.
+
+**Limits that remain**
+
+- After the first cycle, a jump of more than 32,768 is still rejected at once. 16-bit numbers cannot tell it from a late packet (RFC 3711 Appendix A).
+- A stream that goes back by 1,024 to 32,768 with the same keys is still dropped by the replay protection, on purpose.
+- When a receiver moves to another transport and the peer behind it is replaced at the same moment, with the same SSRCs and other numbers, the receiver does not notice the new keys (`setDtlsTransport`): the numbers between can count as loss and be asked for by NACK. `develop` continues the numbers there, too. Not reproduced.
+
+**Tests**
+
+- `packages/rtp/tests/srtp/context/context.test.ts`: jumps of 32,768, 32,769 and more, and the wrap after them. The case 0, 65535, 1 expected ROC 0 for the last packet and now expects ROC 1
+- Property test `srtpRollover` (`packages/rtp`): random jumps, wraps, late, repeated and forged packets against the indexes really sent, for the receiver and for a sender whose numbers jump
+- `srtp` property test: its frozen previous implementation has this one rule updated
+- `packages/webrtc/tests/media/statistics.test.ts`: the example above through real `SrtpSession`s, up to the Receiver Report
+- `receiverReport` property test: its generator assumed that SRTP keeps the old reference after such a jump. Going back by more than 32,768 from there now counts as the next cycle, as everywhere else
+- With the source of `develop`, the new tests fail
+
+**Follow-up of the review**
+
+- `changelog.md` said in another entry that the reception still stops at the next wrap; corrected. It now also states the effect on a sender given one number far ahead
+- The TSDoc of `SentInfo.sendingAtMs` / `sentAtMs` said wall clock. They are `milliTime()`, the monotonic clock. The other times of the estimator API now name their clock, too
+- `packetsSent` of `outbound-rtp` went back to 0 after 2^32 packets. It keeps the full count, and only the Sender Report wraps
+- Receiver Reports of more than 31 streams go out one datagram after another. When the keys changed in between, the rest still described the old keys; it is no longer sent
+- Property `srtpRollover`, second part: a sender is given numbers in any order and any packet is lost; both sides are compared with a model and with the rule before the fix. Fixed scenes check the table above and that no index is used twice
+- New property `senderReport` (`packages/webrtc`): counts of the Sender Report and the stats around multiples of 2^32
+- The numbers NACK remembers have a metric and a bound in the leak property, and `nackPosition` checks both limits after every packet
+
+**Verification (Node 24.18, Linux)**
+
+After the follow-up of the review:
+
+- Passed: `npm run type`, `packages/rtp` tests (2235) and `test:browser`, `npm run sans-io:check`, `npm run test:sans-io`, `npm run sans-io:scriptc`, `npm run native:check`, `npm run test:interop-develop` (161)
+- `npm run native:smoke` passed for C, Rust and Kotlin/JVM (Gradle 8.14.3, JDK 17). Swift was not run
+- `packages/webrtc` tests (3 shards): 8562 passed, 217 skipped, 1 failed (`wptJsTest.test.ts`, WPT submodule not checked out)
+- `pbt:deep`, no failure: `srtp` and `srtpRollover` 2000 seeds; `receiverReport`, `senderReport`, `receiverRekey`, `nackPosition`, `receiver` and `simulcastRtx` 300 seeds; `leak` 24 seeds
+- Docs regenerated with `npm run doc`; a second run changes nothing. `doc:check` compares with the commit, so it passes only once they are committed
+- With the sources from before the follow-up, `senderReport` and the test for the split Receiver Report fail
+- Not run: browser E2E, `npm run wpt`
+
+Before this follow-up:
+
+- Passed: `npm run type`, `packages/rtp` tests (2112) and `test:browser`, `npm run sans-io:check`, `npm run test:sans-io`, `npm run sans-io:scriptc` (241 files, no blocker), `npm run native:check`, `npm run doc:check`, `npm run test:interop-develop` (161)
+- `packages/webrtc` tests: 8499 passed, 217 skipped, 1 failed (`wptJsTest.test.ts`, WPT submodule not checked out)
+- `pbt:deep`, no failure: every suite of `packages/rtp` with 2000 seeds; `receiverReport`, `receiverRekey` and `nackPosition` of `packages/webrtc` with 1000 seeds
+- Not run then: browser E2E, `npm run wpt`, `npm run native:smoke`

@@ -10,8 +10,11 @@ import type { RTCRtpReceiver } from "../rtpReceiver";
 
 const log = debug("werift:packages/webrtc/src/media/receiver/nack.ts");
 
-/** Holes NACK asks for at once (the newest ones). */
-const LOST_SIZE = 30 * 5;
+/**
+ * Holes NACK asks for at once (the newest ones), and RTX-restored numbers
+ * remembered ahead of the media, per media SSRC.
+ */
+export const LOST_SIZE = 30 * 5;
 /**
  * Holes kept per media SSRC for RTX verification. At least {@link LOST_SIZE},
  * so every requested hole is kept; holes past NACK's retries stay
@@ -124,6 +127,11 @@ export class NackHandler {
     return this.streams.get(ssrc)?.holeCount ?? 0;
   }
 
+  /** RTX-restored numbers remembered ahead of the media of `ssrc`. */
+  restoredCountOf(ssrc: number) {
+    return this.streams.get(ssrc)?.restoredCount ?? 0;
+  }
+
   close() {
     this.closed = true;
     for (const stream of this.streams.values()) stream.close();
@@ -208,6 +216,10 @@ class NackStream {
 
   get holeCount() {
     return this.holes.size;
+  }
+
+  get restoredCount() {
+    return this.restoredEarly.size;
   }
 
   addPacket(
