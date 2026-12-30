@@ -1011,6 +1011,8 @@ export class RTCRtpReceiver {
         });
 
         const packets = this.buildReceiverReports();
+        const dtls = this.dtlsTransport;
+        const srtp = dtls?.srtp;
 
         try {
           if (this.config.debug.receiverReportDelay) {
@@ -1018,6 +1020,9 @@ export class RTCRtpReceiver {
           }
           // One datagram each: many report blocks do not fit an MTU.
           for (const packet of packets) {
+            // Re-keyed while waiting: the rest describes streams, and repeats
+            // Sender Report times, of the old keys.
+            if (this.dtlsTransport === dtls && dtls?.srtp !== srtp) break;
             await this.dtlsTransport.sendRtcp([packet]);
           }
         } catch (error) {

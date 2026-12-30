@@ -226,8 +226,14 @@ export class Context {
 
   /**
    * Advances the highest accepted index (ROC, s_l) only when the packet is
-   * newer than it. Older packets, duplicates and packets whose ROC was clamped
-   * leave the state unchanged.
+   * newer than it. Older packets and duplicates leave the state unchanged.
+   *
+   * A packet whose ROC was clamped to 0 is newer: no cycle precedes ROC=0, so
+   * it is more than half a cycle ahead in the first one (on receive, the
+   * authentication covers the ROC and proves it). Without advancing, the next
+   * wrap would be estimated as ROC=0 again: a receiver would reject everything
+   * from there on, and a sender would use the same indexes (IVs) twice.
+   * libsrtp advances here too.
    */
   commitPacketIndex(
     sequenceNumber: number,
@@ -243,8 +249,7 @@ export class Context {
     const delta =
       packetIndex(rolloverCounter, sequenceNumber) -
       packetIndex(s.rolloverCounter, s.lastSequenceNumber);
-    // A newer packet is at most half a cycle ahead of the highest index.
-    if (delta > 0 && delta <= HalfSequenceNumberCycle) {
+    if (delta > 0) {
       s.rolloverCounter = rolloverCounter;
       s.lastSequenceNumber = sequenceNumber;
     }

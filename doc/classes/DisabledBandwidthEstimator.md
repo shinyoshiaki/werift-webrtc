@@ -341,7 +341,7 @@ probe cluster when media alone is insufficient.
 
 > **process**(`_nowMs`): `void`
 
-Advance sender-clock estimator state at `nowMs` (milliseconds).
+Advance sender-clock estimator state at `nowMs` (`milliTime()`).
 Does not count as a sent packet — CorrectedRtt timeout only grows on
 `rtpPacketSent`.
 
@@ -393,6 +393,7 @@ Process a Transport-Wide CC RTCP feedback packet and update the estimate.
 
 pin `BitrateProber::CurrentCluster` — reserve the active probe cluster
 **before** the packet is sent (not at send-complete callback).
+`nowMs` is `milliTime()`.
 
 #### Parameters
 

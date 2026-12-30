@@ -193,9 +193,9 @@ export function randomRestartSteps(
       const skipped = rng.pick([0x7fff, rng.int(0x8000, 0xb000)]);
       highest =
         run("ahead", next + skipped, rng.pick([1, 2, 3, rng.int(4, 30)])) - 1;
-      // ちょうど半分の前進では SRTP の基準 (s_l) も進む。そこから半分を超えて戻る
-      // 番号は、16 bit では次の周への前進と同じで、SRTP も通す
-      if (skipped === 0x7fff) lowest = highest - 0x8000;
+      // SRTP の基準 (s_l) も跳んだ先へ進む。そこから半分を超えて戻る番号は、
+      // 16 bit では次の周への前進と同じで、SRTP も通す
+      lowest = highest - 0x8000;
     }
     const count = rng.int(1, 30);
     const room = highest - MAX_LATE - count;
