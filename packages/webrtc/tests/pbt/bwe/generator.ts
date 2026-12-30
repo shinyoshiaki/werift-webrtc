@@ -1,6 +1,6 @@
 import type { SeededRandom } from "../../../../pbt/src";
 import type { GccPhase, GccScenario } from "../../media/gccSimulation";
-import type { TwccPath } from "../../media/twccReorderSimulation";
+import type { ReturnPath, TwccPath } from "../../media/twccReorderSimulation";
 
 /**
  * Generators of the bandwidth-estimator property test
@@ -92,5 +92,50 @@ export function randomReorderedPath(
           : 0,
       lost: rng.chance(lossRate),
     })),
+  };
+}
+
+/** A return path that loses up to 20% and delays up to 10% of the feedback. */
+export function randomReturnPath(rng: SeededRandom): ReturnPath {
+  const lossRate = rng.between(0.01, 0.2);
+  const lateRate = rng.between(0, 0.1);
+  const draw = () =>
+    Array.from({ length: 2_000 }, () => ({
+      lost: rng.chance(lossRate),
+      lateMs: rng.chance(lateRate) ? rng.between(1, 200) : 0,
+    }));
+  // 通常の feedback と訂正を別々に引き、訂正の有無で通常分の扱いが変わらないようにする
+  const [regular, correction] = [draw(), draw()];
+  return (n, isCorrection) =>
+    (isCorrection ? correction : regular)[n % regular.length]!;
+}
+
+/**
+ * A GCC start on a free link where one of the first probe packets arrives
+ * late, and sometimes one of the first feedbacks is lost.
+ */
+export function randomLateProbeScenario(
+  rng: SeededRandom,
+  seed: number,
+): GccScenario {
+  const lateProbe = rng.int(0, 39);
+  const lateMs = rng.between(20, 300);
+  const lostFeedback = rng.chance(0.5) ? rng.int(0, 9) : -1;
+  return {
+    startBps: 300_000,
+    seed,
+    lateMs: (n, isProbe) => (isProbe && n === lateProbe ? lateMs : 0),
+    loseFeedback: (n) => n === lostFeedback,
+    phases: [
+      {
+        durationMs: 5_000,
+        link: {
+          capacityBps: rng.between(1_000_000, 10_000_000),
+          baseDelayMs: rng.between(5, 100),
+          queueLimitBytes: 60_000,
+        },
+        source: "follow",
+      },
+    ],
   };
 }

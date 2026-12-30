@@ -132,7 +132,7 @@ describe("TwccFeedbackAdapter", () => {
     expect(next.map((p) => p.extSeq)).toEqual([65538]);
   });
 
-  test("未受信と報告済みの packet だけに previouslyLost を付け、reset で忘れる", () => {
+  test("未受信と報告済みの packet だけに correction を付け（fbPktCount が同じ合成 feedback）、reset で忘れる", () => {
     // Arrange: 3 packet を送り、2 番を未受信と報告する
     const adapter = new TwccFeedbackAdapter(10_000);
     const send = () => {
@@ -143,7 +143,7 @@ describe("TwccFeedbackAdapter", () => {
     const flags = (base: number, recvUs: (number | undefined)[]) =>
       adapter
         .onFeedback(wireTwccFeedback(base, recvUs), 1_100)
-        .map((p) => [p.extSeq, p.received, p.previouslyLost]);
+        .map((p) => [p.extSeq, p.received, p.correction]);
     send();
     expect(flags(1, [1_010_000, undefined])).toEqual([
       [1, true, false],
@@ -166,6 +166,55 @@ describe("TwccFeedbackAdapter", () => {
 
     // Assert: 前の報告は残っていない
     expect(flags(1, [1_010_000])).toEqual([[1, true, false]]);
+  });
+
+  test("未受信の報告が失われた訂正は、次の feedback が欠落なしに番号を飛ばしたときに訂正と分かる", () => {
+    // Arrange: 10 packet を送り、1〜2 番の報告だけが届く
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 10; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const receive = (base: number, length: number, count: number) => {
+      const recvUs = Array.from({ length }, (_, i) => 1_010_000 + i * 1_000);
+      const packets = adapter.onFeedback(
+        wireTwccFeedback(base, recvUs, count),
+        1_100,
+      );
+      const { gap, unconfirmed, previous } = adapter.order;
+      return { late: packets.map((p) => p.late), gap, unconfirmed, previous };
+    };
+    receive(1, 2, 0);
+
+    // Act / Assert: 3〜6 番の報告 (count 1) が失われ、4 番の訂正が先に届く。まだ判別できない
+    expect(receive(4, 1, 2)).toEqual({
+      late: [false],
+      gap: true,
+      unconfirmed: true,
+      previous: "regular",
+    });
+    // Act / Assert: 続く count 3 が 5〜6 番を飛ばすので、直前は訂正だった
+    expect(receive(7, 2, 3)).toEqual({
+      late: [false, false],
+      gap: true,
+      unconfirmed: true,
+      previous: "correction",
+    });
+    // Act / Assert: count 4 は隙間なく続くので、直前は通常の報告だった
+    expect(receive(9, 2, 4)).toEqual({
+      late: [false, false],
+      gap: false,
+      unconfirmed: false,
+      previous: "regular",
+    });
+    // Act / Assert: 遅れて届いた count 1 は順序外で、訂正ではない
+    const reordered = adapter.onFeedback(
+      wireTwccFeedback(3, [1_010_000], 1),
+      1_100,
+    );
+    expect(reordered).toMatchObject([
+      { extSeq: 3, late: true, correction: false },
+    ]);
+    expect(adapter.order.forward).toBe(false);
   });
 });
 

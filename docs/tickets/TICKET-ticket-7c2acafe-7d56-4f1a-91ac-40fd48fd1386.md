@@ -7,16 +7,20 @@ When a feedback has reported a packet as not received and the packet arrives lat
 - Corrections go through the feedback splitting from #1012, so late arrivals more than about 8.19 s apart keep correct receive times.
 - New SRTP keys also clear the remembered holes. Otherwise a number lost under the old keys could be reported to the new peer.
 - The receiver property test assumed that one flush sends several feedbacks only for gaps above 8.19 s. It now also checks corrections: only numbers reported as lost, only inside the window, at most once, and the correct final status for every packet.
+- Send side: `TwccFeedbackAdapter` marks late and corrected packets (`TwccPacketFeedback.late` / `correction`) and recognizes a correction whose loss report did not arrive from `fbPktCount` and the reported ranges.
+- The lightweight estimator measures only packets reported in order and leaves out the time of missing feedback. Before, one correction could lower `availableBitrate` to about a third of the real rate.
+- GCC counts a corrected packet for loss and the acknowledged bitrate, not for probes, delay or RTT. Before, one late probe packet could halve the start bitrate.
+- The bandwidth property test runs reordered paths through `ReceiverTWCC`, with lost and reordered feedback, and compares with and without corrections.
 - Two unit tests (new keys, split corrections), a changelog entry, the `GCC_KNOWN_DIFFERENCES` text, and regenerated docs.
 
 ### Review
 
 - Read every changed line of #1001. No network, file, or dynamic-code additions, no hidden characters, and no changes to dependencies, CI, or build scripts.
-- werift's own sender already accepts corrections: lost packets stay in its history until a feedback reports them as received.
+- werift's sender keeps lost packets in its history until a feedback reports them as received, so corrections match. Its estimators had to be changed to not take the late arrival for a slower path (see above).
 - Cost: reordering adds RTCP packets, one per run of consecutive corrections. The largest burst was 11 feedbacks in about 1.17 million simulated arrivals.
 - A packet that arrives after the 256-number window stays reported as lost, as before.
 
-### Verification (Node 22, Linux)
+### Verification of the first version (Node 22, Linux)
 
 - Passed: `npm run type`, `npm run sans-io:check`, `npm run doc:check`, Biome on the changed files, `npm run test:sim`
 - `npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverRekey`: 5,400 passed, 0 failed

@@ -18,7 +18,10 @@ import type {
   SentInfo,
 } from "../../bandwidthEstimator";
 import { setAvailableBitrateIfChanged } from "../../bandwidthEstimator";
-import { TwccFeedbackAdapter } from "../twccFeedbackAdapter";
+import {
+  TwccFeedbackAdapter,
+  type TwccFeedbackOrder,
+} from "../twccFeedbackAdapter";
 import { AcknowledgedBitrateEstimator } from "./acknowledgedBitrateEstimator";
 import { AimdRateControl } from "./aimdRateControl";
 import { AlrDetector } from "./alrDetector";
@@ -86,6 +89,16 @@ export type GccBandwidthEstimatorOptions = {
    * first TWCC; only an explicit config / this option turns it on.
    */
   periodicAlrProbing?: boolean;
+};
+
+/** A received packet with TWCC timing. */
+type TimedPacket = {
+  seq: number;
+  size: number;
+  sendMs: number;
+  recvMs: number;
+  isProbation: boolean;
+  correction: boolean;
 };
 
 /**
@@ -208,6 +221,14 @@ export class GccBandwidthEstimator
    * (MinusInfinity so the first drop fires immediately when above limit).
    */
   private lastRttDecreaseMs = Number.NEGATIVE_INFINITY;
+  /**
+   * Received packets of an unconfirmed feedback
+   * (`TwccFeedbackOrder.unconfirmed`) with its arrival time. The probe and
+   * delay detectors see them with the next forward feedback, which tells
+   * whether they were a correction: its late arrival would look like a slow
+   * probe or a growing queue.
+   */
+  private heldPackets: { packets: TimedPacket[]; nowMs: number } | undefined;
   /** pin `first_packet_sent_` — seeds UpdatePropagationRtt(send, 0). */
   private firstPacketSent = false;
   /**
@@ -550,6 +571,56 @@ export class GccBandwidthEstimator
     this.enablePeriodicAlrProbing(options?.periodicAlrProbing === true);
   }
 
+  /**
+   * pin DelayBasedBwe::IncomingPacketFeedbackVector per packet: probe and
+   * delay detector.
+   * @returns whether the usage went from underuse to normal on the way
+   */
+  private detectDelay(
+    packets: TimedPacket[],
+    nowMs: number,
+    useProbes = true,
+  ): boolean {
+    let recoveredFromUnderuse = false;
+    for (const p of packets) {
+      // The late arrival of a corrected packet is reordering: it would stretch
+      // the receive time of a measured probe cluster and look like a growing
+      // queue. It still counts for loss and the acknowledged bitrate.
+      if (p.correction) continue;
+      if (useProbes) {
+        // Result validation only (sender clock for session complete/cooldown).
+        // FIFO pacing advance happens on send-fill, not on ACK.
+        this.probe.onAckedPacket(
+          p.size,
+          p.recvMs,
+          p.isProbation,
+          p.seq,
+          nowMs,
+          p.sendMs,
+        );
+      }
+      const prevUsage = this.trendline.state;
+      this.pushInterArrival(p.sendMs, p.recvMs, p.size, nowMs);
+      const nextUsage = this.trendline.state;
+      if (prevUsage === "underuse" && nextUsage === "normal") {
+        recoveredFromUnderuse = true;
+      }
+    }
+    return recoveredFromUnderuse;
+  }
+
+  /**
+   * Use {@link heldPackets} unless they were a correction. When that stays
+   * unknown, only the delay detector uses them: missing a probe is harmless,
+   * missing congestion is not.
+   */
+  private releaseHeldPackets(previous: TwccFeedbackOrder["previous"]): boolean {
+    const held = this.heldPackets;
+    this.heldPackets = undefined;
+    if (!held || previous === "correction") return false;
+    return this.detectDelay(held.packets, held.nowMs, previous === "regular");
+  }
+
   rtpPacketSent(info: SentInfo) {
     if (this.disposed) return;
     this.alr.onBytesSent(info.size, info.sendingAtMs);
@@ -611,13 +682,17 @@ export class GccBandwidthEstimator
       recvMs: number;
       isProbation: boolean;
       priorUnackedBytes: number;
+      correction: boolean;
     }[] = [];
 
     // Loss path uses transport-seq (send) order. Delay + acked + probe use
     // receive-time order below (libwebrtc SortedByReceiveTime). The adapter
     // already dropped unknown sequences (other BUNDLE senders) and packets
     // previously reported as received.
-    for (const packet of this.feedbackAdapter.onFeedback(feedback, nowMs)) {
+    const packets = this.feedbackAdapter.onFeedback(feedback, nowMs);
+    const { forward, unconfirmed, previous } = this.feedbackAdapter.order;
+    let recoveredFromUnderuse = forward && this.releaseHeldPackets(previous);
+    for (const packet of packets) {
       const seq = packet.extSeq;
       const info = packet.sent;
       matched++;
@@ -660,6 +735,7 @@ export class GccBandwidthEstimator
         recvMs: packet.recvMs,
         isProbation: !!info.isProbation,
         priorUnackedBytes: info.priorUnackedBytes ?? 0,
+        correction: packet.correction,
       });
     }
 
@@ -690,7 +766,8 @@ export class GccBandwidthEstimator
     // pin DelayBasedBwe::IncomingPacketFeedbackVector: SortedByReceiveTime
     // empty (all lost / ReceivedWithoutDelta) → Result() (updated=false)
     // and **no** AIMD update. ProbeController::Process is ProcessInterval-only.
-    const delayFeedback = timedReceived.length > 0;
+    // A correction brings no delay sample, so it must not advance AIMD either.
+    const delayFeedback = timedReceived.some((p) => !p.correction);
 
     // libwebrtc DelayBasedBwe::kStreamTimeOut — idle > 2s resets delay path
     // so stale trendline history does not produce false overuse/underuse.
@@ -710,26 +787,10 @@ export class GccBandwidthEstimator
     // libwebrtc DelayBasedBwe::IncomingPacketFeedbackVector — latch
     // recovered_from_overuse on **per-packet** underuse→normal transitions
     // inside this feedback (not only feedback-to-feedback lastUsage).
-    let recoveredFromUnderuse = false;
-    if (delayFeedback) {
-      for (const p of timedReceived) {
-        // Result validation only (sender clock for session complete/cooldown).
-        // FIFO pacing advance happens on send-fill, not on ACK.
-        this.probe.onAckedPacket(
-          p.size,
-          p.recvMs,
-          p.isProbation,
-          p.seq,
-          nowMs,
-          p.sendMs,
-        );
-        const prevUsage = this.trendline.state;
-        this.pushInterArrival(p.sendMs, p.recvMs, p.size, nowMs);
-        const nextUsage = this.trendline.state;
-        if (prevUsage === "underuse" && nextUsage === "normal") {
-          recoveredFromUnderuse = true;
-        }
-      }
+    if (unconfirmed) {
+      this.heldPackets = { packets: timedReceived, nowMs };
+    } else if (this.detectDelay(timedReceived, nowMs)) {
+      recoveredFromUnderuse = true;
     }
 
     const known = received + lost;
@@ -758,10 +819,10 @@ export class GccBandwidthEstimator
     // AIMD RTT is a separate path (OnRoundTripTimeUpdate / RTCP RR via
     // {@link setRoundTripTime}) — never copy propagation RTT into AIMD.
     // feedback_time = sender clock now (pin report.feedback_time domain).
-    const rttPackets = timedReceived.map((p) => ({
-      sendMs: p.sendMs,
-      recvMs: p.recvMs,
-    }));
+    // The lateness of a corrected packet is not a round trip of the path.
+    const rttPackets = timedReceived
+      .filter((p) => !p.correction)
+      .map((p) => ({ sendMs: p.sendMs, recvMs: p.recvMs }));
     const rttStats = computeFeedbackRttStats(rttPackets, nowMs);
     if (rttStats) {
       this.lastMaxFeedbackRttMs = rttStats.maxFeedbackRttMs;
@@ -969,6 +1030,7 @@ export class GccBandwidthEstimator
     this.currentTargetBps = this.startBitrateBps;
     this.lastRttDecreaseMs = Number.NEGATIVE_INFINITY;
     this.firstPacketSent = false;
+    this.heldPackets = undefined;
     this.probingConfigured = false;
     this.hasValidSample = false;
     this.probeClusterSentBytes = 0;

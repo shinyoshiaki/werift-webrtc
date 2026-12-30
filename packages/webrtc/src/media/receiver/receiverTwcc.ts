@@ -26,9 +26,7 @@ const TWCC_SEQ_MOD = 0x10000;
 /**
  * Retain only holes in the most recent 256 reported transport sequences. Like
  * libwebrtc, which also limits late arrivals by sequence number only, there is
- * no time limit: at a low packet rate a correction can be seconds late. A GCC
- * sender then computes a propagation RTT of that length from the correction and
- * may lower its target briefly, until the next regular feedback.
+ * no time limit: at a low packet rate a correction can be seconds late.
  */
 const CORRECTION_WINDOW = 256;
 /** Max packets in one feedback window (below half the sequence space). */

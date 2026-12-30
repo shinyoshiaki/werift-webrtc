@@ -10,6 +10,16 @@ One sent packet matched against a TWCC feedback.
 
 ## Properties
 
+### correction
+
+> **correction**: `boolean`
+
+True when this entry repeats or corrects an earlier report of the packet:
+it was reported as not received, or it is [late](#late) in a feedback that
+was not itself reordered (then the earlier report did not arrive).
+
+***
+
 ### extSeq
 
 > **extSeq**: `number`
@@ -18,12 +28,11 @@ Extended (unwrapped) transport-wide sequence number.
 
 ***
 
-### previouslyLost?
+### late
 
-> `optional` **previouslyLost?**: `boolean`
+> **late**: `boolean`
 
-True when an earlier feedback already reported this packet as not
-received, so this entry repeats or corrects that report.
+True when an earlier feedback already reported up to or past this packet.
 
 ***
 

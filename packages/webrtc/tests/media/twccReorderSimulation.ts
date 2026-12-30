@@ -113,6 +113,41 @@ export function receiveOverPath(path: TwccPath): PathFeedback[] {
 }
 
 /**
+ * Arrange: the feedback of a receiver that does not correct late arrivals,
+ * numbered without them.
+ */
+export function receiveWithoutCorrections(path: TwccPath): PathFeedback[] {
+  const regular = receiveOverPath(path).filter((f) => !f.correction);
+  regular.forEach((f, i) => {
+    f.twcc.fbPktCount = i & 0xff;
+  });
+  return regular;
+}
+
+/** What the return path does to the n-th regular / correction feedback. */
+export type ReturnPath = (
+  n: number,
+  correction: boolean,
+) => { lost?: boolean; lateMs?: number };
+
+/** Act: lose and reorder feedback on its way to the sender. */
+export function disturbFeedback(
+  feedbacks: PathFeedback[],
+  returnPath: ReturnPath,
+): PathFeedback[] {
+  const counts = { regular: 0, correction: 0 };
+  return feedbacks
+    .map((f) => {
+      const n = f.correction ? counts.correction++ : counts.regular++;
+      const { lost = false, lateMs = 0 } = returnPath(n, f.correction);
+      return { f: { ...f, atMs: f.atMs + lateMs }, lost };
+    })
+    .filter(({ lost }) => !lost)
+    .map(({ f }) => f)
+    .sort((a, b) => a.atMs - b.atMs);
+}
+
+/**
  * Act: send the path's packets with an estimator on the simulated clock and
  * deliver `feedbacks`. Returns the state after each regular feedback, so runs
  * with and without the corrections line up one to one.

@@ -4,6 +4,7 @@ import {
 } from "../../src/media/sender/senderBWE";
 import { milliTime } from "../../src/utils";
 import { pendingFeedback, recordSentPackets } from "../fixture";
+import { bitrateAt, runGccSimulation } from "./gccSimulation";
 import { estimateOverPath, receiveOverPath } from "./twccReorderSimulation";
 import { twccSentInfo, wireTwccFeedback } from "./twccTestUtils";
 
@@ -41,14 +42,19 @@ describe("media/sender/senderBWE", () => {
     expect(pending.has(9)).toBe(true);
   });
 
-  test.each([
-    { mbps: 1, lateMs: 150 },
-    { mbps: 2.5, lateMs: 60 },
-    { mbps: 2.5, lateMs: 100 },
-    { mbps: 10, lateMs: 60 },
-  ])(
-    "$mbps Mbps で 1 個だけ $lateMs ms 遅れても、計測区間をまたぐ訂正で推定値が下がらない",
-    ({ mbps, lateMs }) => {
+  test.each(
+    [
+      { mbps: 1, lateMs: 150 },
+      { mbps: 2.5, lateMs: 60 },
+      { mbps: 2.5, lateMs: 100 },
+      { mbps: 10, lateMs: 60 },
+    ].flatMap((c) => [
+      { ...c, lossReport: "届く" },
+      { ...c, lossReport: "失われる" },
+    ]),
+  )(
+    "$mbps Mbps で 1 個だけ $lateMs ms 遅れ、未受信の報告が届く / 失われる場合 ($lossReport) も、訂正で推定値が下がらない",
+    ({ mbps, lateMs, lossReport }) => {
       const sizeBytes = 1_100;
       const intervalMs = (sizeBytes * 8) / (mbps * 1_000);
       let corrections = 0;
@@ -66,7 +72,14 @@ describe("media/sender/senderBWE", () => {
             lateMs: i === lateIndex ? lateMs : 0,
           })),
         };
-        const feedbacks = receiveOverPath(path);
+        const feedbacks = receiveOverPath(path).filter(
+          ({ correction, twcc }) =>
+            lossReport === "届く" ||
+            correction ||
+            !twcc.packetResults.some(
+              (r) => !r.received && r.sequenceNumber === lateIndex + 1,
+            ),
+        );
         corrections += feedbacks.filter((f) => f.correction).length;
 
         // Act
@@ -120,5 +133,80 @@ describe("media/sender/senderBWE", () => {
     expect(estimator.availableBitrate).toBe(
       Math.trunc((30 * 1_000 * 8 * 1_000) / (29 * 5)),
     );
+  });
+
+  test.each([30, 150])(
+    "GCC は、開始直後の probe packet が 1 個 %i ms 遅れても、訂正で推奨ビットレートを下げない",
+    (lateMs) => {
+      let corrections = 0;
+      for (let position = 0; position < 40; position++) {
+        // Arrange: 5 Mbps・片道 30ms の空いた経路で、遅れる probe packet の位置だけを変える
+        const scenario = {
+          startBps: 300_000,
+          lateMs: (n: number, isProbe: boolean) =>
+            isProbe && n === position ? lateMs : 0,
+          phases: [
+            {
+              durationMs: 5_100,
+              link: {
+                capacityBps: 5_000_000,
+                baseDelayMs: 30,
+                queueLimitBytes: 60_000,
+              },
+              source: "follow" as const,
+            },
+          ],
+        };
+
+        // Act
+        const corrected = runGccSimulation(scenario);
+        const uncorrected = runGccSimulation({
+          ...scenario,
+          corrections: false,
+        });
+        corrections += corrected.corrections;
+
+        // Assert: 1 秒後と 5 秒後に、訂正がない場合の 8 割以上
+        for (const tMs of [1_000, 5_000]) {
+          expect(bitrateAt(corrected, tMs)).toBeGreaterThan(
+            bitrateAt(uncorrected, tMs) * 0.8,
+          );
+        }
+      }
+      // Assert: 遅着が実際に訂正として届いている
+      expect(corrections).toBeGreaterThan(0);
+    },
+  );
+
+  test("GCC は、3 秒を超える遅着の訂正を RTT とみなして推奨ビットレートを下げない", () => {
+    // Arrange: 開始から 2 秒後の media packet が 1 個だけ 3.5 秒遅れる、packet の少ない送信
+    const scenario = {
+      startBps: 300_000,
+      maxBps: 1_000_000,
+      packetBytes: 200,
+      lateMs: (n: number, isProbe: boolean) =>
+        !isProbe && n === 100 ? 3_500 : 0,
+      phases: [
+        {
+          durationMs: 8_000,
+          link: {
+            capacityBps: 5_000_000,
+            baseDelayMs: 30,
+            queueLimitBytes: 60_000,
+          },
+          source: 80_000,
+        },
+      ],
+    };
+
+    // Act
+    const corrected = runGccSimulation(scenario);
+    const uncorrected = runGccSimulation({ ...scenario, corrections: false });
+
+    // Assert: 訂正は届き、推奨ビットレートの推移は訂正がない場合と変わらない
+    expect(corrected.corrections).toBe(1);
+    const lowest = (run: typeof corrected) =>
+      Math.min(...run.samples.filter((e) => e.tMs > 3_000).map((e) => e.bps));
+    expect(lowest(corrected)).toBeGreaterThan(lowest(uncorrected) * 0.95);
   });
 });

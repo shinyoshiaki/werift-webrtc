@@ -12,8 +12,10 @@ import {
 import { milliTime } from "../../../src/utils";
 import { runGccSimulation } from "../../media/gccSimulation";
 import {
+  disturbFeedback,
   estimateOverPath,
   receiveOverPath,
+  receiveWithoutCorrections,
   type TwccPath,
 } from "../../media/twccReorderSimulation";
 import { syntheticTwccFeedback, twccSentInfo } from "../../media/twccTestUtils";
@@ -21,7 +23,9 @@ import {
   randomBitrateUpdates,
   randomConstantRateStream,
   randomGccScenario,
+  randomLateProbeScenario,
   randomReorderedPath,
+  randomReturnPath,
 } from "./generator";
 
 /**
@@ -29,7 +33,8 @@ import {
  * estimators on any input a seed draws (`bwe/generator.ts`). GCC runs in the
  * bottleneck simulation of `tests/media/gccSimulation.ts`. Reordered paths run
  * through a real `ReceiverTWCC` (`tests/media/twccReorderSimulation.ts`), with
- * and without its corrections of late arrivals.
+ * and without its corrections of late arrivals, also when the return path loses
+ * and reorders feedback.
  *
  * CI runs `WERIFT_BWE_SEEDS` (default 24) seeds per property from
  * `WERIFT_BWE_SEED` (default 1); `WERIFT_BWE_STEPS` (default 3) is the number
@@ -162,7 +167,15 @@ describe("bandwidth estimator property", propertyOptions(), () => {
   );
 
   /** 訂正の検査が実際に通った場面の数 */
-  const covered = { afterReset: 0, overOneSecond: 0, severalInFlush: 0 };
+  const covered = {
+    afterReset: 0,
+    overOneSecond: 0,
+    severalInFlush: 0,
+    /** 未受信の報告が届かないまま送信側に届いた訂正 */
+    lossReportMissing: 0,
+    reorderedFeedback: 0,
+    lateProbe: 0,
+  };
 
   test.each(cases)(
     title(
@@ -175,7 +188,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
         maxLossRate: 0.1,
       });
       const feedbacks = receiveOverPath(path);
-      const regular = feedbacks.filter((f) => !f.correction);
+      const regular = receiveWithoutCorrections(path);
       const perFlush = new Map<number, number>();
       for (const { correction, flush, twcc } of feedbacks) {
         if (!correction) continue;
@@ -219,13 +232,87 @@ describe("bandwidth estimator property", propertyOptions(), () => {
     },
   );
 
+  test.each(cases)(
+    title(
+      "lightweight: feedback が失われたり入れ替わったりしても、訂正で推定値は実レートの 6 割を下回らず、平均と congestionScore も悪化しない",
+    ),
+    ({ seed }) => {
+      // Arrange: 並べ替えのある送信と、損失・順序入れ替えのある戻り経路
+      const rng = seededRandom(seed);
+      const path = randomReorderedPath(rng, {
+        maxLateRate: 0.05,
+        maxLossRate: 0,
+      });
+      const returnPath = randomReturnPath(rng);
+      const feedbacks = disturbFeedback(receiveOverPath(path), returnPath);
+      const regular = disturbFeedback(
+        receiveWithoutCorrections(path),
+        returnPath,
+      );
+      const reportedLost = new Set<number>();
+      let lastCount = -1;
+      for (const { correction, twcc } of feedbacks) {
+        const base = twcc.baseSequenceNumber;
+        if (correction && !reportedLost.has(base)) covered.lossReportMissing++;
+        if (((twcc.fbPktCount - lastCount) & 0xff) >= 0x80) {
+          covered.reorderedFeedback++;
+        }
+        lastCount = twcc.fbPktCount;
+        for (const { received, sequenceNumber } of twcc.packetResults) {
+          if (!received) reportedLost.add(sequenceNumber);
+        }
+      }
+
+      // Act
+      const corrected = estimateOverPath(path, feedbacks, lightweight).samples;
+      const uncorrected = estimateOverPath(path, regular, lightweight).samples;
+
+      // Assert: 公開した推定値は一度も大きく下がらない
+      const published = corrected
+        .map((s) => s.bitrate)
+        .filter((bps) => bps > 0);
+      expect(published.length).toBeGreaterThan(0);
+      expect(Math.min(...published)).toBeGreaterThan(pathBps(path) * 0.6);
+      // Assert: 訂正がない場合と比べ、平均も score も悪化しない
+      expect(mean(corrected.map((s) => s.bitrate))).toBeGreaterThan(
+        mean(uncorrected.map((s) => s.bitrate)) * 0.95,
+      );
+      expect(Math.max(...corrected.map((s) => s.score!))).toBeLessThanOrEqual(
+        Math.max(...uncorrected.map((s) => s.score!)),
+      );
+    },
+  );
+
+  test.each(cases)(
+    title(
+      "gcc: 開始直後の probe packet が 1 個遅れても、訂正で推奨ビットレートの平均が 7 割を下回らない",
+    ),
+    ({ seed }) => {
+      // Arrange: 遅れる probe packet・遅れ・失われる feedback・経路がランダムな開始
+      const scenario = randomLateProbeScenario(seededRandom(seed), seed);
+
+      // Act
+      const corrected = runGccSimulation(scenario);
+      const uncorrected = runGccSimulation({ ...scenario, corrections: false });
+      covered.lateProbe += corrected.corrections;
+
+      // Assert
+      const average = (run: typeof corrected) =>
+        mean(run.samples.map((s) => s.bps));
+      expect(average(corrected)).toBeGreaterThan(average(uncorrected) * 0.7);
+    },
+  );
+
   test.skipIf(seedSelected)(
-    "計測のリセット直後の訂正・1 秒を超える遅着・1 回の送信で複数の訂正が seed に含まれる",
+    "計測のリセット直後の訂正・1 秒を超える遅着・1 回の送信で複数の訂正・未受信の報告が届いていない訂正・feedback の入れ替わり・probe の遅着が seed に含まれる",
     () => {
       // Assert: 訂正の性質が空振りしていない
       expect(covered.afterReset).toBeGreaterThan(0);
       expect(covered.overOneSecond).toBeGreaterThan(0);
       expect(covered.severalInFlush).toBeGreaterThan(0);
+      expect(covered.lossReportMissing).toBeGreaterThan(0);
+      expect(covered.reorderedFeedback).toBeGreaterThan(0);
+      expect(covered.lateProbe).toBeGreaterThan(0);
     },
   );
 });

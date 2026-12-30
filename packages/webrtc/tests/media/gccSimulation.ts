@@ -12,6 +12,9 @@ import { twccSentInfo, wireTwccFeedback } from "./twccTestUtils";
  * reaches the sender after the same one-way delay. Probe clusters requested by
  * the estimator are filled with probe-tagged padding, like `RTCRtpSender`.
  *
+ * Selected packets can arrive late; once reported as not received, they are
+ * corrected in a feedback of their own, like `ReceiverTWCC` does.
+ *
  * This checks *what* GCC does (back off under congestion, ramp up when the
  * link is free, react to loss / missing feedback), not libwebrtc's exact
  * order of operations or boundary values.
@@ -46,6 +49,12 @@ export type GccScenario = {
   packetBytes?: number;
   feedbackIntervalMs?: number;
   seed?: number;
+  /** Extra delay (ms) of the n-th media / probe packet, past the bottleneck. */
+  lateMs?: (n: number, isProbe: boolean) => number;
+  /** When false, the receiver does not correct late arrivals. */
+  corrections?: boolean;
+  /** Lose the n-th regular feedback. */
+  loseFeedback?: (n: number) => boolean;
   /** Build the estimator under test (default: GCC with the sim clock). */
   createEstimator?: (
     clock: () => number,
@@ -65,6 +74,8 @@ export type GccSimulationResult = {
   samples: { tMs: number; bps: number }[];
   /** Probe-tagged padding packets sent. */
   probePackets: number;
+  /** Corrections of late arrivals delivered. */
+  corrections: number;
 };
 
 type InFlight = {
@@ -110,7 +121,12 @@ export function runGccSimulation(scenario: GccScenario): GccSimulationResult {
   }[] = [];
   let mediaCredit = 0;
   let probePackets = 0;
+  let mediaPackets = 0;
   let fbCount = 0;
+  let regularFeedbacks = 0;
+  let corrections = 0;
+  /** Reported as not received, but still on the way. */
+  let missing: { ext: number; arrivalMs: number }[] = [];
 
   const phaseEndBps: number[] = [];
   const queueDrops: number[] = [];
@@ -146,9 +162,17 @@ export function runGccSimulation(scenario: GccScenario): GccSimulationResult {
         linkFreeAtMs = departMs;
         queue.push({ departMs, bytes });
         if (!rng.chance(phase.link.lossRate ?? 0)) {
-          arrivalMs = departMs + phase.link.baseDelayMs;
+          const isProbe = probeClusterId !== undefined;
+          arrivalMs =
+            departMs +
+            phase.link.baseDelayMs +
+            (scenario.lateMs?.(
+              isProbe ? probePackets : mediaPackets,
+              isProbe,
+            ) ?? 0);
         }
       }
+      if (probeClusterId === undefined) mediaPackets++;
       inFlight.push({ ext, arrivalMs });
     };
 
@@ -182,6 +206,27 @@ export function runGccSimulation(scenario: GccScenario): GccSimulationResult {
 
       // Receiver: periodic TWCC over the contiguous range seen so far.
       if (elapsed % feedbackIntervalMs === 0) {
+        const arrived = missing.filter((p) => p.arrivalMs <= nowMs);
+        missing = missing.filter((p) => p.arrivalMs > nowMs);
+        for (let i = 0; i < arrived.length; ) {
+          // One correction per contiguous run.
+          let end = i + 1;
+          while (arrived[end]?.ext === arrived[end - 1]!.ext + 1) end++;
+          const run = arrived.slice(i, end);
+          i = end;
+          const count = fbCount++ & 0xff;
+          if (phase.feedback === false) continue;
+          corrections++;
+          pendingFeedback.push({
+            atMs: nowMs + phase.link.baseDelayMs,
+            build: () =>
+              wireTwccFeedback(
+                run[0]!.ext,
+                run.map((p) => Math.round(p.arrivalMs * 1000)),
+                count,
+              ),
+          });
+        }
         let last = reportedUpTo;
         for (const p of inFlight) {
           if (
@@ -202,9 +247,17 @@ export function runGccSimulation(scenario: GccScenario): GccSimulationResult {
               ? Math.round(p.arrivalMs * 1000)
               : undefined,
           );
+          if (scenario.corrections !== false) {
+            for (const { ext, arrivalMs } of window) {
+              if (arrivalMs !== undefined && arrivalMs > nowMs) {
+                missing.push({ ext, arrivalMs });
+              }
+            }
+          }
           reportedUpTo = last;
           const count = fbCount++ & 0xff;
-          if (phase.feedback !== false) {
+          const lost = scenario.loseFeedback?.(regularFeedbacks++) ?? false;
+          if (phase.feedback !== false && !lost) {
             pendingFeedback.push({
               atMs: nowMs + phase.link.baseDelayMs,
               build: () => wireTwccFeedback(base, recvUs, count),
@@ -228,7 +281,15 @@ export function runGccSimulation(scenario: GccScenario): GccSimulationResult {
     queueDrops.push(drops);
   }
 
-  return { estimator, events, phaseEndBps, queueDrops, samples, probePackets };
+  return {
+    estimator,
+    events,
+    phaseEndBps,
+    queueDrops,
+    samples,
+    probePackets,
+    corrections,
+  };
 }
 
 /** Recommended bitrate at sim time `tMs` (last sample at or before it). */
