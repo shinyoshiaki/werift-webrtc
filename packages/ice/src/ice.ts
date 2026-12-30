@@ -244,6 +244,7 @@ export class Connection implements IceConnection {
     remoteGeneration: () => this.remoteGeneration,
     usesRenomination: () => this.usesRenomination(),
     usesSemiAggressiveNomination: () => this.usesSemiAggressiveNomination(),
+    outbidsUnanswered: () => !this.negotiatedRenomination(),
     replacesSelection: () => this.replacesSelection(),
     replacesWith: (pair) => this.replacesWith(pair),
     outranks: (pair, other) => this.outranks(pair, other),
@@ -441,6 +442,12 @@ export class Connection implements IceConnection {
     reason: "failover" | "receiving" | "rtt";
   };
   /**
+   * The agent failed over without negotiated renomination and nominates with
+   * NOMINATION values from then on (see `renominateForFailover`). Kept across
+   * ICE restarts: the values the peer took only grow.
+   */
+  private renominatesAfterFailover = false;
+  /**
    * The controlling agent's choice among the selection and the monitored
    * backups by receiving state and RTT (libwebrtc's ICE controller).
    */
@@ -467,6 +474,7 @@ export class Connection implements IceConnection {
         this.iceControlling,
       ),
     switchTo: (pair, reason) => {
+      if (reason === "receiving") this.renominateForFailover();
       this.switchNomination = { pair, reason };
       this.selection.nominate(pair);
     },
@@ -2444,7 +2452,7 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Renomination: the NOMINATION value consent checks of the selected pair
+   * `usesRenomination`: the NOMINATION value consent checks of the selected pair
    * carry, so the peer keeps (or learns) the selection. A pair selected
    * without a renomination of this agent (the peer nominated it while this
    * agent was controlled) takes the next value.
@@ -3611,17 +3619,47 @@ export class Connection implements IceConnection {
     return this.iceControlling && !this.remoteIsLite && !this.iceLite;
   }
 
+  /** Both agents advertised renomination (`IceOptions.renomination`). */
+  private negotiatedRenomination() {
+    return !!this.options.renomination && this.remoteRenomination;
+  }
+
   /**
-   * Both agents advertised renomination (`IceOptions.renomination`): the
-   * controlling agent nominates with NOMINATION values instead of
-   * USE-CANDIDATE, whatever `IceOptions.nomination` says.
+   * The controlling agent nominates with NOMINATION values, whatever
+   * `IceOptions.nomination` says: renomination was negotiated (instead of
+   * USE-CANDIDATE), or the agent failed over (together with USE-CANDIDATE,
+   * see `renominateForFailover`).
    */
   private usesRenomination() {
     return (
       this.nominatesFullPeer() &&
-      !!this.options.renomination &&
-      this.remoteRenomination
+      (this.negotiatedRenomination() ||
+        (this.renominatesAfterFailover &&
+          this.options.nomination !== "regular"))
     );
+  }
+
+  /**
+   * The selection is about to leave a pair that stopped answering or
+   * receiving, usually for one of lower priority. USE-CANDIDATE alone does
+   * not move every controlled agent there: Pion follows it only to a
+   * higher-priority pair and would keep sending on the dead one. A larger
+   * NOMINATION value moves it (pion/ice v4.2.3 and later), negotiated or not. The
+   * attribute is comprehension-optional (RFC 8489 §14), so a peer that does
+   * not know it ignores it and still reads the USE-CANDIDATE sent with it
+   * (`buildRequest`).
+   *
+   * The pair being left takes the value USE-CANDIDATE counts as (1), so a
+   * consent check of it sent during the switch never outbids the new pair.
+   * @see tests/ice/failover-renomination.test.ts "a controlled peer that follows USE-CANDIDATE only to a higher-priority pair (Pion) moves to the backup and back with the agent (the selection $cause)"
+   * @see tests/ice/failover-renomination.test.ts "consent checks of the old pair sent while the failover nomination is in flight carry a smaller NOMINATION value"
+   */
+  private renominateForFailover() {
+    if (this.usesRenomination()) return;
+    this.renominatesAfterFailover = true;
+    if (this.nominated) {
+      this.nominated.nomination = this.selection.nextNominationValue();
+    }
   }
 
   /**
@@ -4222,7 +4260,7 @@ export class Connection implements IceConnection {
     if (this.iceLite || this.remoteIsLite || this.state === "closed") {
       return false;
     }
-    if (this.options.renomination && this.remoteRenomination) return true;
+    if (this.negotiatedRenomination()) return true;
     return this.options.nomination !== "regular";
   }
 
@@ -4330,8 +4368,8 @@ export class Connection implements IceConnection {
 
   /**
    * Failover (controlling): the selected pair stopped answering, so nominate
-   * the best writable backup (`FailoverMonitor.target`), with USE-CANDIDATE
-   * (semi-aggressive) or the next NOMINATION value (renomination). Its
+   * the best writable backup (`FailoverMonitor.target`) with the next
+   * NOMINATION value (see `renominateForFailover`). Its
    * success moves the selection (`replacesSelectedPair`). A controlled agent
    * only follows the peer's nominations.
    *
@@ -4376,6 +4414,7 @@ export class Connection implements IceConnection {
       selected: this.nominated?.toJSON(),
       reason: "unwritable",
     });
+    this.renominateForFailover();
     this.switchNomination = { pair: target, reason: "failover" };
     this.selection.nominate(target);
   }
@@ -4605,7 +4644,14 @@ export class Connection implements IceConnection {
 
   /** A connectivity check from this agent (`buildCheckRequest`). */
   private buildRequest(params: Omit<CheckRequestParams, "tieBreaker">) {
-    return buildCheckRequest({ ...params, tieBreaker: this.tieBreaker });
+    return buildCheckRequest({
+      ...params,
+      // Without negotiated renomination the peer may not know NOMINATION.
+      nominate:
+        params.nominate ||
+        (params.nomination !== undefined && !this.negotiatedRenomination()),
+      tieBreaker: this.tieBreaker,
+    });
   }
 
   private pruneTcpConnections(selectedPair: CandidatePair) {

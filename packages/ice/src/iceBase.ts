@@ -209,8 +209,9 @@ export class CandidatePair implements CandidatePairStats {
    */
   remoteNomination = 0;
   /**
-   * The NOMINATION value this agent (controlling, renomination) sent for the
-   * pair and the peer answered; 0 when it did not renominate the pair.
+   * The NOMINATION value of the pair (this agent controlling, with
+   * renomination or after a failover): sent and answered, or carried by the
+   * consent checks of the selection; 0 when it has none.
    */
   nomination = 0;
   // 5.7.4.  Computing States
@@ -754,6 +755,10 @@ export interface IceOptions {
    *
    * The controlled agent always honours the NOMINATION attribute: it selects
    * the pair with the largest value. Defaults to false.
+   *
+   * Even without it, a controlling agent that moves off a selected pair that
+   * stopped working (see `failover`) sends NOMINATION next to USE-CANDIDATE
+   * from then on.
    */
   renomination?: boolean;
   /**

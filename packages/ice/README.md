@@ -312,14 +312,28 @@ a path broken in one direction).
   A controlling agent with a receiving backup usually moves before that, by
   the receiving state (see "Choosing the selected pair" below).
 - Controlling agent: it then nominates the best writable backup (one that is
-  not weak first) with `USE-CANDIDATE` (semi-aggressive) or the next
-  `NOMINATION` value (renomination); the selection, consent and application
+  not weak first) with the next `NOMINATION` value, next to `USE-CANDIDATE`
+  unless renomination was negotiated; the selection, consent and application
   data move to it when the peer answers. The old pair stays a backup of its
   socket, and the selection moves back to that socket only after it answered
   3 checks in a row. This also holds when the old pair answers again while
   the failover nomination is in flight: the nomination is not withdrawn (the
   peer may already have taken it), and when it succeeds the selection moves
   and the old socket waits for its 3 responses.
+- Peers that follow the move: a controlled agent has to move with the
+  nomination, or it keeps sending on the dead path. Some follow
+  `USE-CANDIDATE` only to a higher-priority pair, and a backup usually has a
+  lower one. So from its first failover on, across ICE restarts, a
+  controlling agent sends `NOMINATION` (0xC001) with increasing values next to
+  `USE-CANDIDATE` even when `renomination` was not negotiated (beyond
+  draft-thatcher-ice-renomination, which negotiates it first). The attribute is
+  comprehension-optional: a peer that does not know it ignores it. Before a
+  failover nothing changes. In tests, Chrome, werift and pion/ice v4.2.3 and
+  later moved to the backup. Firefox and earlier pion/ice versions stayed on
+  the old path: the peer's data stops until that path works again or an ICE
+  restart, and werift may stay `connected` meanwhile, because the peer still
+  answers its checks on the backup. Detect the silence in the application if
+  you need to restart ICE sooner.
 - Stopped receiving (libwebrtc's `receiving` and `receiving_switching_delay`):
   the controlling agent does not wait for the unwritable rule once the
   selected pair has not been receiving for 1 s (from the later of 2.5 s of
@@ -482,7 +496,8 @@ check or backup check is answered or goes unanswered:
    `getStats()`'s `currentRoundTripTime` stays the last sample.
 
 Each move nominates the new pair (`USE-CANDIDATE` with semi-aggressive
-nomination, the next `NOMINATION` value with renomination). A controlled
+nomination, the next `NOMINATION` value with renomination, both after a
+failover without negotiated renomination). A controlled
 agent never switches by itself: it follows the peer's nominations and, between
 equal ones, the pair the peer sends data on. The network cost libwebrtc also
 compares (Wi-Fi / cellular) is not known in Node.js and is not used, and the

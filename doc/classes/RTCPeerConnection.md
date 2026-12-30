@@ -1693,6 +1693,11 @@ a later, better pair reliably replaces the selection on both sides
 modified before `setLocalDescription`; as the controlled side it honours
 the attribute regardless. Defaults to false.
 
+Even when false, a controlling agent that moved off a selected pair that
+stopped working (`iceFailover`) sends NOMINATION next to USE-CANDIDATE
+from then on, so that a peer such as Pion follows it to a lower-priority
+pair.
+
 ##### iceServers
 
 > **iceServers**: `object`[]

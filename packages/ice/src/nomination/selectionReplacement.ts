@@ -29,6 +29,8 @@ export type SelectionHost = {
   remoteGeneration: () => number;
   usesRenomination: () => boolean;
   usesSemiAggressiveNomination: () => boolean;
+  /** The selection takes a larger NOMINATION value than one that went unanswered. */
+  outbidsUnanswered?: () => boolean;
   /** The controlling agent may move the selection to a higher-priority pair. */
   replacesSelection: () => boolean;
   /** A pair semi-aggressive nomination and renomination may select (not ICE-TCP, checked locally). */
@@ -345,8 +347,8 @@ export class SelectionReplacement {
   }
 
   /**
-   * Failover (controlling): nominate `pair` now (USE-CANDIDATE, or the next
-   * NOMINATION value), whatever its priority; its success moves the
+   * Failover and RTT switches (controlling): nominate `pair` now (the next
+   * NOMINATION value, or USE-CANDIDATE), whatever its priority; its success moves the
    * selection (`replaces` with `failoverReplaces`).
    */
   nominate(pair: CandidatePair) {
@@ -393,6 +395,20 @@ export class SelectionReplacement {
     // best valid pair is considered (checkComplete re-evaluates).
     log("selection nomination failed", pair.toJSON(), outcome);
     pair.updateState(CandidatePairState.FAILED);
+    // Failover without negotiated renomination: the peer may have taken a
+    // nomination whose answer was lost, so the kept selection takes a larger
+    // value. Its consent checks carry it and bring the peer back.
+    // Test: tests/ice/failover-renomination.test.ts "a failover nomination that goes unanswered: the consent checks of the kept selection outbid it"
+    const selected = this.host.selected();
+    if (
+      outcome === "unanswered" &&
+      value !== undefined &&
+      selected &&
+      selected !== pair &&
+      this.host.outbidsUnanswered?.()
+    ) {
+      selected.nomination = this.nextNominationValue();
+    }
     this.host.complete(pair);
   }
 

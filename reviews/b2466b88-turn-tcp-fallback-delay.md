@@ -213,12 +213,27 @@ TCP で先に繋がり、後から UDP が使えるようになる場面を、�
 | --- | --- | --- | --- |
 | Chrome 159 | UDP へ移る | UDP へ移る | 両端が TCP へ戻る |
 | Firefox 159 | UDP へ移る | UDP へ移る | **相手が TCP へ戻らない** |
-| pion/ice v4.4.11、v4.0.0、v2.3.38 | UDP へ移る | TCP のまま(正常に通信) | **相手が TCP へ戻らない**(v4.4.11、controlling で確認) |
+| pion/ice v4.4.11(v4.2.3 以降) | UDP へ移る | TCP のまま(正常に通信) | 両端が TCP へ戻る(下の NOMINATION による。controlling で確認) |
+| pion/ice v4.0.0、v2.3.38(v4.2.2 以前) | UDP へ移る | TCP のまま(正常に通信) | **相手が TCP へ戻らない**(v4.0.0 などで確認。v2.3.38 は未測定) |
 | werift 0.29.4(公開版) | UDP へ移る | UDP へ移る | 両端が TCP へ戻る |
 
 - **優先度の差は pion に必要です。** controlled の pion は、今より優先度が高い経路にだけ移ります。以前の同じ値のままなら UDP へ移りません。
 - **pion が controlling なら TCP のままです。** pion は既定では、一度決めた経路を替えません。
-- **pion と Firefox は TCP へ戻りません。** pion では、UDP と TCP の URL を併記して `false` にした場合も同じでした。fallback に固有の問題ではなく、優先度の低い経路へ戻らない相手の動作によるものです。
+- **Firefox と古い pion は TCP へ戻りません。** 優先度の低い経路への指名に従わない相手だからです。UDP と TCP の URL を併記した場合も同じで、fallback に固有の問題ではありません。
+
+### 切れた経路から離れるときの指名
+
+以前の werift は、予備へ移るときに USE-CANDIDATE だけを送りました。pion はこれを受けても、今より優先度の低い経路へは移りません。werift だけが TCP へ移り、pion は切れた UDP へ送り続けていました。
+
+最初の切り替えからは、増加する値を持つ NOMINATION 属性も一緒に送ります。pion/ice v4.2.3 以降は、優先度に関係なく値の大きい指名に従います。
+
+- 切り替えの入口は `packages/ice/src/ice.ts` の `renominateForFailover()` です。応答の途絶と受信の途絶の両方から呼びます。
+- 離れる経路の値を1、新しい経路の値を2以上にします。切り替え中に旧経路の確認が届いても、相手は引き戻されません。
+- 指名に応答がなければ、残る経路に次の値を与えます。相手だけが移った場合も戻せます(`packages/ice/src/nomination/selectionReplacement.ts` の `nominateSelection()`)。
+- 切り替えが起きるまでの指名、`"regular"`、交渉済みの renomination は変わりません。
+- 交渉なしで送る点は、renomination の仕様草案から外れます。知らない相手はこの属性を無視します。
+
+UDP を20秒遮断した測定(各1回)では、pion v4.2.3、v4.2.4、v4.4.11 が約4秒で両方向とも復旧しました。動作は `packages/ice/tests/ice/failover-renomination.test.ts` で確かめます。
 
 **確認方法:** 3方式の順位と foundation は [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:548](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:548) で確かめます。
 
@@ -402,7 +417,8 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 - **既定の動作が変わります。** 設定していない利用者にも効きます。`?transport=udp` を明示した URL も対象です。
 - **サーバーの割り当てが2つになることがあります。** 往復がおよそ250ms 以上の網では、UDP へ移った後も TCP の分が、接続の終了か ICE restart まで残ります。
 - **UDP へ移らないことがあります。** 経路を決める側の相手が選択を変えない場合や、どちらかが ICE-lite の場合は、TCP のまま動きます。
-- **予備の TCP が役に立たない相手があります。** pion と Firefox は、UDP が切れても TCP へ戻りません。pion との測定では、pion が約5〜7秒で `disconnected` になる一方、werift が気づくのは約37秒後でした(早期開始なしで UDP だけなら約5秒)。通信が止まる点は以前と同じですが、werift 側の状態だけで ICE restart を判断すると復旧が遅れます。
+- **予備の TCP が役に立たない相手があります。** Firefox と pion/ice v4.2.2 以前は、UDP が切れても TCP へ戻りません。相手からの通信が止まっても、werift は `connected` のままのことがあります。werift 側の状態だけで ICE restart を判断すると復旧が遅れます。
+- **切り替え後の指名は、TURN を使わない接続でも変わります。** 切れた経路から離れた後は、交渉していない相手にも NOMINATION を送ります。
 - **移る時点は両端で少しずれます。** 相手の選択に従う側は、UDP でデータを受けてから移ります。その間も両方の経路で受信します。
 - **`"regular"` の利用者は待ちが残ります。** 指定なしなら、UDP 遮断網で約6.4秒かかります。
 - **中止した UDP の割り当てがサーバーに残り得ます。** 応答を処理する前に中止した場合だけで、期限(要求値600秒)まで残ります。
@@ -410,7 +426,13 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 
 ## 検証結果
 
-この文書の更新ではテストを実行していません。以下は、500ms を既定にした後のコードでの結果です。
+NOMINATION を加えた後のコード(2026-12-30、未コミットの状態)では、次を確認しました。
+
+- `test:small`(全パッケージのテスト)、全体の型検査、ice の `pbt:deep`、公開型の検査: 成功。ice は4791件成功、19件スキップ。
+- Chrome 159 での ICE の E2E(10件): 成功。
+- CI と全 E2E は、この変更ではまだ実行していません。
+
+以下は、500ms を既定にした後、NOMINATION を加える前のコードでの結果です。
 
 | 確認 | 結果 |
 | --- | --- |

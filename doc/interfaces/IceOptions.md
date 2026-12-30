@@ -261,6 +261,10 @@ check succeeds. This replaces `nomination` for that session.
 The controlled agent always honours the NOMINATION attribute: it selects
 the pair with the largest value. Defaults to false.
 
+Even without it, a controlling agent that moves off a selected pair that
+stopped working (see `failover`) sends NOMINATION next to USE-CANDIDATE
+from then on.
+
 ***
 
 ### stunGatherTimeout?
