@@ -74,8 +74,6 @@ const seqDelta = (a: number, b: number) =>
 
 const TICK_US = 250;
 const MAX_DELTA_US = 0x7fff * TICK_US;
-/** Late arrivals correct a loss only within this many reported numbers. */
-const CORRECTION_WINDOW = 256;
 
 /**
  * Act: receive `arrivals` at their times and return every feedback with the
@@ -263,17 +261,10 @@ describe("rtp receiver property", propertyOptions(), () => {
     },
   );
 
-  const timing = {
-    subTick: 0,
-    negative: 0,
-    split: 0,
-    wrap: 0,
-    correction: 0,
-    "correction of several numbers": 0,
-  };
+  const timing = { subTick: 0, negative: 0, split: 0, wrap: 0 };
   test.each(cases)(
     title(
-      "twcc feedback: 復元した受信時刻の誤差は常に 125µs 以下で、int16 の delta で表せない間隔では feedback を分け、遅着は未受信と報告した番号だけを 1 回訂正する",
+      "twcc feedback: 復元した受信時刻の誤差は常に 125µs 以下で、int16 の delta で表せない間隔では feedback を分ける",
     ),
     ({ seed }) => {
       // Arrange: 250µs 未満から 8.19 秒超までの間隔で、欠番・並べ替え・重複のある TSN
@@ -284,13 +275,7 @@ describe("rtp receiver property", propertyOptions(), () => {
 
       // Assert: 送信側と同じく基準時刻に delta を足し、packet ごとに受信時刻と比べる
       expect(feedbacks.length).toBeGreaterThan(0);
-      let previous:
-        | { sentAt: number; lastAt: number; next: number; correction: boolean }
-        | undefined;
-      /** 報告済みの番号と、最後に報告した状態 */
-      const reported = new Map<number, boolean>();
-      let firstReported: number | undefined;
-      let frontier: number | undefined;
+      let previous: { sentAt: number; lastAt: number } | undefined;
       for (const { twcc, highest, receivedAt, sentAt } of feedbacks) {
         const received = twcc.packetResults.filter((r) => r.received);
         expect(twcc.recvDeltas).toHaveLength(received.length);
@@ -298,31 +283,6 @@ describe("rtp receiver property", propertyOptions(), () => {
           const ext = highest + seqDelta(highest, r.sequenceNumber);
           expect(receivedAt.has(ext), `unknown TSN ${ext}`).toBe(true);
           return receivedAt.get(ext)!;
-        });
-
-        // Assert: 通常の報告は前回の続きから始まり、訂正は窓の中の未受信だった番号だけを受信に変える
-        const base16 = twcc.baseSequenceNumber;
-        const firstExt = highest + seqDelta(highest, base16);
-        const next = firstExt + twcc.packetStatusCount;
-        const correction = frontier !== undefined && firstExt < frontier;
-        firstReported ??= firstExt;
-        if (correction) {
-          expect(next).toBeLessThan(frontier!);
-          expect(firstExt).toBeGreaterThanOrEqual(
-            frontier! - CORRECTION_WINDOW,
-          );
-          expect(received).toHaveLength(twcc.packetStatusCount);
-          for (let ext = firstExt; ext < next; ext++) {
-            expect(reported.get(ext), `corrected TSN ${ext}`).toBe(false);
-          }
-          timing.correction++;
-          if (received.length > 1) timing["correction of several numbers"]++;
-        } else {
-          expect(firstExt).toBe(frontier ?? firstExt);
-          frontier = next;
-        }
-        twcc.packetResults.forEach((r, i) => {
-          reported.set(firstExt + i, r.received);
         });
 
         // Assert: 基準時刻は最初の packet の時刻を 64ms 単位で切り捨てた 24 bit 値
@@ -345,25 +305,13 @@ describe("rtp receiver property", propertyOptions(), () => {
           if (delta < 0) timing.negative++;
         });
 
-        // Assert: 同時に送った feedback のうち、同じ種類で番号が続くものを分けるのは、次の受信時刻に delta が届かないときだけ
-        if (
-          previous?.sentAt === sentAt &&
-          previous.correction === correction &&
-          previous.next === firstExt
-        ) {
+        // Assert: 同時に送った feedback を分けるのは、次の受信時刻に delta が届かないときだけ
+        if (previous && previous.sentAt === sentAt) {
           const gap = Math.abs(actual[0]! - previous.lastAt);
           expect(gap).toBeGreaterThan(MAX_DELTA_US - TICK_US);
           timing.split++;
         }
-        previous = { sentAt, lastAt: actual.at(-1)!, next, correction };
-      }
-      // Assert: 報告を始めた番号以降で届いた packet は、遅着も含めてすべて受信として終わる
-      const arrived = new Set(arrivals.map((a) => a.ext));
-      for (const [ext, isReceived] of reported) {
-        expect(isReceived, `final status of TSN ${ext}`).toBe(arrived.has(ext));
-      }
-      for (const ext of arrived) {
-        if (ext >= firstReported!) expect(reported.has(ext)).toBe(true);
+        previous = { sentAt, lastAt: actual.at(-1)! };
       }
       const wraps = (us: number) => Math.floor(us / TWCC_REFERENCE_WRAP_US);
       if (wraps(arrivals[0]!.atUs) !== wraps(arrivals.at(-1)!.atUs)) {
@@ -373,7 +321,7 @@ describe("rtp receiver property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "twcc feedback の受信時刻: 250µs 未満の間隔、負の delta、feedback の分割、基準時刻の折り返し、遅着の訂正が seed に含まれる",
+    "twcc feedback の受信時刻: 250µs 未満の間隔、負の delta、feedback の分割、基準時刻の折り返しが seed に含まれる",
     () => {
       // Assert: 境界の場面がすべて出た
       for (const [key, hits] of Object.entries(timing)) {

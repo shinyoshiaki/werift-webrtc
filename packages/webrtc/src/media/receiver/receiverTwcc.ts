@@ -23,8 +23,6 @@ const MAX_DELTA_TICKS = 0x7fff;
 /** Wire reference_time counts 64ms units. */
 const REFERENCE_TIME_UNIT_US = 64_000n;
 const TWCC_SEQ_MOD = 0x10000;
-/** Retain only holes in the most recent 256 reported transport sequences. */
-const CORRECTION_WINDOW = 256;
 /** Max packets in one feedback window (below half the sequence space). */
 const MAX_FEEDBACK_SPAN = 0x7fff;
 /** Wire RunLengthChunk.runLength is 13 bits → max 8191. */
@@ -100,8 +98,8 @@ export function releaseTransportReceiverTWCC(
  * Feedback triggers: every 100ms (periodic) or when >10 packets are buffered.
  * Status chunks cover the full transport-sequence span (including gaps as
  * PacketNotReceived), including losses that straddle feedback boundaries via
- * {@link nextReportTsn}. Late arrivals can correct recent PacketNotReceived
- * reports once without moving the forward cursor or repeating receipts.
+ * {@link nextReportTsn}. Stays a dumb receiver: a packet arriving after its
+ * sequence was already reported is not re-reported (no corrective feedback).
  *
  * TSNs are unwrapped against the highest one received (pin
  * `RemoteEstimatorProxy` SeqNumUnwrapper): a jump of up to half the 16-bit
@@ -134,8 +132,6 @@ export class ReceiverTWCC {
   private nextReportExt?: number;
   /** Highest extended TSN received (unwrap reference). */
   private highestRecvExt?: number;
-  /** Extended TSNs reported as not received that a late arrival may correct. */
-  private readonly reportedMissing = new Set<number>();
   /** SRTP session the state belongs to; another one means new keys. */
   private srtpSession?: SrtpSession;
 
@@ -150,7 +146,6 @@ export class ReceiverTWCC {
       : this.nextReportExt & 0xffff;
   }
   set nextReportTsn(tsn: number | undefined) {
-    this.reportedMissing.clear();
     this.nextReportExt = tsn === undefined ? undefined : this.unwrapTsn(tsn);
   }
 
@@ -189,7 +184,6 @@ export class ReceiverTWCC {
     this.pendingCount = 0;
     this.nextReportExt = undefined;
     this.highestRecvExt = undefined;
-    this.reportedMissing.clear();
   }
 
   handleTWCC(transportSequenceNumber: number) {
@@ -227,13 +221,9 @@ export class ReceiverTWCC {
     const byExt = new Map<number, ExtensionInfo>();
     for (const e of entries) {
       const ext = e.ext ?? this.unwrapTsn(e.tsn);
-      // Behind the cursor, only a number reported as not received is reported
-      // again, once; duplicates and older numbers are dropped.
-      if (
-        this.nextReportExt !== undefined &&
-        ext < this.nextReportExt &&
-        !this.reportedMissing.delete(ext)
-      ) {
+      // Late packets behind the cursor were already reported (as not
+      // received) and are dropped.
+      if (this.nextReportExt !== undefined && ext < this.nextReportExt) {
         continue;
       }
       byExt.set(ext, e);
@@ -243,14 +233,11 @@ export class ReceiverTWCC {
     let i = 0;
     while (i < pending.length) {
       const first = pending[i]!;
-      const cursor = this.nextReportExt;
-      const correction = cursor !== undefined && first < cursor;
       // Continue from the cursor unless the gap alone fills a window.
       const base =
-        !correction &&
-        cursor !== undefined &&
-        first - cursor < MAX_FEEDBACK_SPAN
-          ? cursor
+        this.nextReportExt !== undefined &&
+        first - this.nextReportExt < MAX_FEEDBACK_SPAN
+          ? this.nextReportExt
           : first;
       // Wire reference_time is floor(ms / 64): the first delta is relative to
       // the same truncated clock.
@@ -262,9 +249,6 @@ export class ReceiverTWCC {
       let last = first;
       while (i < pending.length && pending[i]! - base < MAX_FEEDBACK_SPAN) {
         const ext = pending[i]!;
-        // Correct contiguous runs separately: spanning a packet reported
-        // earlier would mark it as not received again.
-        if (correction && (ext >= cursor || ext > last + 1)) break;
         // Measure from the time the peer reconstructs so rounding errors do
         // not accumulate.
         const arrivalUs = Number(byExt.get(ext)!.timestamp - referenceTimeUs);
@@ -282,29 +266,7 @@ export class ReceiverTWCC {
         Number(referenceTimeUnits),
         deltaTicks,
       );
-      if (correction) continue;
       this.nextReportExt = last + 1;
-      this.rememberMissing(base, last, deltaTicks);
-    }
-  }
-
-  /**
-   * Keep the holes of the feedback `base`..`last` for a later correction, and
-   * forget those that left the window.
-   */
-  private rememberMissing(
-    base: number,
-    last: number,
-    received: Map<number, number>,
-  ) {
-    const oldest = last + 1 - CORRECTION_WINDOW;
-    // Holes are inserted in sequence order, so only a prefix expires.
-    for (const missing of this.reportedMissing) {
-      if (missing >= oldest) break;
-      this.reportedMissing.delete(missing);
-    }
-    for (let ext = Math.max(base, oldest); ext < last; ext++) {
-      if (!received.has(ext)) this.reportedMissing.add(ext);
     }
   }
 
