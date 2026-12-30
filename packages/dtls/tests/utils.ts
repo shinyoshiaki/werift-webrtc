@@ -356,6 +356,25 @@ export const createCertificateKeyPair = (type: "ec" | "rsa") =>
     : generateKeyPairSync("rsa", { modulusLength: 2048 });
 
 /**
+ * Same result as the former `Object.assign(this, props)` constructors: the
+ * field defaults of `create()` overwritten by every own property of `props`
+ * (an explicit `undefined` included). Reference for the explicit constructors.
+ */
+export const assignLikeFormerConstructor = (
+  create: () => object,
+  props: object,
+) => Object.assign(create(), props);
+
+/** FragmentedHandshake (ClientHello) as received in a DTLS 1.2 record */
+export const createClientHelloFragmentRaw = () =>
+  Buffer.from([
+    0x01, 0x00, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x29,
+    0xfe, 0xfd, 0xb6, 0x2f, 0xce, 0x5c, 0x42, 0x54, 0xff, 0x86, 0xe1, 0x24,
+    0x41, 0x91, 0x42, 0x62, 0x15, 0xad, 0x16, 0xc9, 0x15, 0x8d, 0x95, 0x71,
+    0x8a, 0xbb, 0x22, 0xd7, 0x47, 0xec, 0xd8, 0x3d, 0xdc, 0x4b, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+/**
  * In-memory transport connected to a peer transport. Every sent datagram is
  * recorded and delivered to the peer asynchronously (like UDP) unless the
  * peer is closed. `sendBehavior` lets a test make sending hang or fail.
@@ -1469,3 +1488,33 @@ export const initializedDtls12Cipher = (
   cipher.init(masterSecret, serverRandom, clientRandom);
   return cipher;
 };
+
+/** message_seq and cookie length of every epoch-0 ClientHello record in one datagram. */
+export const clientHellosOf = (datagram: Buffer) =>
+  parsePacket(datagram)
+    .filter(
+      (p) =>
+        p.recordLayerHeader.contentType === ContentType.handshake &&
+        p.recordLayerHeader.epoch === 0 &&
+        p.fragment[0] === HandshakeType.client_hello_1,
+    )
+    .map((p) => ({
+      messageSeq: p.fragment.readUInt16BE(4),
+      cookieLength: ClientHello.deSerialize(p.fragment.subarray(12)).cookie
+        .length,
+    }));
+
+/** Whether a datagram carries a cookie ClientHello with message_seq other than 1. */
+export const isCookieHelloNotSeq1 = (data: Buffer) =>
+  clientHellosOf(data).some((h) => h.cookieLength > 0 && h.messageSeq !== 1);
+
+/** `message_seq:hasCookie` of every ClientHello the client sent, in send order. */
+export const sentHelloShapeSequence = (sent: Buffer[]) =>
+  sent
+    .flatMap(clientHellosOf)
+    .map((h) => `${h.messageSeq}:${h.cookieLength > 0}`);
+
+/** Distinct `message_seq:hasCookie` of the ClientHellos the client sent. */
+export const sentHelloShapes = (sent: Buffer[]) => [
+  ...new Set(sentHelloShapeSequence(sent)),
+];

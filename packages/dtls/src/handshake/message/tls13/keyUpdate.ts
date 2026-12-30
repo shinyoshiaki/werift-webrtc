@@ -1,10 +1,12 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { FragmentedHandshake } from "../../../record/message/fragment";
 import type { Handshake } from "../../../typings/domain";
 import { HandshakeType } from "../../const";
 
 /** HandshakeType.key_update = 24 */
 export class KeyUpdate implements Handshake {
-  msgType = HandshakeType.key_update_24 as any;
+  msgType: HandshakeType = HandshakeType.key_update_24;
   messageSeq?: number;
 
   requestUpdate: boolean;

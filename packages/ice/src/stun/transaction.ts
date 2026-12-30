@@ -11,7 +11,11 @@ import {
 import { type Address, debug, Event } from "../imports/common";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
 import { classes, RETRY_MAX, RETRY_RTO } from "./const";
-import type { Message } from "./message";
+import type {
+  Message,
+  StunIntegrityKey,
+  StunIntegrityKeyInput,
+} from "./message";
 
 const log = debug("werift-ice:packages/ice/src/stun/transaction.ts");
 
@@ -107,6 +111,7 @@ export class Transaction {
   private protocol: Protocol;
 
   private timeoutDelay: number;
+  private readonly retransmitInterval?: number;
   ended = false;
   private tries = 0;
   private readonly triesMax: number;
@@ -123,6 +128,12 @@ export class Transaction {
    * which TurnProtocol passes to challengeReceived instead.
    */
   readonly integrityKey?: Buffer;
+  /**
+   * The key protocol layers sign and verify with: `integrityKey`, or its
+   * prepared form when the options carry a matching one.
+   * @internal
+   */
+  readonly verifyKey?: StunIntegrityKeyInput;
   private waitTimer?: ReturnType<typeof setTimeout>;
   private waitResolve?: () => void;
   private onAbort?: () => void;
@@ -141,15 +152,20 @@ export class Transaction {
       retransmissionsOrOptions,
       onRequestSent,
     );
-    // triesMax = initial send + retransmissions
-    this.triesMax = 1 + (options.retransmissions ?? RETRY_MAX);
     // responseTimeout is independent of retransmission count (RFC 7675 / 8445)
     this.timeoutDelay = options.responseTimeout ?? RETRY_RTO;
+    this.retransmitInterval = options.retransmitInterval;
+    // triesMax = initial send + retransmissions
+    this.triesMax =
+      this.retransmitInterval !== undefined
+        ? Math.max(1, Math.ceil(this.timeoutDelay / this.retransmitInterval))
+        : 1 + (options.retransmissions ?? RETRY_MAX);
     this.onRequestSent = options.onRequestSent;
     this.signal = options.signal;
     this.failOnSendError = options.failOnSendError ?? false;
     this.expectedAddr = addr;
     this.integrityKey = options.integrityKey;
+    this.verifyKey = transactionIntegrityKey(options);
     // A retransmission repeats the first send (no new SPED round-robin).
     // Test: tests/sped/transaction-bytes.test.ts "再送は最初の serialize bytes を使い round-robin をやり直さない"
     request.fixBytes();
@@ -323,11 +339,18 @@ export class Transaction {
           this.fail(e);
         }
       });
-      await this.wait(this.timeoutDelay);
+      if (this.retransmitInterval !== undefined) {
+        // timeoutDelay is what is left of the deadline.
+        const interval = Math.min(this.retransmitInterval, this.timeoutDelay);
+        await this.wait(interval);
+        this.timeoutDelay -= interval;
+      } else {
+        await this.wait(this.timeoutDelay);
+        this.timeoutDelay *= 2;
+      }
       if (this.ended) {
         break;
       }
-      this.timeoutDelay *= 2;
       this.tries++;
     }
     if (this.tries >= this.triesMax && !this.ended) {
@@ -347,7 +370,8 @@ export class Transaction {
    * instead of waiting forever on a closed protocol.
    */
   cancel() {
-    this.fail(new TransactionCancelled());
+    // Most transactions have settled: no error (with its stack) for them.
+    if (!this.ended) this.fail(new TransactionCancelled());
     this.ended = true;
     this.clearWait();
     if (this.signal && this.onAbort) {
@@ -377,4 +401,23 @@ export function buildTransactionOptions(
     options.integrityKey = integrityKey;
   }
   return options;
+}
+
+/**
+ * The key to sign a request and verify its responses with: the options'
+ * `integrityKey`, or `preparedIntegrityKey` when it holds the same bytes (so
+ * an external Protocol that forwards the options with another key still gets
+ * its own key).
+ * Test: tests/stun/preparedIntegrityKey.test.ts "the prepared key is used only when its bytes equal integrityKey"
+ * @internal
+ */
+export function transactionIntegrityKey(options: {
+  integrityKey?: Buffer;
+  preparedIntegrityKey?: StunIntegrityKey;
+}): StunIntegrityKeyInput | undefined {
+  const { integrityKey, preparedIntegrityKey } = options;
+  if (!integrityKey) return undefined;
+  return preparedIntegrityKey?.bytes.equals(integrityKey)
+    ? preparedIntegrityKey
+    : integrityKey;
 }

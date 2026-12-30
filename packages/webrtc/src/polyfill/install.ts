@@ -1,5 +1,4 @@
-import { RTCDataChannel } from "../dataChannel";
-import { OverconstrainedError } from "../errors";
+import { RTCDataChannel, RTCErrorEvent } from "../dataChannel";
 import {
   MediaStream,
   MediaStreamTrack,
@@ -7,13 +6,14 @@ import {
   RTCRtpSender,
   RTCRtpTransceiver,
 } from "../media";
+import { OverconstrainedError } from "../overconstrainedError";
 import {
   type RTCPeerConnectionConfig,
   RTCPeerConnectionIceErrorEvent,
   RTCTrackEvent,
 } from "../peerConnection";
 import { RTCSessionDescription } from "../sdp";
-import { RTCDtlsTransport } from "../transport/dtls";
+import { RTCDtlsTransport, RTCError } from "../transport/dtls";
 import { RTCIceCandidate, RTCIceTransport } from "../transport/ice";
 import * as browserIdentity from "./browserIdentity";
 import {
@@ -130,6 +130,8 @@ export function installPolyfill(options: InstallPolyfillOptions): () => void {
     RTCTrackEvent,
     RTCPeerConnectionIceErrorEvent,
     OverconstrainedError,
+    RTCError,
+    RTCErrorEvent,
   };
   const uninstall = () => {
     windowEvents?.uninstall();

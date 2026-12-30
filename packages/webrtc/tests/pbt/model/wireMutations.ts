@@ -28,6 +28,8 @@ export type WireMutation = {
   same?: boolean;
   renegotiation?: boolean;
   remapOnly?: boolean;
+  /** Only drawn for a reply description (pranswer / answer), not an offer. */
+  replyOnly?: boolean;
 };
 
 const sections = (sdp: string) => sdp.split(/(?=^m=)/m);
@@ -207,6 +209,59 @@ export const WIRE_MUTATIONS: Record<string, WireMutation> = {
     remapOnly: true,
   },
   extmapSwapped: { apply: MUTATIONS.extmapSwapped.apply, remapOnly: true },
+  /**
+   * The first video m-line without H264 lists H264 (a new payload type, 121)
+   * in front, as a browser answer may add a format the offer did not list
+   * (RFC 9429 §5.3.1, WPT `protocol/additional-codecs`). In a pranswer the
+   * offerer may send with it but never receives it (`resolveAnswerCodecs`,
+   * oracle `answerCodecSets`); in an offer the answerer may answer with it.
+   * Not `same`: the peers send with a codec the other side did not describe.
+   */
+  codecAdded: {
+    apply: first(
+      (section) => isVideo(section) && !payloadType(section, "H264"),
+      (section) => {
+        const lines = section.split("\r\n");
+        const [m, ...rest] = lines;
+        const [media, port, proto, ...pts] = m.split(" ");
+        const rtpmap = rest.findIndex((line) => line.startsWith("a=rtpmap:"));
+        if (rtpmap < 0) return section;
+        rest.splice(
+          rtpmap,
+          0,
+          "a=rtpmap:121 H264/90000",
+          "a=fmtp:121 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+        );
+        return [[media, port, proto, "121", ...pts].join(" "), ...rest].join(
+          "\r\n",
+        );
+      },
+    ),
+  },
+  /**
+   * The first video m-line's H264 format is rewritten to another profile and
+   * packetization mode (High, mode 0), incompatible with the offered
+   * Constrained Baseline (`isCodecCompatible`): an answer that has another
+   * compatible codec loses H264 from its send and receive sets, while an
+   * answer whose only primary is H264 is rejected with `InvalidAccessError`
+   * (`resolveAnswerCodecs`, oracle `answerCodecSets`). Reply only: a mutated
+   * offer would misdescribe the offerer's own m-line.
+   */
+  codecFormatChanged: {
+    replyOnly: true,
+    apply: first(isVideo, (section) => {
+      const pt = payloadType(section, "H264");
+      if (!pt) return section;
+      const fmtp = "packetization-mode=0;profile-level-id=640c1f";
+      const existing = new RegExp(`^a=fmtp:${pt} .*$`, "m");
+      return existing.test(section)
+        ? section.replace(existing, `a=fmtp:${pt} ${fmtp}`)
+        : section.replace(
+            new RegExp(`^(a=rtpmap:${pt} .*)$`, "m"),
+            `$1\r\na=fmtp:${pt} ${fmtp}`,
+          );
+    }),
+  },
 };
 
 export const WIRE_MUTATION_NAMES = Object.keys(WIRE_MUTATIONS);

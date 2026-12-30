@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * DTLS 1.3 engine shared types and constants.
  * See packages/dtls/src/index.ts Figure 3 for the flight sequence.
@@ -5,7 +7,6 @@
 import type { DtlsHandshakeCarrier } from "../../carrier/types";
 import type { CipherSuites, Dtls13NamedGroups } from "../../cipher/const";
 import type { Transport } from "../../imports/common";
-import { debug } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
 import type { AddressValidationMode, PeerIdentityMode } from "../../peer";
 import type { FragmentedHandshake } from "../../record/message/fragment";
@@ -170,8 +171,6 @@ export function resolveMaxEarlyAppDataBytes(value?: number): number {
     MAX_EARLY_APP_DATA_BYTES,
   );
 }
-
-export const log = debug("werift-dtls : packages/dtls/src/engine/v1_3");
 
 export type {
   AddressValidationMode,

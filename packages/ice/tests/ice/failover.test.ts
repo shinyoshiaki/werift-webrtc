@@ -662,6 +662,50 @@ describe("failover: review regressions (delay, late candidate, state, silence)",
     }
   });
 
+  test.each([false, true])(
+    "an unanswered nomination of a dead pair does not hold the failover to a writable backup back (renomination %s)",
+    async (renomination) => {
+      // Arrange: 中位の pair を選択中。別ソケットに上位の pair と下位の退避先がある。
+      const h = await createFailoverHarness({
+        renomination,
+        locals: [
+          { type: "stun", candidateType: "host", priority: FAILOVER_MID },
+          { type: "stun", candidateType: "host", priority: FAILOVER_HIGH },
+          { type: "turn", candidateType: "relay", priority: FAILOVER_LOW },
+        ],
+      });
+      const { connection, protocols } = h;
+      const [upper, backup] = [h.pairOf(1), h.pairOf(2)];
+      await h.advanceUntil(
+        () =>
+          connection.nominated === upper &&
+          h.requestsTo(backup).filter(({ answered }) => answered).length >= 3,
+        20_000,
+      );
+
+      // Arrange: 選択中の経路が切れ、退避先への指名には応答が来ない。
+      expect(connection.nominated).toBe(upper);
+      const nominee = h.pairOf(0);
+      for (const protocol of protocols) protocol.holdNominations = true;
+      h.cut(1);
+      await h.advanceUntil(() => h.nominatingPair() === nominee, 20_000);
+      expect(h.nominatingPair()).toBe(nominee);
+
+      // Act: 指名中の pair の経路も切れる。下位の退避先は生きている。
+      for (const protocol of protocols) protocol.holdNominations = false;
+      h.cut(0);
+      const cutAt = Date.now();
+      await h.advanceUntil(() => connection.nominated === backup, 60_000);
+
+      // Assert: 指名の期限を待たず、指名中の pair が書き込み不能になった時点
+      // (5 check かつ 5 s) で退避先へ移る。
+      expect(connection.nominated).toBe(backup);
+      expect(Date.now() - cutAt).toBeLessThanOrEqual(7_000);
+      expect(h.states.map(({ state }) => state)).not.toContain("failed");
+      await connection.close();
+    },
+  );
+
   test("a role change cancels the selected pair's consent request in flight without counting it as unanswered; consent goes on under the new role", async () => {
     // 応答に 1.2 s かかるので、consent request が応答待ちの間にロールを変えられる。
     const h = await createFailoverHarness({ responseDelayMs: 1200 });

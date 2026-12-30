@@ -237,7 +237,7 @@ MESSAGE-INTEGRITY-SHA256, `"both"` = both in RFC 8489 order). Chain
 
 ##### key
 
-`Buffer`
+[`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
 
 ##### mode?
 
@@ -259,7 +259,7 @@ Add MESSAGE-INTEGRITY (HMAC-SHA1) over the current attributes.
 
 ##### key
 
-`Buffer`
+[`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
 
 #### Returns
 
@@ -279,7 +279,7 @@ current attributes, including a preceding MESSAGE-INTEGRITY.
 
 ##### key
 
-`Buffer`
+[`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
 
 ##### length?
 
@@ -369,7 +369,7 @@ HMAC-SHA1 MESSAGE-INTEGRITY value for the current attributes.
 
 ##### key
 
-`Buffer`
+[`StunIntegrityKeyInput`](../type-aliases/StunIntegrityKeyInput.md)
 
 #### Returns
 

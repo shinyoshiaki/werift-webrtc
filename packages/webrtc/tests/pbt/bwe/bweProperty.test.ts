@@ -5,6 +5,7 @@ import {
   seededRandom,
 } from "../../../../pbt/src";
 import { LightweightBandwidthEstimator, PacketResult } from "../../../src";
+import { milliTime } from "../../../src/utils";
 import { runGccSimulation } from "../../media/gccSimulation";
 import { syntheticTwccFeedback, twccSentInfo } from "../../media/twccTestUtils";
 import {
@@ -67,7 +68,7 @@ describe("bandwidth estimator property", propertyOptions(), () => {
       const { packets, sizeBytes, intervalMs, stretch } =
         randomConstantRateStream(seededRandom(seed));
       const bwe = new LightweightBandwidthEstimator();
-      const t0 = Date.now() - 2_000;
+      const t0 = milliTime() - 2_000;
       for (let i = 0; i < packets; i++) {
         bwe.rtpPacketSent(twccSentInfo(i + 1, sizeBytes, t0 + i * intervalMs));
       }

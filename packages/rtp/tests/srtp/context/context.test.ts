@@ -1,11 +1,11 @@
 import type { CipherAesCtr } from "../../../src/srtp/cipher/ctr";
-import { ProtectionProfileAes128CmHmacSha1_80 } from "../../../src/srtp/const";
 import {
   aes128EcbEncrypt,
-  Context,
-  SrtpRolloverCounterOverflowError,
-  type SrtpSsrcState,
-} from "../../../src/srtp/context/context";
+  nodeSrtpAes,
+} from "../../../src/srtp/cipher/nodeAes";
+import { ProtectionProfileAes128CmHmacSha1_80 } from "../../../src/srtp/const";
+import { Context, type SrtpSsrcState } from "../../../src/srtp/context/context";
+import { SrtpRolloverCounterOverflowError } from "../../../src/srtp/error";
 import {
   createRolloverTestContext,
   type RolloverStep,
@@ -41,6 +41,7 @@ describe("srtp/context", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAes128CmHmacSha1_80,
+      nodeSrtpAes,
     );
 
     const sessionKey = c.generateSessionKey(0x00);
@@ -90,6 +91,7 @@ describe("srtp/context", () => {
       masterKey,
       masterSalt,
       ProtectionProfileAes128CmHmacSha1_80,
+      nodeSrtpAes,
     );
     const expectedCounter = Buffer.from([
       0xcf, 0x90, 0x1e, 0xa5, 0xda, 0xd3, 0x2c, 0x15, 0x00, 0xa2, 0x24, 0xae,
@@ -205,27 +207,49 @@ describe("srtp/context", () => {
       });
     });
 
-    test("first packet seq 0: previous-cycle 65535 is clamped to ROC=0 and not committed", () => {
-      // 旧テスト `0 → 65535 → 1` は 1 で ROC=1 を期待していたが、
-      // 65535 は前周 (ROC=-1) の遅延パケットなので 1 は ROC=0 が正しい。
-      // Arrange
-      const { context, state } = createRolloverTestContext();
+    test.each([
+      // 差が 0x8000 までは同周の前進、0x8001 からは「前周」の推定を ROC=0 に丸める
+      { from: 100, to: 100 + 0x8000 },
+      { from: 100, to: 100 + 0x8001 },
+      { from: 100, to: 40000 },
+      { from: 0, to: 65535 },
+    ])(
+      "a jump in the first cycle from $from to $to advances, and the next wrap is ROC=1",
+      ({ from, to }) => {
+        // Arrange: ROC=0 より前の周はないので、丸めた packet は必ず先へ跳んだもの
+        const { context, state } = createRolloverTestContext();
+
+        // Act: 跳んだ後、半周以内の間隔で次の周まで進む
+        const steps = runRolloverSequence(context, state, [from, to, 65535, 1]);
+
+        // Assert: 跳んだ packet は ROC=0 のまま、最高 index になる
+        expect(steps[1]).toEqual({
+          sequenceNumber: to,
+          roc: 0,
+          highest: { rolloverCounter: 0, lastSequenceNumber: to },
+        });
+        // Assert: 折り返した packet は ROC=1
+        expect(steps[3]).toEqual({
+          sequenceNumber: 1,
+          roc: 1,
+          highest: { rolloverCounter: 1, lastSequenceNumber: 1 },
+        });
+      },
+    );
+
+    test("after the first cycle, more than half a cycle ahead stays a late packet", () => {
+      // Arrange: 2 周目の 100 が最高 index
+      const highest = { rolloverCounter: 1, lastSequenceNumber: 100 };
+      const { context, state } = createRolloverTestContext({
+        ...highest,
+        rolloverHasProcessed: true,
+      });
 
       // Act
-      const steps = runRolloverSequence(context, state, [0, 65535, 1]);
+      const [step] = runRolloverSequence(context, state, [40000]);
 
-      // Assert: 65535 は ROC=0 に丸められ、最高 index は (0, 0) のまま
-      expect(steps[1]).toEqual({
-        sequenceNumber: 65535,
-        roc: 0,
-        highest: { rolloverCounter: 0, lastSequenceNumber: 0 },
-      });
-      // Assert: 続く 1 は ROC=0 で最高 index が進む
-      expect(steps[2]).toEqual({
-        sequenceNumber: 1,
-        roc: 0,
-        highest: { rolloverCounter: 0, lastSequenceNumber: 1 },
-      });
+      // Assert: 前周 (ROC=0) の遅延パケットとみなし、最高 index は動かない
+      expect(step).toEqual({ sequenceNumber: 40000, roc: 0, highest });
     });
 
     test("late packet from previous cycle uses packet ROC=0 while stored ROC stays 1", () => {

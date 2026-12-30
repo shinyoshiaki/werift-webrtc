@@ -5,10 +5,11 @@ import {
   propertySeeds,
   seededRandom,
 } from "../../../../pbt/src";
-import { SCTP_STATE } from "../../../src";
+import { type SCTP, SCTP_STATE } from "../../../src";
 import {
   createLossyPrSctpPair,
   flushImmediates,
+  internalsOf,
   outboundQueueOf,
 } from "../../utils";
 
@@ -79,9 +80,9 @@ describe(
           // Act: 損失を止め、両端の送信と再構成が片付くまで時間を進める
           pair.recorder.dropIf = undefined;
           pair.serverRecorder.dropIf = undefined;
-          const busy = (sctp: any) =>
+          const busy = (sctp: SCTP) =>
             outboundQueueOf(sctp).length > 0 ||
-            sctp.sentQueue.length > 0 ||
+            internalsOf(sctp).sentQueue.length > 0 ||
             sctp.reconfigRequest !== undefined ||
             sctp.reconfigQueue.length > 0;
           for (

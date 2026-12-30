@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 // ID Value    Chunk Type
 // -----       ----------
 // 0          - Payload Data (DATA)
@@ -25,7 +27,7 @@
 // 192 to 254 - available
 // 255        - reserved for IETF-defined Chunk Extensions
 
-import { crc32c } from "./imports/common";
+import { crc32c, crc32cRange } from "./imports/commonSansIo";
 
 export const SCTP_PADDING_MULTIPLE = 4;
 export const SCTP_COMMON_HEADER_SIZE = 12;
@@ -33,6 +35,9 @@ export const SCTP_CHUNK_HEADER_SIZE = 4;
 export const SCTP_DATA_FIXED_HEADER_SIZE = 12;
 export const SCTP_DATA_CHUNK_HEADER_SIZE =
   SCTP_CHUNK_HEADER_SIZE + SCTP_DATA_FIXED_HEADER_SIZE;
+
+/** Shared zero-length default; assign a new Buffer rather than mutating it. */
+const EMPTY_CHUNK_BUFFER = Buffer.alloc(0);
 
 export class Chunk {
   public flags: number;
@@ -46,7 +51,7 @@ export class Chunk {
   }
   static type = -1;
 
-  constructor(flags = 0, _body: Buffer | undefined = Buffer.from("")) {
+  constructor(flags = 0, _body: Buffer | undefined = EMPTY_CHUNK_BUFFER) {
     this.flags = flags;
     this._body = _body;
   }
@@ -58,23 +63,49 @@ export class Chunk {
   get bytes() {
     if (!this.body) throw new Error();
 
-    const header = Buffer.alloc(SCTP_CHUNK_HEADER_SIZE);
-    header.writeUInt8(this.type, 0);
-    header.writeUInt8(this.flags, 1);
-    header.writeUInt16BE(this.body.length + SCTP_CHUNK_HEADER_SIZE, 2);
-
-    const data = Buffer.concat([
-      header,
-      this.body,
-      ...[...Array(padL(this.body.length))].map(() => Buffer.from("\x00")),
-    ]);
+    // header ‖ body ‖ zero padding in one allocation.
+    const length = SCTP_CHUNK_HEADER_SIZE + this.body.length;
+    const data = Buffer.alloc(length + padL(this.body.length));
+    data.writeUInt8(this.type, 0);
+    data.writeUInt8(this.flags, 1);
+    data.writeUInt16BE(length, 2);
+    // set(), not copy(): a plain Uint8Array body works too (Buffer.concat took one).
+    data.set(this.body, SCTP_CHUNK_HEADER_SIZE);
     return data;
+  }
+
+  /**
+   * Length of this chunk on the wire (header, body and padding included).
+   * @internal
+   */
+  get byteLength(): number {
+    const body = this.body;
+    if (!body) throw new Error();
+    return SCTP_CHUNK_HEADER_SIZE + body.length + padL(body.length);
+  }
+
+  /**
+   * Write this chunk into `target` at `offset` without an intermediate Buffer
+   * (header ‖ body ‖ zero padding). Returns the number of bytes written.
+   * @internal
+   */
+  writeTo(target: Buffer, offset = 0): number {
+    const body = this.body;
+    if (!body) throw new Error();
+
+    const length = SCTP_CHUNK_HEADER_SIZE + body.length;
+    const padding = padL(body.length);
+    const total = length + padding;
+    target.writeUInt8(this.type, offset);
+    target.writeUInt8(this.flags, offset + 1);
+    target.writeUInt16BE(length, offset + 2);
+    target.set(body, offset + SCTP_CHUNK_HEADER_SIZE);
+    if (padding > 0) target.fill(0, offset + length, offset + total);
+    return total;
   }
 }
 
 export class BaseInitChunk extends Chunk {
-  public flags: number;
-
   initiateTag: number;
   advertisedRwnd: number;
   outboundStreams: number;
@@ -84,7 +115,6 @@ export class BaseInitChunk extends Chunk {
 
   constructor(flags = 0, body?: Buffer) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.initiateTag = body.readUInt32BE(0);
@@ -139,15 +169,12 @@ export class ReConfigChunk extends BaseInitChunk {
 }
 
 export class ForwardTsnChunk extends Chunk {
-  public flags: number;
-
   static type = 192 as const;
   streams: [number, number][] = [];
   cumulativeTsn: number;
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.cumulativeTsn = body.readUInt32BE(0);
@@ -165,7 +192,7 @@ export class ForwardTsnChunk extends Chunk {
     return ForwardTsnChunk.type;
   }
 
-  set body(_: Buffer) {}
+  set body(_: Buffer | undefined) {}
 
   get body() {
     const body = Buffer.alloc(4);
@@ -183,8 +210,6 @@ export class ForwardTsnChunk extends Chunk {
 }
 
 export class DataChunk extends Chunk {
-  public flags: number;
-
   static type = 0 as const;
   get type() {
     return DataChunk.type;
@@ -193,7 +218,7 @@ export class DataChunk extends Chunk {
   streamId: number = 0;
   streamSeqNum: number = 0;
   protocol: number = 0;
-  userData: Buffer = Buffer.from("");
+  userData: Buffer = EMPTY_CHUNK_BUFFER;
   abandoned: boolean = false;
   acked: boolean = false;
   /** Whether bookSize is currently counted in the sender's flightSize. */
@@ -212,38 +237,51 @@ export class DataChunk extends Chunk {
   /** Absolute time in `Date.now()` epoch milliseconds after which the chunk may be abandoned. */
   expiry?: number;
   maxRetransmits?: number;
+  /**
+   * When the chunk was first sent, in seconds of a monotonic clock
+   * (`performance.now() / 1000`), for RTT measurement only; not wall-clock
+   * time.
+   */
   sentTime?: number;
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
     if (body) {
       this.tsn = body.readUInt32BE(0);
       this.streamId = body.readUInt16BE(4);
       this.streamSeqNum = body.readUInt16BE(6);
       this.protocol = body.readUInt32BE(8);
-      this.userData = body.slice(12);
+      this.userData = body.subarray(12);
     }
   }
 
-  get bytes() {
+  /** @internal */
+  get byteLength() {
     const length = SCTP_DATA_CHUNK_HEADER_SIZE + this.userData.length;
-    const header = Buffer.alloc(SCTP_DATA_CHUNK_HEADER_SIZE);
-    header.writeUInt8(this.type, 0);
-    header.writeUInt8(this.flags, 1);
-    header.writeUInt16BE(length, 2);
-    header.writeUInt32BE(this.tsn, 4);
-    header.writeUInt16BE(this.streamId, 8);
-    header.writeUInt16BE(this.streamSeqNum, 10);
-    header.writeUInt32BE(this.protocol, 12);
+    return length + padL(length);
+  }
 
-    let data = Buffer.concat([header, this.userData]);
-    if (length % 4) {
-      data = Buffer.concat([
-        data,
-        ...[...Array(padL(length))].map(() => Buffer.from("\x00")),
-      ]);
-    }
+  /** @internal */
+  writeTo(target: Buffer, offset = 0): number {
+    const length = SCTP_DATA_CHUNK_HEADER_SIZE + this.userData.length;
+    const padding = padL(length);
+    const total = length + padding;
+    target.writeUInt8(this.type, offset);
+    target.writeUInt8(this.flags, offset + 1);
+    target.writeUInt16BE(length, offset + 2);
+    target.writeUInt32BE(this.tsn, offset + 4);
+    target.writeUInt16BE(this.streamId, offset + 8);
+    target.writeUInt16BE(this.streamSeqNum, offset + 10);
+    target.writeUInt32BE(this.protocol, offset + 12);
+    target.set(this.userData, offset + SCTP_DATA_CHUNK_HEADER_SIZE);
+    if (padding > 0) target.fill(0, offset + length, offset + total);
+    return total;
+  }
+
+  get bytes() {
+    // header ‖ user data ‖ zero padding in one allocation.
+    const data = Buffer.allocUnsafe(this.byteLength);
+    this.writeTo(data, 0);
     return data;
   }
 }
@@ -265,12 +303,9 @@ export class CookieAckChunk extends Chunk {
 }
 
 export class BaseParamsChunk extends Chunk {
-  public flags: number;
-
   params: [number, Buffer][] = [];
   constructor(flags = 0, body: Buffer | undefined = undefined) {
     super(flags, body);
-    this.flags = flags;
     if (body) {
       this.params = decodeParams(body);
     }
@@ -313,10 +348,7 @@ export class ErrorChunk extends BaseParamsChunk {
 
   get descriptions() {
     return this.params.map(([code, body]) => {
-      const name = (Object.entries(ErrorChunk.CODE).find(
-        ([, num]) => num === code,
-      ) || [])[0];
-      return { name, body };
+      return { name: errorCauseName(code), body };
     });
   }
 }
@@ -362,8 +394,6 @@ export class ReconfigChunk extends BaseParamsChunk {
 }
 
 export class SackChunk extends Chunk {
-  public flags: number;
-
   static type = 3;
   get type() {
     return SackChunk.type;
@@ -376,7 +406,6 @@ export class SackChunk extends Chunk {
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.cumulativeTsn = body.readUInt32BE(0);
@@ -386,53 +415,54 @@ export class SackChunk extends Chunk {
 
       let pos = 12;
 
-      [...Array(nbGaps)].forEach(() => {
+      for (let i = 0; i < nbGaps; i++) {
         this.gaps.push([body.readUInt16BE(pos), body.readUInt16BE(pos + 2)]);
         pos += 4;
-      });
+      }
 
-      [...Array(nbDuplicates)].forEach(() => {
+      for (let i = 0; i < nbDuplicates; i++) {
         this.duplicates.push(body.readUInt32BE(pos));
         pos += 4;
-      });
+      }
     }
   }
 
-  get bytes() {
-    const length = 16 + 4 * (this.gaps.length + this.duplicates.length);
-    const header = Buffer.alloc(16);
-    header.writeUInt8(this.type, 0);
-    header.writeUInt8(this.flags, 1);
-    header.writeUInt16BE(length, 2);
-    header.writeUInt32BE(this.cumulativeTsn, 4);
-    header.writeUInt32BE(this.advertisedRwnd, 8);
-    header.writeUInt16BE(this.gaps.length, 12);
-    header.writeUInt16BE(this.duplicates.length, 14);
+  /** @internal */
+  get byteLength() {
+    return 16 + 4 * (this.gaps.length + this.duplicates.length);
+  }
 
-    let data = Buffer.concat([
-      header,
-      ...this.gaps.map((gap) => {
-        const gapBuffer = Buffer.alloc(4);
-        gapBuffer.writeUInt16BE(gap[0], 0);
-        gapBuffer.writeUInt16BE(gap[1], 2);
-        return gapBuffer;
-      }),
-    ]);
-    data = Buffer.concat([
-      data,
-      ...this.duplicates.map((tsn) => {
-        const tsnBuffer = Buffer.alloc(4);
-        tsnBuffer.writeUInt32BE(tsn, 0);
-        return tsnBuffer;
-      }),
-    ]);
+  /** @internal */
+  writeTo(target: Buffer, offset = 0): number {
+    const length = this.byteLength;
+    target.writeUInt8(this.type, offset);
+    target.writeUInt8(this.flags, offset + 1);
+    target.writeUInt16BE(length, offset + 2);
+    target.writeUInt32BE(this.cumulativeTsn, offset + 4);
+    target.writeUInt32BE(this.advertisedRwnd, offset + 8);
+    target.writeUInt16BE(this.gaps.length, offset + 12);
+    target.writeUInt16BE(this.duplicates.length, offset + 14);
+    let pos = offset + 16;
+    for (const [start, end] of this.gaps) {
+      target.writeUInt16BE(start, pos);
+      target.writeUInt16BE(end, pos + 2);
+      pos += 4;
+    }
+    for (const tsn of this.duplicates) {
+      target.writeUInt32BE(tsn, pos);
+      pos += 4;
+    }
+    return length;
+  }
+
+  get bytes() {
+    const data = Buffer.allocUnsafe(this.byteLength);
+    this.writeTo(data, 0);
     return data;
   }
 }
 
 export class ShutdownChunk extends Chunk {
-  public flags: number;
-
   static type = 7;
   get type() {
     return ShutdownChunk.type;
@@ -442,7 +472,6 @@ export class ShutdownChunk extends Chunk {
 
   constructor(flags = 0, body: Buffer | undefined) {
     super(flags, body);
-    this.flags = flags;
 
     if (body) {
       this.cumulativeTsn = body.readUInt32BE(0);
@@ -470,31 +499,83 @@ export class ShutdownCompleteChunk extends Chunk {
   }
 }
 
-const CHUNK_CLASSES: (typeof Chunk)[] = [
-  DataChunk,
-  InitChunk,
-  InitAckChunk,
-  SackChunk,
-  HeartbeatChunk,
-  HeartbeatAckChunk,
-  AbortChunk,
-  ShutdownChunk,
-  ShutdownAckChunk,
-  ErrorChunk,
-  CookieEchoChunk,
-  CookieAckChunk,
-  ShutdownCompleteChunk,
-  ReconfigChunk,
-  ForwardTsnChunk,
-];
+/** The chunk of `type` parsed from its body; undefined for an unknown type. */
+export function createChunk(
+  type: number,
+  flags: number,
+  body: Buffer | undefined,
+): Chunk | undefined {
+  // A switch, not a table of classes: scriptc has no lowering for a class
+  // used as a value whose subclasses redeclare the static `type`.
+  switch (type) {
+    case DataChunk.type:
+      return new DataChunk(flags, body);
+    case InitChunk.type:
+      return new InitChunk(flags, body);
+    case InitAckChunk.type:
+      return new InitAckChunk(flags, body);
+    case SackChunk.type:
+      return new SackChunk(flags, body);
+    case HeartbeatChunk.type:
+      return new HeartbeatChunk(flags, body);
+    case HeartbeatAckChunk.type:
+      return new HeartbeatAckChunk(flags, body);
+    case AbortChunk.type:
+      return new AbortChunk(flags, body);
+    case ShutdownChunk.type:
+      return new ShutdownChunk(flags, body);
+    case ShutdownAckChunk.type:
+      return new ShutdownAckChunk(flags, body);
+    case ErrorChunk.type:
+      return new ErrorChunk(flags, body);
+    case CookieEchoChunk.type:
+      return new CookieEchoChunk(flags, body);
+    case CookieAckChunk.type:
+      return new CookieAckChunk(flags, body);
+    case ShutdownCompleteChunk.type:
+      return new ShutdownCompleteChunk(flags, body);
+    case ReconfigChunk.type:
+      return new ReconfigChunk(flags, body);
+    case ForwardTsnChunk.type:
+      return new ForwardTsnChunk(flags, body);
+    default:
+      return undefined;
+  }
+}
 
-export const CHUNK_BY_TYPE = CHUNK_CLASSES.reduce(
-  (acc: { [key: string]: typeof Chunk }, cur) => {
-    acc[cur.type] = cur;
-    return acc;
-  },
-  {},
-);
+/** Name of an error cause code (RFC 9260 §3.3.10) in {@link ErrorChunk.CODE}. */
+function errorCauseName(code: number): string | undefined {
+  switch (code) {
+    case ErrorChunk.CODE.InvalidStreamIdentifier:
+      return "InvalidStreamIdentifier";
+    case ErrorChunk.CODE.MissingMandatoryParameter:
+      return "MissingMandatoryParameter";
+    case ErrorChunk.CODE.StaleCookieError:
+      return "StaleCookieError";
+    case ErrorChunk.CODE.OutofResource:
+      return "OutofResource";
+    case ErrorChunk.CODE.UnresolvableAddress:
+      return "UnresolvableAddress";
+    case ErrorChunk.CODE.UnrecognizedChunkType:
+      return "UnrecognizedChunkType";
+    case ErrorChunk.CODE.InvalidMandatoryParameter:
+      return "InvalidMandatoryParameter";
+    case ErrorChunk.CODE.UnrecognizedParameters:
+      return "UnrecognizedParameters";
+    case ErrorChunk.CODE.NoUserData:
+      return "NoUserData";
+    case ErrorChunk.CODE.CookieReceivedWhileShuttingDown:
+      return "CookieReceivedWhileShuttingDown";
+    case ErrorChunk.CODE.RestartofanAssociationwithNewAddresses:
+      return "RestartofanAssociationwithNewAddresses";
+    case ErrorChunk.CODE.UserInitiatedAbort:
+      return "UserInitiatedAbort";
+    case ErrorChunk.CODE.ProtocolViolation:
+      return "ProtocolViolation";
+    default:
+      return undefined;
+  }
+}
 
 function padL(l: number) {
   const m = l % SCTP_PADDING_MULTIPLE;
@@ -510,9 +591,7 @@ function encodeParams(params: [number, Buffer][]) {
     paramHeader.writeUInt16BE(type, 0);
     paramHeader.writeUInt16BE(length, 2);
     body = Buffer.concat([body, padding, paramHeader, value]);
-    padding = Buffer.concat(
-      [...Array(padL(length))].map(() => Buffer.from("\x00")),
-    );
+    padding = Buffer.alloc(padL(length));
   });
   return body;
 }
@@ -529,64 +608,137 @@ export function decodeParams(body: Buffer): [number, Buffer][] {
   return params;
 }
 
-export function parsePacket(data: Buffer): [number, number, number, Chunk[]] {
+/** RFC 9260 §3.3.1: the CRC32c is computed with the checksum field zeroed. */
+const CRC32C_ZERO_CHECKSUM = Buffer.alloc(4);
+
+function decodePacket(data: Buffer, chunks: Chunk[]): number {
   if (data.length < SCTP_COMMON_HEADER_SIZE)
     throw new Error("SCTP packet length is less than 12 bytes");
 
-  const sourcePort = data.readUInt16BE(0);
-  const destinationPort = data.readUInt16BE(2);
   const verificationTag = data.readUInt32BE(4);
 
   const checkSum = data.readUInt32LE(8);
 
-  const expect = crc32c(
-    Buffer.concat([
-      data.slice(0, 8),
-      Buffer.from("\x00\x00\x00\x00"),
-      data.slice(SCTP_COMMON_HEADER_SIZE),
-    ]),
-  );
+  // Continue the CRC over the received packet with the checksum field treated
+  // as four zero bytes, without copying the whole packet or slicing views.
+  let expect = crc32cRange(data, 0, 0, SCTP_COMMON_HEADER_SIZE - 4);
+  expect = crc32cRange(CRC32C_ZERO_CHECKSUM, expect);
+  expect = crc32cRange(data, expect, SCTP_COMMON_HEADER_SIZE);
 
   if (checkSum !== expect) throw new Error("SCTP packet has invalid checksum");
 
-  const chunks: Chunk[] = [];
+  chunks.length = 0;
   let pos = SCTP_COMMON_HEADER_SIZE;
   while (pos + 4 <= data.length) {
-    const chunkType = data.readUInt8(pos);
-    const chunkFlags = data.readUInt8(pos + 1);
+    const chunkType = data[pos];
+    const chunkFlags = data[pos + 1];
     const chunkLength = data.readUInt16BE(pos + 2);
-    const chunkBody = data.slice(pos + 4, pos + chunkLength);
-    const ChunkClass = CHUNK_BY_TYPE[chunkType.toString()];
-    if (ChunkClass) {
-      chunks.push(new ChunkClass(chunkFlags, chunkBody));
+    // A chunk header is 4 bytes and a chunk may not extend past the packet.
+    // Without these checks a zero-length chunk never advances `pos` and a
+    // truncated chunk reads bytes of the following chunks.
+    if (chunkLength < SCTP_CHUNK_HEADER_SIZE) {
+      throw new Error("SCTP chunk length is less than 4 bytes");
+    }
+    if (pos + chunkLength > data.length) {
+      throw new Error("SCTP chunk length exceeds packet length");
+    }
+    if (chunkType === DataChunk.type) {
+      if (chunkLength < SCTP_DATA_CHUNK_HEADER_SIZE) {
+        throw new Error("SCTP DATA chunk length is less than 16 bytes");
+      }
+      // Common DATA chunk: one user-data subarray view, no intermediate body
+      // view or constructor field re-reads.
+      const chunk = new DataChunk(chunkFlags, undefined);
+      chunk.tsn = data.readUInt32BE(pos + 4);
+      chunk.streamId = data.readUInt16BE(pos + 8);
+      chunk.streamSeqNum = data.readUInt16BE(pos + 10);
+      chunk.protocol = data.readUInt32BE(pos + 12);
+      chunk.userData = data.subarray(
+        pos + SCTP_DATA_CHUNK_HEADER_SIZE,
+        pos + chunkLength,
+      );
+      chunks.push(chunk);
+    } else if (chunkType === SackChunk.type) {
+      if (chunkLength < 16) {
+        throw new Error("SCTP SACK chunk length is less than 16 bytes");
+      }
+      const nbGaps = data.readUInt16BE(pos + 12);
+      const nbDuplicates = data.readUInt16BE(pos + 14);
+      if (chunkLength < 16 + 4 * (nbGaps + nbDuplicates)) {
+        throw new Error("SCTP SACK chunk length is shorter than its entries");
+      }
+      const chunk = new SackChunk(chunkFlags, undefined);
+      chunk.cumulativeTsn = data.readUInt32BE(pos + 4);
+      chunk.advertisedRwnd = data.readUInt32BE(pos + 8);
+      let at = pos + 16;
+      for (let i = 0; i < nbGaps; i++) {
+        chunk.gaps.push([data.readUInt16BE(at), data.readUInt16BE(at + 2)]);
+        at += 4;
+      }
+      for (let i = 0; i < nbDuplicates; i++) {
+        chunk.duplicates.push(data.readUInt32BE(at));
+        at += 4;
+      }
+      chunks.push(chunk);
     } else {
-      throw new Error("unknown");
+      const chunkBody = data.subarray(pos + 4, pos + chunkLength);
+      const chunk = createChunk(chunkType, chunkFlags, chunkBody);
+      if (!chunk) throw new Error("unknown");
+      chunks.push(chunk);
     }
     pos += chunkLength + padL(chunkLength);
   }
-  return [sourcePort, destinationPort, verificationTag, chunks];
+  return verificationTag;
 }
 
+export function parsePacket(data: Buffer): [number, number, number, Chunk[]] {
+  const chunks: Chunk[] = [];
+  const verificationTag = decodePacket(data, chunks);
+  return [data.readUInt16BE(0), data.readUInt16BE(2), verificationTag, chunks];
+}
+
+/**
+ * Parse a packet into the caller's reusable `chunks` array, returning its
+ * verification tag (the common receive path).
+ * @internal
+ */
+export function parsePacketForReceive(data: Buffer, chunks: Chunk[]): number {
+  return decodePacket(data, chunks);
+}
+
+/**
+ * One SCTP packet: the common header and `chunks` (one chunk or several, in
+ * the given order; RFC 9260 §3), with the CRC32c checksum. The packet is
+ * allocated once and the checksum is computed over it with the checksum
+ * field still zero, then written in place.
+ */
 export function serializePacket(
   sourcePort: number,
   destinationPort: number,
   verificationTag: number,
-  chunk: Chunk,
+  chunks: Chunk | readonly Chunk[],
 ) {
-  const header = Buffer.alloc(SCTP_COMMON_HEADER_SIZE - 4);
-  header.writeUInt16BE(sourcePort, 0);
-  header.writeUInt16BE(destinationPort, 2);
-  header.writeUInt32BE(verificationTag, 4);
+  const isList = Array.isArray(chunks);
+  const list = isList ? (chunks as readonly Chunk[]) : undefined;
+  let length = SCTP_COMMON_HEADER_SIZE;
+  if (list) {
+    for (const chunk of list) length += chunk.byteLength;
+  } else {
+    length += (chunks as Chunk).byteLength;
+  }
 
-  const body = chunk.bytes;
+  const packet = Buffer.allocUnsafe(length);
+  packet.writeUInt16BE(sourcePort, 0);
+  packet.writeUInt16BE(destinationPort, 2);
+  packet.writeUInt32BE(verificationTag, 4);
+  packet.writeUInt32LE(0, 8);
+  let offset = SCTP_COMMON_HEADER_SIZE;
+  if (list) {
+    for (const chunk of list) offset += chunk.writeTo(packet, offset);
+  } else {
+    (chunks as Chunk).writeTo(packet, offset);
+  }
 
-  const checksum: number = crc32c(
-    Buffer.concat([header, Buffer.from("\x00\x00\x00\x00"), body]),
-  );
-  const checkSumBuf = Buffer.alloc(4);
-  checkSumBuf.writeUInt32LE(checksum, 0);
-
-  const packet = Buffer.concat([header, checkSumBuf, body]);
-
+  packet.writeUInt32LE(crc32c(packet), 8);
   return packet;
 }

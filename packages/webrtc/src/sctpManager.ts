@@ -100,11 +100,24 @@ export class SctpTransportManager {
 
   constructor({
     dataChannelBinaryType = () => "nodebuffer",
+    startsNewDtlsAssociation = () => false,
   }: {
     dataChannelBinaryType?: () => RTCDataChannelBinaryType;
+    startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
   } = {}) {
     this.dataChannelBinaryType = dataChannelBinaryType;
+    this.startsNewDtlsAssociation = startsNewDtlsAssociation;
   }
+
+  private readonly startsNewDtlsAssociation: (
+    transport: RTCDtlsTransport,
+  ) => boolean;
+
+  /**
+   * SCTP parameters of a description that replaces the DTLS association, applied after the switch.
+   * @see tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
+   */
+  private deferredRemoteSctp?: { media: MediaDescription; mLineIndex: number };
 
   createSctpTransport(maxMessageSize?: number, sctpOptions?: SCTPOptions) {
     const sctp = new RTCSctpTransport(5000, maxMessageSize, sctpOptions);
@@ -419,6 +432,37 @@ export class SctpTransportManager {
     return { promise, dispose };
   }
 
+  /**
+   * @internal Ends the SCTP association of the replaced DTLS association and binds a new one (RFC 8842 section 3.1).
+   * @see tests/issue/927.test.ts "$direction handover, a takes DTLS $role, bundlePolicy $bundlePolicy: a new association connects on the same transports"
+   * @see tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
+   */
+  async resetForNewDtlsAssociation(dtlsTransport: RTCDtlsTransport) {
+    const transport = this.sctpTransport;
+    if (!transport || transport.dtlsTransport !== dtlsTransport) return;
+    await transport.resetAssociation(dtlsTransport);
+  }
+
+  /**
+   * Applies the deferred SCTP parameters to the new association.
+   * @internal
+   * @see tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
+   */
+  applyDeferredRemoteSctp() {
+    const deferred = this.deferredRemoteSctp;
+    this.deferredRemoteSctp = undefined;
+    if (deferred) this.setRemoteSCTPNow(deferred.media, deferred.mLineIndex);
+  }
+
+  /**
+   * Drops the deferred SCTP parameters of a failed or closed description.
+   * @internal
+   * @see tests/issue/927.test.ts "a deferred remote sctp-port of a failed handover answer does not reach the next description"
+   */
+  discardDeferredRemoteSctp() {
+    this.deferredRemoteSctp = undefined;
+  }
+
   /** Update negotiated message size while retaining the current association. */
   updateRemoteMaxMessageSize(remoteMedia: MediaDescription) {
     this.sctpTransport?.setRemoteMaxMessageSize(
@@ -430,6 +474,16 @@ export class SctpTransportManager {
     if (!this.sctpTransport) {
       return;
     }
+    if (this.startsNewDtlsAssociation(this.sctpTransport.dtlsTransport)) {
+      this.deferredRemoteSctp = { media: remoteMedia, mLineIndex };
+      return;
+    }
+    this.deferredRemoteSctp = undefined;
+    this.setRemoteSCTPNow(remoteMedia, mLineIndex);
+  }
+
+  private setRemoteSCTPNow(remoteMedia: MediaDescription, mLineIndex: number) {
+    if (!this.sctpTransport) return;
 
     // # configure sctp
     this.sctpTransport.setRemoteMaxMessageSize(
@@ -449,6 +503,7 @@ export class SctpTransportManager {
 
   /** @internal The synchronous part of close(): see {@link RTCSctpTransport.markStopped}. */
   markClosed() {
+    this.deferredRemoteSctp = undefined;
     this.sctpTransport?.markStopped();
   }
 

@@ -28,6 +28,38 @@ reference TURN server over UDP, TCP, and TLS (`turns:`) control transports.
   one unless the Allocate was redirected, see below); the resolved endpoint
   is `TurnProtocol.serverEndpoint`.
 
+## UDP socket buffer sizes
+
+`udpRecvBufferSize` / `udpSendBufferSize` of `IceOptions` (in bytes) request the OS
+receive / send buffer size (`SO_RCVBUF` / `SO_SNDBUF`) of the UDP sockets one
+`Connection` opens. Both are optional and independent; unset keeps the OS
+default.
+
+```ts
+const connection = new Connection(true, {
+  udpRecvBufferSize: 4 * 1024 * 1024,
+  udpSendBufferSize: 1024 * 1024,
+});
+```
+
+- Applied to the host sockets, the wildcard sockets of server-reflexive
+  gathering and the TURN over UDP sockets, not to TCP / TLS sockets.
+  `createTurnClient()` takes the same two options, used only with
+  `transport: "udp"`.
+- An integer from 1 to 2147483647. Anything else makes the `Connection`
+  constructor throw a `RangeError` (`createTurnClient()` rejects with it).
+- The value is a request. Linux clamps it to `net.core.rmem_max` /
+  `net.core.wmem_max` (raise these sysctls to go beyond them), raises a very
+  small one to its minimum, and reports twice the value it set. macOS and BSD
+  have other limits and may refuse a value; a refusal is logged
+  (`DEBUG=werift*`) and the socket keeps the OS value.
+- The size is per socket: a connection opens one per local address, wildcard
+  family and TURN server.
+- The values are fixed when the `Connection` is created: `setIceServers()` keeps
+  them, and an ICE restart keeps the UDP host and wildcard sockets. In `werift`,
+  `PeerConfig.iceUdpRecvBufferSize` / `iceUdpSendBufferSize` set them, and a
+  `setConfiguration()` change applies to the ICE transports created afterwards.
+
 ## TURN 300 (Try Alternate)
 
 An Allocate answered with `300 (Try Alternate)` is retried against its
@@ -52,6 +84,68 @@ An Allocate answered with `300 (Try Alternate)` is retried against its
   (`reason`: `missing-alternate`, `loop` for a server already tried by this
   Allocate, including the resolved IP of a configured host name, `too-many-redirects` beyond `maxAllocateRedirects` (default 3),
   or `unsupported-transport`).
+
+## Releasing the TURN allocation on close
+
+- `TurnProtocol.close()` (and so `Connection.close()` and an ICE restart,
+  which allocates afresh) deletes the allocation on the server with a
+  `Refresh` of `LIFETIME` 0 (RFC 8656 §8.1) before it closes the socket, over
+  UDP, TCP and TLS. The same local port can then allocate again at once
+  instead of getting 437 (Allocation Mismatch) or no answer.
+- It waits for the answer for 500 ms at most, a 438 (Stale Nonce) retry
+  included. An error response, a send error or a lost connection ends the
+  wait early. Several allocations are released in parallel, so
+  `Connection.close()` does not take longer with more TURN servers.
+- Refresh, permission and channel requests, relayed data and events stop as
+  soon as `close()` is called.
+- The deletion is best effort and never makes `close()` reject. If the
+  request or its answer is lost, or if `close()` runs before the Allocate
+  response was processed, the server may keep the allocation until its
+  lifetime ends. A server may also answer before it deletes: coturn 4.19.2
+  keeps rejecting the same 5-tuple with 437 for about one second after its
+  success response. ICE gathering then falls back to TCP as before.
+- With `portRange`, a TURN/UDP allocation of an ICE restart waits for the
+  previous allocation's release (500 ms at most), because that one still
+  occupies a port of the range. Host and server-reflexive candidates do not
+  wait.
+
+## Connectivity check timing
+
+UDP connectivity checks (live and provisional checklists) are sent at a fixed
+interval, as in libwebrtc and pion/ice, not with the exponential backoff of
+RFC 8445 §14.3:
+
+- A pair is checked every 200 ms until it answers and fails after 7.5 s. The
+  interval is stretched to 20 ms × the pairs still being checked (40 pairs:
+  800 ms), so many pairs do not send faster; the timeout is not.
+- Every check is a new transaction, counted in `requestsSent`. Its RTT is
+  exact, and an answer slower than the interval is still accepted.
+- A check from the peer on a pair whose own check is in flight triggers the
+  next check at once (RFC 8445 §7.3.1.4). A pair that receives checks but
+  never an answer fails within twice the timeout.
+- TCP checks are unchanged: one send with a 3 s timeout.
+- Override with `IceOptions.connectivityCheckTiming` (`intervalMs`,
+  `timeoutMs`, at most 60 s each; `PeerConfig.iceConnectivityCheckTiming` in
+  `werift`). For example, `{ timeoutMs: 15_000 }` waits as long as libwebrtc.
+
+### How long connection and recovery can take
+
+By default an unanswered UDP pair fails after 7.5 s, formerly 1.55 s. With no reachable pair, the 30 s incoming-check grace runs
+from the start of `connect()`, alongside the checks. With
+`incomingCheckTimeout: 0`, a single unreachable pair costs the full 7.5 s.
+
+With `nomination: "regular"`, the controlling agent retries the same pair
+if the peer may already have selected it. Losing all replies to the first
+USE-CANDIDATE transaction costs 7.5 s before the next attempt. Losing all
+three causes rejection after about 22.5 s from the first nomination
+(previously 4.65 s), even with default grace. A failed live re-check of an
+accepted provisional path costs about 7.5 s, and up to
+15 s while the peer's checks still arrive on it.
+
+Backup probes retain their deadlines. A restored path can take about 6 s
+longer to rediscover when an ordinary connectivity check times out before
+the next retry. At the longest retry interval, that sequence can take
+7.5 s + 16 s. See `docs/design/connectivity-check-timing.md` for measurements.
 
 ## MESSAGE-INTEGRITY-SHA256 (RFC 8489)
 

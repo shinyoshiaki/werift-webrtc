@@ -82,7 +82,14 @@ todo impl
 
 > **id**: `string`
 
-Track ID. Defaults to [uuid](#uuid) when not given to the constructor.
+Track ID, decided when the track is created. Defaults to [uuid](#uuid) when
+not given to the constructor. Attaching the track to an `RTCRtpSender`
+does not change it; `trackIdentifier` in stats is this value. The track ID
+a sender writes in SDP (`a=msid`) is `RTCRtpSender.trackId`.
+
+#### See
+
+tests/integrate/getStats.test.ts "addTrack, addTransceiver and replaceTrack keep the id of the track"
 
 ***
 
@@ -361,11 +368,11 @@ event passed to `dispatchEvent`.
 
 #### Get Signature
 
-> **get** **readyState**(): `"live"` \| `"ended"`
+> **get** **readyState**(): `"ended"` \| `"live"`
 
 ##### Returns
 
-`"live"` \| `"ended"`
+`"ended"` \| `"live"`
 
 ## Methods
 
@@ -1458,7 +1465,12 @@ v0.3.5
 
 ### writeRtp()
 
-> **writeRtp**(`rtp`): `void`
+> **writeRtp**(`rtp`, `options?`): `void`
+
+Send a packet with the senders of this track.
+`options.sourceHeaderExtensions` is that of `RTCRtpSender.sendRtp()`: pass
+`info.headerExtensions` of the [onReceiveRtp](#onreceivertp) the packet came from
+to have its header extensions sent under each sender's own IDs.
 
 #### Parameters
 
@@ -1466,9 +1478,17 @@ v0.3.5
 
 `Buffer`\<`ArrayBufferLike`\> \| [`RtpPacket`](RtpPacket.md)
 
+##### options?
+
+[`SendRtpOptions`](../type-aliases/SendRtpOptions.md)
+
 #### Returns
 
 `void`
+
+#### See
+
+tests/media/headerExtensionForwarding.test.ts
 
 ***
 

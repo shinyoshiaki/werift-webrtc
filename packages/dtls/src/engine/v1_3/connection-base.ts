@@ -17,7 +17,7 @@ import { peerKeyFromAddr } from "../../handshake/extensions/cookie";
 import { DEFAULT_SIGNATURE_SCHEMES } from "../../handshake/extensions/signatureAlgorithms";
 import type { AckRecordNumber } from "../../handshake/message/tls13/ack";
 import { DtlsRandom } from "../../handshake/random";
-import { Event } from "../../imports/common";
+import { debug, Event } from "../../imports/common";
 import type { SrtpProfile } from "../../imports/rtp";
 import type { FragmentedHandshake } from "../../record/message/fragment";
 import { HandshakeReassembler } from "../../record/message/reassembler";
@@ -36,6 +36,7 @@ import {
   type EarlyDataBufferStats,
 } from "./early-data-buffer";
 import { Epoch0RecordSequence } from "./epoch0-record-sequence";
+import { log } from "./log";
 import { HandshakeTranscript } from "./transcript";
 import {
   type AddressValidationMode,
@@ -46,7 +47,6 @@ import {
   EARLY_DATA_LIMITS,
   EPOCH_KEY_TTL_MS,
   EPOCH_PRUNE_INTERVAL_MS,
-  log,
   MAX_ACCEPTED_HS_RECORDS,
   MAX_PRE_COOKIE_ATTEMPTS,
   MAX_RETAINED_APP_EPOCHS,
@@ -254,7 +254,12 @@ export class Dtls13ConnectionBase {
    * Test: tests/handshake/tls13/fragment_reassembly.test.ts
    * Test: tests/e2e/self13_rx_generation.test.ts "e2e/self13 ICE restart（RX 世代の切り替え）は受信途中のハンドシェイク断片を保持し、残りの断片で完了する"
    */
-  readonly reassembler = new HandshakeReassembler(DTLS13_REASSEMBLER_OPTIONS);
+  readonly reassembler = new HandshakeReassembler({
+    ...DTLS13_REASSEMBLER_OPTIONS,
+    log: debug(
+      "werift-dtls : packages/dtls/src/record/message/reassembler.ts : err",
+    ),
+  });
   /** Out-of-order complete handshake messages (by message_seq), with record epoch. */
   handshakeInbox = new Map<number, ReceivedHandshake>();
   nextReceiveSeq = 0;
@@ -657,6 +662,9 @@ export class Dtls13ConnectionBase {
       this.zeroizeTrafficKeys(ep.writeKeys);
       ep.readKeys = undefined;
       ep.writeKeys = undefined;
+      // Key objects copy the key bytes; drop them with the zeroized keys.
+      ep.readAead = undefined;
+      ep.writeAead = undefined;
     }
     this.epochs.delete(e);
     this.epochInstalledAt.delete(e);

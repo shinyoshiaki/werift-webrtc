@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * DTLS retransmission timer (RFC 6347 §4.2.4.1 / RFC 9147 §5.8.2).
  *

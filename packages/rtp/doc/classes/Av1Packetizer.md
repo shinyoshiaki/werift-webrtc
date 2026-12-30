@@ -11,7 +11,7 @@ Packs OBU elements (W=1..3) and fragments them across packets with Z/Y bits.
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<[`Av1PacketizeOptions`](../type-aliases/Av1PacketizeOptions.md), `Buffer`\>
 
 ## Constructors
 

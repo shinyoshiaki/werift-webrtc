@@ -1,11 +1,12 @@
 import * as dgram from "node:dgram";
+import * as diagnosticsChannel from "node:diagnostics_channel";
 import * as net from "node:net";
 import { binaryData, FifoQueue } from "../src";
-import { UdpTransport } from "../src/transport";
+import { UdpTransport, type UdpTransportOptions } from "../src/transport";
 
 /** loopback に bind 済みの UdpTransport を生成する。 */
 export function createLoopbackUdpTransport(
-  options: { port?: number; portRange?: [number, number] } = {},
+  options: Omit<UdpTransportOptions, "interfaceAddresses"> = {},
 ) {
   return UdpTransport.init("udp4", {
     ...options,
@@ -24,6 +25,28 @@ export async function occupyUdpPort() {
     port: socket.address().port,
     close: () => new Promise<void>((resolve) => socket.close(() => resolve())),
   };
+}
+
+/** 127.0.0.1 で連続して空いている `count` 個の UDP ポートの範囲を探す。 */
+export async function findLoopbackUdpPortRange(
+  count: number,
+): Promise<[number, number]> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    // ephemeral port より下から選び、他の socket に取られにくくする。
+    const min = 12000 + Math.floor(Math.random() * 18000);
+    const opened = await Promise.allSettled(
+      Array.from({ length: count }, (_, i) =>
+        createLoopbackUdpTransport({ port: min + i }),
+      ),
+    );
+    for (const result of opened) {
+      if (result.status === "fulfilled") await result.value.close();
+    }
+    if (opened.every(({ status }) => status === "fulfilled")) {
+      return [min, min + count - 1];
+    }
+  }
+  throw new Error(`no free range of ${count} UDP ports`);
 }
 
 /**
@@ -132,4 +155,79 @@ export function createBinaryDataFixture() {
 /** 0..count-1 を順に積んだ FifoQueue を生成する。 */
 export function createFilledQueue(count: number) {
   return new FifoQueue<number>([...Array(count).keys()]);
+}
+
+/**
+ * CRC の既知ベクトル。"123456789" は CRC カタログ (reveng) の check 値。
+ * 長い入力は slice-by-16 の経路 (16 バイト以上) を通すための 0..255 の列で、
+ * 期待値は Node.js の zlib.crc32 / 移植前の実装で求めた値。
+ */
+export function createCrcVectors() {
+  const bytes = Buffer.from([...Array(256).keys()]);
+  return {
+    check: "123456789",
+    crc32Check: 0xcbf43926,
+    crc32cCheck: 0xe3069283,
+    bytes,
+    // 移植前の実装 (new Array(256) のテーブル) で求めた値
+    crc32cBytes: 0x9c44184b,
+    // 非 ASCII を含む文字列 (2 / 3 / 4 バイトの UTF-8 経路)
+    unicode: "é€😀",
+  };
+}
+
+/**
+ * OS のバッファサイズは環境で変わる (Linux は 2 倍で返し、上限で切り詰める) ため、
+ * 素の dgram socket に同じ値を設定して実効値の期待値を得る。未指定は OS の既定値。
+ */
+export async function plainUdpBufferSizes(
+  requested: { recv?: number; send?: number } = {},
+  type: dgram.SocketType = "udp4",
+) {
+  const socket = dgram.createSocket(type);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.bind(0, () => resolve());
+    });
+    if (requested.recv !== undefined) socket.setRecvBufferSize(requested.recv);
+    if (requested.send !== undefined) socket.setSendBufferSize(requested.send);
+    return udpBufferSizesOf(socket);
+  } finally {
+    socket.close();
+  }
+}
+
+/** socket の実効バッファサイズを読む。 */
+export function udpBufferSizesOf(socket: dgram.Socket) {
+  return {
+    recv: socket.getRecvBufferSize(),
+    send: socket.getSendBufferSize(),
+  };
+}
+
+/** UDP バッファサイズとして無効な値 (型を破った JavaScript からの値も含む)。 */
+export const INVALID_UDP_BUFFER_SIZES = [
+  0,
+  -1,
+  1.5,
+  Number.NaN,
+  Number.POSITIVE_INFINITY,
+  2 ** 31,
+  "65536" as unknown as number,
+];
+
+/** dispose までにプロセス内で作られた dgram socket を記録する。 */
+export function recordCreatedUdpSockets() {
+  const sockets: dgram.Socket[] = [];
+  const onSocket = (message: unknown) => {
+    sockets.push((message as { socket: dgram.Socket }).socket);
+  };
+  diagnosticsChannel.subscribe("udp.socket", onSocket);
+  return {
+    sockets,
+    dispose: () => {
+      diagnosticsChannel.unsubscribe("udp.socket", onSocket);
+    },
+  };
 }

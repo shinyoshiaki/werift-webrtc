@@ -1,6 +1,8 @@
-import { createHmac, randomBytes, timingSafeEqual } from "crypto";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
-import { crc32 } from "../../../common/src";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
+
+import { crc32 } from "../../../common/src/sansio";
 
 import {
   ATTRIBUTES_BY_NAME,
@@ -109,9 +111,69 @@ export function isValidIntegritySha256Length(length: number) {
   );
 }
 
+/**
+ * A STUN short-term (or long-term) credential key for MESSAGE-INTEGRITY and
+ * MESSAGE-INTEGRITY-SHA256. It prepares the HMAC key once, so signing or
+ * verifying a message does not convert the key bytes again. Anywhere a key
+ * `Buffer` is accepted, a `StunIntegrityKey` can be passed instead; keep one
+ * per credential and make a new one when the credential changes (an ICE
+ * restart changes the passwords).
+ */
+export class StunIntegrityKey {
+  /** The key bytes (a copy of the input). */
+  readonly bytes: Buffer;
+  private readonly sha1Pads: HmacKeyPads;
+  private readonly sha256Pads: HmacKeyPads;
+
+  constructor(bytes: Buffer) {
+    this.bytes = Buffer.from(bytes);
+    this.sha1Pads = hmacKeyPads("sha1", this.bytes);
+    this.sha256Pads = hmacKeyPads("sha256", this.bytes);
+  }
+
+  /** The ICE short-term credential key: the UTF-8 bytes of `password`. */
+  static fromPassword(password: string) {
+    return new StunIntegrityKey(Buffer.from(password, "utf8"));
+  }
+
+  /** HMAC of `data` with this key. */
+  hmac(algorithm: MessageIntegrityAlgorithm, data: Buffer) {
+    const pads = algorithm === "sha1" ? this.sha1Pads : this.sha256Pads;
+    const inner = createHash(algorithm).update(pads.ipad).update(data).digest();
+    return createHash(algorithm).update(pads.opad).update(inner).digest();
+  }
+}
+
+interface HmacKeyPads {
+  readonly ipad: Buffer;
+  readonly opad: Buffer;
+}
+
+/** Precomputes the inner/outer HMAC pads of a key (RFC 2104, 64-byte block). */
+function hmacKeyPads(
+  algorithm: MessageIntegrityAlgorithm,
+  bytes: Buffer,
+): HmacKeyPads {
+  const blockSize = 64;
+  const key =
+    bytes.length > blockSize
+      ? createHash(algorithm).update(bytes).digest()
+      : bytes;
+  const ipad = Buffer.alloc(blockSize, 0x36);
+  const opad = Buffer.alloc(blockSize, 0x5c);
+  for (let i = 0; i < key.length; i++) {
+    ipad[i] ^= key[i];
+    opad[i] ^= key[i];
+  }
+  return { ipad, opad };
+}
+
+/** A STUN integrity key: raw key bytes or a prepared `StunIntegrityKey`. */
+export type StunIntegrityKeyInput = Buffer | StunIntegrityKey;
+
 export function parseMessage(
   data: Buffer,
-  integrityKey?: Buffer,
+  integrityKey?: StunIntegrityKeyInput,
 ): Message | undefined {
   if (!isStunMessage(data)) {
     return undefined;
@@ -367,7 +429,11 @@ export class Message extends AttributeRepository {
     } else {
       wire.push({ kind: "known", name: key, value });
     }
-    return super.setAttribute(key, value);
+    // Return `this` rather than the super call's result: scriptc types that
+    // as `AttributeRepository`, which it cannot place where `Message` is
+    // expected (SC1090). Both are the same instance.
+    super.setAttribute(key, value);
+    return this;
   }
 
   /**
@@ -394,18 +460,28 @@ export class Message extends AttributeRepository {
 
   get bytes() {
     if (this.#fixedBytes) return this.#fixedBytes;
-    const body = Buffer.concat(
-      this.serializedAttributes.map((attribute) =>
-        serializeAttribute(attribute.type, attribute.value),
-      ),
-    );
+    const attributes = this.serializedAttributes;
+    let bodyLength = 0;
+    for (const { value } of attributes) {
+      bodyLength += 4 + value.length + paddingLength(value.length);
+    }
+    const idEnd = 8 + this.transactionId.length;
 
-    const header = Buffer.alloc(8);
-    header.writeUInt16BE(this.messageMethod | this.messageClass, 0);
-    header.writeUInt16BE(body.length, 2);
-    header.writeUInt32BE(COOKIE, 4);
-
-    return Buffer.concat([header, this.transactionId, body]);
+    // One zero-filled buffer: the attribute padding is already in it.
+    // Test: tests/wire-order.test.ts "bytes joins the header, the transaction ID and every padded attribute"
+    const bytes = Buffer.alloc(idEnd + bodyLength);
+    bytes.writeUInt16BE(this.messageMethod | this.messageClass, 0);
+    bytes.writeUInt16BE(bodyLength, 2);
+    bytes.writeUInt32BE(COOKIE, 4);
+    this.transactionId.copy(bytes, 8);
+    let offset = idEnd;
+    for (const { type, value } of attributes) {
+      bytes.writeUInt16BE(type, offset);
+      bytes.writeUInt16BE(value.length, offset + 2);
+      value.copy(bytes, offset + 4);
+      offset += 4 + value.length + paddingLength(value.length);
+    }
+    return bytes;
   }
 
   /**
@@ -422,7 +498,7 @@ export class Message extends AttributeRepository {
   }
 
   /** Add MESSAGE-INTEGRITY (HMAC-SHA1) over the current attributes. */
-  addMessageIntegrity(key: Buffer) {
+  addMessageIntegrity(key: StunIntegrityKeyInput) {
     // MESSAGE-INTEGRITY precedes MESSAGE-INTEGRITY-SHA256 (RFC 8489 §14.6).
     if (this.attributesKeys.includes("MESSAGE-INTEGRITY-SHA256")) {
       throw new Error(
@@ -434,7 +510,7 @@ export class Message extends AttributeRepository {
   }
 
   /** HMAC-SHA1 MESSAGE-INTEGRITY value for the current attributes. */
-  messageIntegrity(key: Buffer) {
+  messageIntegrity(key: StunIntegrityKeyInput) {
     return computeIntegrity(
       this.bytes,
       key,
@@ -449,7 +525,7 @@ export class Message extends AttributeRepository {
    * `length` truncates the HMAC: 16 to 32 bytes in steps of 4.
    */
   addMessageIntegritySha256(
-    key: Buffer,
+    key: StunIntegrityKeyInput,
     length: number = INTEGRITY_SHA256_VALUE_LENGTH,
   ) {
     if (!isValidIntegritySha256Length(length)) {
@@ -476,7 +552,10 @@ export class Message extends AttributeRepository {
    * MESSAGE-INTEGRITY-SHA256, `"both"` = both in RFC 8489 order). Chain
    * `addFingerprint()` afterwards.
    */
-  addIntegrity(key: Buffer, mode: MessageIntegrityMode = "sha1") {
+  addIntegrity(
+    key: StunIntegrityKeyInput,
+    mode: MessageIntegrityMode = "sha1",
+  ) {
     if (mode === "sha1" || mode === "both") {
       this.addMessageIntegrity(key);
     }
@@ -564,15 +643,6 @@ function integrityBoundaryIndex(wire: WireAttribute[]): number {
   return index < 0 ? wire.length : index;
 }
 
-function serializeAttribute(type: number, value: Buffer) {
-  const attrLen = value.length;
-  const padLen = paddingLength(attrLen);
-  const header = Buffer.alloc(4);
-  header.writeUInt16BE(type, 0);
-  header.writeUInt16BE(attrLen, 2);
-  return Buffer.concat([header, value, Buffer.alloc(padLen)]);
-}
-
 const setBodyLength = (data: Buffer, length: number) => {
   const output = Buffer.alloc(data.length);
   data.copy(output, 0, 0, 2);
@@ -596,7 +666,7 @@ function messageFingerprint(data: Buffer) {
  */
 function computeIntegrity(
   data: Buffer,
-  key: Buffer,
+  key: StunIntegrityKeyInput,
   algorithm: MessageIntegrityAlgorithm,
   length: number,
 ) {
@@ -604,10 +674,20 @@ function computeIntegrity(
     data,
     data.length - HEADER_LENGTH + 4 + length + paddingLength(length),
   );
-  return createHmac(algorithm, key)
-    .update(checkData)
-    .digest()
-    .subarray(0, length);
+  // Anything but a prepared key goes to createHmac as before (a Buffer, and
+  // also a Uint8Array / string / KeyObject from untyped callers).
+  // Test: tests/integrity-key.test.ts "non-Buffer keys createHmac accepts still sign and verify"
+  let mac: Buffer<ArrayBuffer>;
+  if (Buffer.isBuffer(key)) {
+    mac = createHmac(algorithm, key).update(checkData).digest();
+  } else if (key instanceof StunIntegrityKey) {
+    mac = key.hmac(algorithm, checkData);
+  } else {
+    mac = createHmac(algorithm, key as Buffer)
+      .update(checkData)
+      .digest();
+  }
+  return mac.subarray(0, length);
 }
 
 /** Constant-time comparison of a received and a computed integrity value. */

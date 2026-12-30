@@ -1,4 +1,4 @@
-import { uint32Add } from "../../imports/common";
+import { uint32Add } from "../../imports/commonSansIo";
 import { RtcpSenderInfo, RtcpSrPacket } from "../../imports/rtp";
 import type { Kind } from "../../types/domain";
 import { compactNtp, ntpTime } from "../../utils";
@@ -42,8 +42,8 @@ export type SenderStatsContext = {
   codec?: RTCRtpCodecParameters;
   /** RTX SSRC, only when RTX is negotiated. */
   rtxSsrc?: number;
-  /** `trackIdentifier` of the attached track, when there is one. */
-  trackIdentifier?: string;
+  /** The media-source of the attached track, when there is one. */
+  mediaSource?: { statsId: string; trackIdentifier: string };
 };
 
 /**
@@ -92,7 +92,7 @@ export class SenderStatistics {
   /** A media packet left (counted in the SR). */
   recordMediaSent(headerBytes: number, payloadOctets: number) {
     this.headerBytesSent += headerBytes;
-    this.packetCount = uint32Add(this.packetCount, 1);
+    this.packetCount++;
     this.octetCount += payloadOctets;
   }
 
@@ -191,8 +191,9 @@ export class SenderStatistics {
       senderInfo: new RtcpSenderInfo({
         ntpTimestamp,
         rtpTimestamp,
-        packetCount: this.packetCount,
-        octetCount: this.octetCount,
+        // The wire fields wrap; `packetsSent` / `bytesSent` keep the full counts.
+        packetCount: this.packetCount % 0x1_0000_0000,
+        octetCount: this.octetCount % 0x1_0000_0000,
       }),
     });
   }
@@ -214,7 +215,6 @@ export class SenderStatistics {
     const hasRemote =
       this.remotePacketsLost !== undefined ||
       this.remoteFractionLost !== undefined;
-    const mediaSourceId = senderStatsIds(context.trackId).mediaSource;
     const remoteInboundId = senderStatsIds(context.trackId).remoteInboundRtp;
 
     const outboundRtpStats: RTCOutboundRtpStreamStats = {
@@ -232,8 +232,7 @@ export class SenderStatistics {
       retransmittedPacketsSent: this.retransmittedPacketsSent || undefined,
       retransmittedBytesSent: this.retransmittedBytesSent || undefined,
       rtxSsrc: context.rtxSsrc,
-      mediaSourceId:
-        context.trackIdentifier !== undefined ? mediaSourceId : undefined,
+      mediaSourceId: context.mediaSource?.statsId,
       remoteId: hasRemote ? remoteInboundId : undefined,
       nackCount: this.nackCount || undefined,
       pliCount: this.pliCount || undefined,
@@ -241,12 +240,12 @@ export class SenderStatistics {
     };
     stats.push(outboundRtpStats);
 
-    if (context.trackIdentifier !== undefined) {
+    if (context.mediaSource) {
       const mediaSourceStats: RTCMediaSourceStats = {
         type: "media-source",
-        id: mediaSourceId,
+        id: context.mediaSource.statsId,
         timestamp,
-        trackIdentifier: context.trackIdentifier,
+        trackIdentifier: context.mediaSource.trackIdentifier,
         kind: context.kind,
       };
       stats.push(mediaSourceStats);
@@ -290,11 +289,10 @@ export class SenderStatistics {
   }
 }
 
-/** Stats ids of the entries a sender reports, keyed by its track id. */
+/** Stats ids of the RTP entries a sender reports, keyed by its `trackId`. */
 export function senderStatsIds(trackId: string) {
   return {
     outboundRtp: generateStatsId("outbound-rtp", trackId),
-    mediaSource: generateStatsId("media-source", trackId),
     remoteInboundRtp: generateStatsId("remote-inbound-rtp", trackId),
   };
 }

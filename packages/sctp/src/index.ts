@@ -6,16 +6,16 @@ export {
   SCTP_PADDING_MULTIPLE,
 } from "./chunk";
 export { SCTP_STATE, WEBRTC_PPID } from "./const";
-export { FifoQueue } from "./imports/common";
+export { FifoQueue } from "./imports/commonSansIo";
 export type { SCTPOptions } from "./sctp";
 export {
   DEFAULT_SCTP_MTU,
   dataChunkBookSize,
   maxPayloadSizeForMtu,
-  SCTP,
   SCTPSendPermissionRevokedError,
   SctpSendResult,
   validateSctpMtu,
 } from "./sctp";
+export { SCTP } from "./socket";
 export type { Transport } from "./transport";
 export { createUdpTransport, UdpTransport } from "./transport";

@@ -54,7 +54,7 @@
 
 ### deSerialize()
 
-> `static` **deSerialize**(`data`, `header`): `RtcpPayloadSpecificFeedback`
+> `static` **deSerialize**(`data`, `header`, `log?`): `RtcpPayloadSpecificFeedback`
 
 #### Parameters
 
@@ -65,6 +65,10 @@
 ##### header
 
 [`RtcpHeader`](RtcpHeader.md)
+
+##### log?
+
+`Log`
 
 #### Returns
 

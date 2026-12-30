@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+
 import { defineConfig } from "vitest/config";
 
 /**
@@ -7,5 +9,13 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["*.fixture.ts"],
+    ...(process.env.WERIFT_CI_PARALLEL
+      ? {
+          fsModuleCachePath: resolve(
+            process.cwd(),
+            "node_modules/.vitest-cache",
+          ),
+        }
+      : {}),
   },
 });

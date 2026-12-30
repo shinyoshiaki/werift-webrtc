@@ -8,7 +8,7 @@ import {
 import {
   type RTCRtpCodecParameters,
   RTCRtpHeaderExtensionParameters,
-  type RTCRtpSender,
+  RTCRtpSender,
   RTP_EXTENSION_URI,
   RtpPacket,
 } from "../../../src";
@@ -18,18 +18,27 @@ import {
   type RetransmissionHistoryOptions,
   resolveRetransmissionHistoryOptions,
 } from "../../../src/media/sender/retransmissionHistory";
-import { createRtpPacket, mockMonotonicClock } from "../../fixture";
+import {
+  attachPacedFifoEstimator,
+  createRtpPacket,
+  mockMonotonicClock,
+} from "../../fixture";
 import {
   decodeRetransmission,
   historyPacket,
   nack,
   renegotiationCases,
 } from "../../media/retransmissionHistoryTestUtils";
-import { prepareConnectedSender } from "../../media/twccTestUtils";
+import {
+  connectedDtlsTransport,
+  flushMicrotasks,
+  prepareConnectedSender,
+} from "../../media/twccTestUtils";
 import {
   randomHistoryScript,
   randomRawOptions,
   randomSenderScript,
+  randomSnapshotRestoreScript,
   randomSustainedTraffic,
 } from "./generator";
 
@@ -676,6 +685,370 @@ describe("retransmission history property", propertyOptions(), () => {
     () => {
       // Assert: 各 oracle の分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(senderCoverage)) {
+        expect(count, name).toBeGreaterThan(0);
+      }
+    },
+  );
+
+  const snapshotCoverage = {
+    provisional: 0,
+    pranswer: 0,
+    committed: 0,
+    uncommitted: 0,
+    rtx: 0,
+    red: 0,
+    differentTwccId: 0,
+    historyClearedByFormat: 0,
+    pendingRetransmissionDropped: 0,
+    restoredSend: 0,
+    restoredRetransmission: 0,
+    laterEpochFresh: 0,
+  };
+
+  const codecKey = (codec: RTCRtpCodecParameters) =>
+    [
+      codec.payloadType,
+      codec.mimeType.toLowerCase(),
+      codec.clockRate,
+      codec.channels ?? "",
+      codec.parameters ?? "",
+    ].join(":");
+  const primaryOf = (list: RTCRtpCodecParameters[]) => {
+    const red = /^(\d+)\//.exec(
+      list[0].mimeType.toLowerCase() === "video/red"
+        ? (list[0].parameters ?? "")
+        : "",
+    );
+    return red ? list.find((c) => c.payloadType === Number(red[1]))! : list[0];
+  };
+  const meaningfulKey = (codecs: RTCRtpCodecParameters[], twccId: number) =>
+    JSON.stringify([codecKey(codecs[0]), codecKey(primaryOf(codecs)), twccId]);
+  const paramsFor = (
+    codecs: RTCRtpCodecParameters[],
+    twccId: number,
+  ): {
+    codecs: RTCRtpCodecParameters[];
+    headerExtensions: RTCRtpHeaderExtensionParameters[];
+    muxId: string;
+    rtcp: { cname: string; mux: boolean };
+  } => ({
+    codecs,
+    headerExtensions: [
+      new RTCRtpHeaderExtensionParameters({
+        id: twccId,
+        uri: RTP_EXTENSION_URI.transportWideCC,
+      }),
+    ],
+    muxId: "0",
+    rtcp: { cname: "test", mux: true },
+  });
+  const checkWireFormat = (
+    packets: {
+      header: { payloadType: number; extensions: { id: number }[] };
+    }[],
+    codecs: RTCRtpCodecParameters[],
+    twccId: number,
+    label: string,
+    payloadTypes: readonly number[] = [codecs[0].payloadType],
+  ) => {
+    for (const packet of packets) {
+      expect(
+        payloadTypes,
+        `${label}: payload type ${packet.header.payloadType}`,
+      ).toContain(packet.header.payloadType);
+      expect(
+        packet.header.extensions.some((extension) => extension.id === twccId),
+        `${label}: extension id ${twccId} is missing`,
+      ).toBe(true);
+      expect(
+        packet.header.extensions.every((extension) => extension.id === twccId),
+        `${label}: another header extension id is present`,
+      ).toBe(true);
+    }
+  };
+  const waitSent = async (
+    sentPackets: unknown[],
+    count: number,
+    label: string,
+  ) => {
+    const deadline = Date.now() + 500;
+    while (sentPackets.length < count && Date.now() < deadline) {
+      await setTimeout(1);
+    }
+    expect(sentPackets.length, label).toBe(count);
+  };
+
+  test.each(cases)(
+    title(
+      "snapshot/restore: provisional 形式で送ったパケットと pacing 待ちの再送は restore 後の形式の意味に合わず残らず、format epoch は別の形式に再利用されない",
+    ),
+    async ({ seed }) => {
+      const rng = seededRandom(seed);
+      for (let iteration = 0; iteration < Math.ceil(steps / 20); iteration++) {
+        // Arrange: 形式の違う 3 つの構成 (送信 codec / 主 codec / RED / TWCC 拡張 ID) を選ぶ
+        const script = randomSnapshotRestoreScript(rng);
+        const negotiation = renegotiationCases(script.rtx);
+        const configurations = new Map<
+          string,
+          { codecs: RTCRtpCodecParameters[]; twccId: number; key: string }
+        >();
+        for (const caseIndex of [-1, ...negotiation.cases.map((_, i) => i)]) {
+          const codecs =
+            caseIndex < 0
+              ? negotiation.base
+              : negotiation.cases[caseIndex].codecs;
+          for (const twccId of [3, 5]) {
+            const key = meaningfulKey(codecs, twccId);
+            if (!configurations.has(key)) {
+              configurations.set(key, { codecs, twccId, key });
+            }
+          }
+        }
+        const pool = [...configurations.values()];
+        const used = new Set<number>();
+        const pick = (choice: number) => {
+          const available = pool
+            .map((config, index) => ({ config, index }))
+            .filter(({ index }) => !used.has(index));
+          const { config, index } = available[choice % available.length];
+          used.add(index);
+          return config;
+        };
+        const initial = pick(script.choices[0]);
+        const provisional = pick(script.choices[1]);
+        const later = pick(script.choices[2]);
+
+        const { dtls, sentPackets } = connectedDtlsTransport();
+        const sender = new RTCRtpSender("video", {
+          retransmissionHistory: script.options,
+        });
+        sender.setDtlsTransport(dtls);
+        const gcc = attachPacedFifoEstimator(sender);
+        gcc.getPacingBitrateBps = () => 300_000;
+        const pacer = (
+          sender as unknown as {
+            pacer: { acquire: (...args: unknown[]) => Promise<boolean> };
+          }
+        ).pacer;
+        type PacingGate = {
+          entered: Promise<void>;
+          markEntered: () => void;
+          release: (ok: boolean) => void;
+          result: Promise<boolean>;
+        };
+        let armedGate: PacingGate | undefined;
+        const acquireSpy = vi.spyOn(pacer, "acquire").mockImplementation(() => {
+          const gate = armedGate;
+          if (!gate) return Promise.resolve(true);
+          armedGate = undefined;
+          gate.markEntered();
+          return gate.result;
+        });
+        const armPacingWait = (): PacingGate => {
+          let markEntered!: () => void;
+          const entered = new Promise<void>((resolve) => {
+            markEntered = resolve;
+          });
+          let release!: (ok: boolean) => void;
+          const result = new Promise<boolean>((resolve) => {
+            release = resolve;
+          });
+          const gate = { entered, markEntered, release, result };
+          armedGate = gate;
+          return gate;
+        };
+        const epochFormats = new Map<number, string>();
+        const recordEpoch = (
+          state: ReturnType<RTCRtpSender["snapshotSendParams"]>,
+          key: string,
+        ) => {
+          const seen = epochFormats.get(state.sendFormatEpoch);
+          if (seen != undefined) {
+            expect(
+              seen,
+              `send format epoch ${state.sendFormatEpoch} reused for another format`,
+            ).toBe(key);
+          } else {
+            epochFormats.set(state.sendFormatEpoch, key);
+          }
+        };
+
+        try {
+          // Arrange: 初期形式を適用し、snapshot を取る
+          if (script.baselineCommitted) {
+            sender.prepareSend(paramsFor(initial.codecs, initial.twccId));
+            snapshotCoverage.committed++;
+          } else {
+            sender.prepareProvisionalSend(
+              paramsFor(initial.codecs, initial.twccId),
+            );
+            snapshotCoverage.uncommitted++;
+          }
+          recordEpoch(sender.snapshotSendParams(), initial.key);
+          let inputSeq = script.startSeq;
+          let timestamp = inputSeq * 3000;
+          const send = async (count: number) => {
+            const before = sentPackets.length;
+            for (let i = 0; i < count; i++) {
+              const rtp = createRtpPacket(
+                inputSeq & 0xffff,
+                timestamp,
+                Buffer.alloc(script.payloadBytes),
+              );
+              inputSeq++;
+              timestamp += 3000;
+              await sender.sendRtp(rtp);
+            }
+            return sentPackets.slice(before);
+          };
+          const baselineSent = await send(script.baselineCount);
+          checkWireFormat(
+            baselineSent,
+            initial.codecs,
+            initial.twccId,
+            "baseline",
+          );
+          const baselineSnapshot = sender.snapshotSendParams();
+
+          // Act: provisional 形式へ切り替え、その形式で送信して 1 件を NACK し、
+          // pacing 待ちの再送を止めたまま rollback 相当の restore をする
+          if (script.provisionalKind === "pranswer") {
+            sender.preparePranswerSend(
+              paramsFor(provisional.codecs, provisional.twccId),
+            );
+            snapshotCoverage.pranswer++;
+          } else {
+            sender.prepareProvisionalSend(
+              paramsFor(provisional.codecs, provisional.twccId),
+            );
+            snapshotCoverage.provisional++;
+          }
+          // Assert: 形式が変わったので、snapshot 前の履歴は残らない
+          expect(sender.retransmissionHistory.size).toBe(0);
+          snapshotCoverage.historyClearedByFormat++;
+          const provisionalState = sender.snapshotSendParams();
+          recordEpoch(provisionalState, provisional.key);
+          const provisionalSent = await send(script.provisionalCount);
+          checkWireFormat(
+            provisionalSent,
+            provisional.codecs,
+            provisional.twccId,
+            "provisional",
+          );
+          expect(sender.retransmissionHistory.size).toBe(
+            script.provisionalCount,
+          );
+
+          const nackTarget =
+            provisionalSent[
+              Math.max(0, provisionalSent.length - 1 - script.nackBack)
+            ];
+          const gate = armPacingWait();
+          nack(sender, [nackTarget.header.sequenceNumber]);
+          await gate.entered;
+          expect(sentPackets).toHaveLength(
+            baselineSent.length + provisionalSent.length,
+          );
+
+          sender.restoreSendParams(baselineSnapshot);
+          const restoredState = sender.snapshotSendParams();
+          recordEpoch(restoredState, initial.key);
+          expect(restoredState.sendFormatKey).toBe(
+            baselineSnapshot.sendFormatKey,
+          );
+          expect(restoredState.sendFormatEpoch).toBe(
+            baselineSnapshot.sendFormatEpoch,
+          );
+          // Assert: restore で provisional 形式の履歴は消え、待っていた再送も送られない
+          expect(sender.retransmissionHistory.size).toBe(0);
+          expect(sender.getRetransmissionHistoryStats()).toMatchObject({
+            packets: 0,
+            bytes: 0,
+          });
+          const sentBeforeRelease = sentPackets.length;
+          gate.release(true);
+          await gate.result;
+          await flushMicrotasks();
+          await setTimeout(0);
+          expect(sentPackets).toHaveLength(sentBeforeRelease);
+          snapshotCoverage.pendingRetransmissionDropped++;
+
+          // Act / Assert: restore 後の形式で送ると、送信・履歴・再送も復元後の PT / 拡張 ID になる
+          const restoredSent = await send(script.afterCount);
+          checkWireFormat(
+            restoredSent,
+            initial.codecs,
+            initial.twccId,
+            "restored",
+          );
+          snapshotCoverage.restoredSend++;
+          expect(sender.retransmissionHistory.size).toBe(script.afterCount);
+          const restoredTarget = restoredSent.at(-1)!;
+          const countBeforeNack = sentPackets.length;
+          nack(sender, [restoredTarget.header.sequenceNumber]);
+          await waitSent(
+            sentPackets,
+            countBeforeNack + 1,
+            "restored retransmission",
+          );
+          const retransmitted = sentPackets.at(-1)!;
+          checkWireFormat(
+            [retransmitted],
+            initial.codecs,
+            initial.twccId,
+            "restored retransmission",
+            initial.codecs.map((codec) => codec.payloadType),
+          );
+          const decoded = decodeRetransmission(
+            sender,
+            initial.codecs,
+            retransmitted,
+          );
+          expect(decoded).toBeDefined();
+          expect(decoded!.seq).toBe(restoredTarget.header.sequenceNumber);
+          const expectedCodec =
+            retransmitted.header.ssrc === sender.rtxSsrc
+              ? primaryOf(initial.codecs)
+              : initial.codecs[0];
+          expect(sameCodec(decoded!.codec, expectedCodec)).toBe(true);
+          snapshotCoverage.restoredRetransmission++;
+
+          // Act / Assert: restore 後の次の形式変更は、以前の形式が使った epoch 番号を再利用しない
+          sender.prepareProvisionalSend(paramsFor(later.codecs, later.twccId));
+          const laterState = sender.snapshotSendParams();
+          expect(laterState.sendFormatEpoch).not.toBe(
+            provisionalState.sendFormatEpoch,
+          );
+          recordEpoch(laterState, later.key);
+          snapshotCoverage.laterEpochFresh++;
+
+          // Coverage: 生成した形式の次元を数える
+          if (script.rtx) snapshotCoverage.rtx++;
+          if (
+            [initial, provisional, later].some((config) =>
+              config.codecs.some(
+                (codec) => codec.mimeType.toLowerCase() === "video/red",
+              ),
+            )
+          ) {
+            snapshotCoverage.red++;
+          }
+          if (initial.twccId !== provisional.twccId) {
+            snapshotCoverage.differentTwccId++;
+          }
+        } finally {
+          sender.stop();
+          acquireSpy.mockRestore();
+        }
+      }
+    },
+  );
+
+  test.skipIf(seedSelected)(
+    "snapshot/restore coverage: provisional / pranswer、commit 済み / 未 commit、RTX / RED、拡張 ID 変更、履歴消去・再送破棄・復元後の送信と再送・epoch の未再利用を踏む",
+    () => {
+      // Assert: 各次元と oracle の分岐をどれかの seed が通っている
+      for (const [name, count] of Object.entries(snapshotCoverage)) {
         expect(count, name).toBeGreaterThan(0);
       }
     },

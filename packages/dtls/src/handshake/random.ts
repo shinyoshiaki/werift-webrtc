@@ -1,6 +1,8 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { randomBytes } from "crypto";
 /* eslint-disable @typescript-eslint/ban-ts-comment */
-import { binaryData } from "../imports/common";
+import { binaryData } from "../imports/commonSansIo";
 import { DOWNGRADE_TLS12_SENTINEL } from "../version";
 
 const { decode, encode, types } = binaryData;

@@ -19,6 +19,12 @@ import {
 } from "../../../src";
 import { Event } from "../../../src/imports/common";
 import {
+  LOST_SIZE,
+  MAX_HOLES,
+  MAX_NACK_STREAMS,
+} from "../../../src/media/receiver/nack";
+import { getReceiverNack } from "../../media/rtpReceiverTestUtils";
+import {
   gcFunction,
   type MemorySample,
   sampleMemory,
@@ -273,7 +279,9 @@ export async function leftoverResources(
 
 type PeerInternals = {
   sdpManager: { seenMid: Set<string> } & Record<string, unknown>;
-  transceiverManager: Record<string, unknown>;
+  transceiverManager: {
+    mediaSources: { statsIds: Map<object, string> };
+  } & Record<string, unknown>;
   sctpManager: { dataChannels: object[] } & Record<string, unknown>;
   secureManager: Record<string, unknown>;
   negotiation: {
@@ -286,6 +294,7 @@ type PeerInternals = {
       emittedCandidates: Set<string>;
       trickling: Set<string>;
       heldGatheringEvents: Map<string, unknown[]>;
+      newDtlsAssociations: Set<unknown>;
     };
     retiredRemoteUfrags: Set<string>;
     createdTransports: Set<unknown>;
@@ -299,6 +308,7 @@ type PeerInternals = {
     stagedRid: Map<string, unknown>;
     provisionalSsrc: Map<number, unknown>;
     extIdUriMap: Record<number, string>;
+    headerExtensions: { size: number };
   };
   topology: object;
   activation: object;
@@ -365,7 +375,6 @@ const lines = (sdp: string | undefined, pattern: RegExp) =>
 const mLines = (sdp?: string) => lines(sdp, /^m=/gm);
 const candidateLines = (sdp?: string) => lines(sdp, /^a=candidate:/gm);
 
-
 export function closedTransportOutcomes(pc: RTCPeerConnection) {
   type Entry = { transport: { state: string } };
   type Outcomes = Map<string, { reached: Entry[]; unreached: Entry[] }>;
@@ -397,7 +406,7 @@ export type Footprint = Record<string, number>;
  */
 export function leakFootprint(pc: RTCPeerConnection): Footprint {
   const internal = pc as unknown as PeerInternals;
-  const { router, negotiation, sctpManager } = internal;
+  const { router, negotiation, sctpManager, transceiverManager } = internal;
   const transceivers = pc.getTransceivers();
   const held = heldTransports(pc);
   const ice = new Set(
@@ -425,6 +434,10 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     transceivers: transceivers.length,
     dtlsTransports: pc.dtlsTransports.length,
     heldTransports: held.size,
+    "dtls.earlyClientHello": sum(
+      held,
+      (t) => t.earlyClientHelloSnapshot().datagrams,
+    ),
     iceTransports: pc.iceTransports.length,
     // SSRC の経路 (sender / SDP / パケット由来。別 transport の同じ SSRC は別の経路)。
     "router.routes": router.routeEntries.length,
@@ -437,6 +450,7 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
       (r) => r.origin === "learned",
     ).length,
     "router.extIdUriMap": Object.keys(router.extIdUriMap).length,
+    "router.headerExtensions": router.headerExtensions.size,
     // パケットから学習した track の SSRC (RID と、a=ssrc のない m-line の fallback)。
     "receiver.learnedTrackSsrcs": sum(
       transceivers,
@@ -460,14 +474,23 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
         Object.keys(receiver.mediaSsrcByRid).length +
         Object.keys(receiver.repairedMediaByRtx).length +
         Object.keys(receiver.retiredSsrcsByRid).length +
-        (receiver as unknown as { nack: { ssrcs: number[] } }).nack.ssrcs
-          .length,
+        getReceiverNack(receiver).ssrcs.length,
     ),
+    // NACK が覚える番号 (欠落の台帳と、媒体より先に RTX で届いた番号)。SSRC ごとに上限がある。
+    "receiver.nackNumbers": sum(transceivers, ({ receiver }) => {
+      const nack = getReceiverNack(receiver);
+      return sum(
+        nack.ssrcs,
+        (ssrc) => nack.holeCountOf(ssrc) + nack.restoredCountOf(ssrc),
+      );
+    }),
     // NACK 用の送信履歴 (sender ごとに maxPackets / maxBytes / durationMs で上限、stop で破棄)。
     "sender.retransmissionHistory": sum(
       transceivers,
       ({ sender }) => sender.retransmissionHistory.size,
     ),
+    // sender に付いている track の media-source 統計 (どの sender からも外れたら消える)。
+    "sender.mediaSources": transceiverManager.mediaSources.statsIds.size,
     "ice.localGenerations": sum(ice, (t) => t.localGenerations.size),
     "ice.heldCandidateEvents": sum(
       ice,
@@ -551,6 +574,9 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
     "negotiation.emittedCandidates":
       negotiation.resources.emittedCandidates.size,
     "negotiation.trickling": negotiation.resources.trickling.size,
+    "negotiation.newDtlsAssociations":
+      negotiation.resources.newDtlsAssociations.size,
+    "sctp.deferredRemote": sctpManager.deferredRemoteSctp ? 1 : 0,
     "negotiation.heldGatheringEvents": [
       ...negotiation.resources.heldGatheringEvents.values(),
     ].reduce((sum, events) => sum + events.length, 0),
@@ -1241,6 +1267,11 @@ export const BOUNDED_METRICS: Record<
           total + sender.retransmissionHistory.options.maxPackets,
         0,
       ),
+  // NACK の状態は receiver ごとに MAX_NACK_STREAMS 本の SSRC まで、SSRC ごとに欠落
+  // MAX_HOLES 個と、媒体より先に RTX で届いた番号 LOST_SIZE 個まで。周期には媒体の損失が
+  // ないので、上限に達する場面は nackPosition の PBT が確かめる。
+  "receiver.nackNumbers": ({ pc }) =>
+    pc.getTransceivers().length * MAX_NACK_STREAMS * (MAX_HOLES + LOST_SIZE),
   // 周期的な timer (RTCP、consent、SCTP heartbeat) は、流れた traffic と、ICE 再 gather の
   // STUN 問い合わせの timeout (数秒で消える) によって数が揺れる。最初の 2 回の最大に
   // 余裕 (TIMER_SLACK) を足したものを上限にする。残り続ける増加だけを粗く捕まえ、

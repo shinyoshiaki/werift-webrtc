@@ -1,20 +1,16 @@
-import { createCipheriv, createHmac } from "crypto";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
 
-import type { CipherAesBase } from "../cipher";
+import { createHmac } from "crypto";
+
 import { CipherAesCtr } from "../cipher/ctr";
 import { CipherAesGcm } from "../cipher/gcm";
+import type { SrtpAesProvider, SrtpKeyHandle } from "../cipher/provider";
 import {
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
   type SrtpProfile,
 } from "../const";
-
-/** AES-128-ECB single-block encrypt for SRTP KDF (no padding). */
-export function aes128EcbEncrypt(key: Buffer, plaintext: Buffer): Buffer {
-  const cipher = createCipheriv("aes-128-ecb", key, Buffer.alloc(0));
-  cipher.setAutoPadding(false);
-  return Buffer.concat([cipher.update(plaintext), cipher.final()]);
-}
+import { SrtpRolloverCounterOverflowError } from "../error";
 
 export class Context {
   public masterKey: Buffer;
@@ -25,16 +21,36 @@ export class Context {
   srtpSessionKey: Buffer;
   srtpSessionSalt: Buffer;
   srtpSessionAuthTag: Buffer;
+  /**
+   * An HMAC-SHA1 object keyed with `srtpSessionAuthTag`, created with the
+   * context. Kept for compatibility; authentication tags no longer use it.
+   * @deprecated Use {@link Context.generateSrtpAuthTag}.
+   */
   srtpSessionAuth: ReturnType<typeof createHmac>;
+  private srtpAuthKeySource?: Buffer;
+  private srtpAuthKeyHandle?: SrtpKeyHandle;
   srtcpSSRCStates: { [ssrc: number]: SrtcpSSRCState } = {};
   srtcpSessionKey: Buffer;
   srtcpSessionSalt: Buffer;
   srtcpSessionAuthTag: Buffer;
+  /**
+   * An HMAC-SHA1 object keyed with `srtcpSessionAuthTag`, created with the
+   * context. Kept for compatibility; authentication tags no longer use it.
+   * @deprecated SRTCP authentication tags are computed by the cipher.
+   */
   srtcpSessionAuth: ReturnType<typeof createHmac>;
 
-  cipher: CipherAesBase;
+  cipher: CipherAesCtr | CipherAesGcm;
+  /** AES implementation (injected so the context stays Sans-I/O). */
+  protected readonly aes: SrtpAesProvider;
 
-  constructor(masterKey: Buffer, masterSalt: Buffer, profile: SrtpProfile) {
+  constructor(
+    masterKey: Buffer,
+    masterSalt: Buffer,
+    profile: SrtpProfile,
+    aes: SrtpAesProvider,
+  ) {
+    this.aes = aes;
     this.masterKey = masterKey;
     this.masterSalt = masterSalt;
     this.profile = profile;
@@ -66,6 +82,7 @@ export class Context {
           this.srtcpSessionSalt,
           this.srtpSessionAuthTag,
           this.srtcpSessionAuthTag,
+          aes,
         );
         break;
       case ProtectionProfileAeadAes128Gcm:
@@ -74,6 +91,7 @@ export class Context {
           this.srtpSessionSalt,
           this.srtcpSessionKey,
           this.srtcpSessionSalt,
+          aes,
         );
         break;
     }
@@ -100,7 +118,7 @@ export class Context {
     }
 
     sessionKey = Buffer.concat([sessionKey, Buffer.from([0x00, 0x00])]);
-    return aes128EcbEncrypt(this.masterKey, sessionKey);
+    return this.aes.ecbEncryptBlock(this.masterKey, sessionKey);
   }
 
   generateSessionSalt(label: number) {
@@ -122,7 +140,7 @@ export class Context {
       sessionSalt[j] = sessionSalt[j] ^ labelAndIndexOverKdr[i];
     }
     sessionSalt = Buffer.concat([sessionSalt, Buffer.from([0x00, 0x00])]);
-    sessionSalt = aes128EcbEncrypt(this.masterKey, sessionSalt);
+    sessionSalt = this.aes.ecbEncryptBlock(this.masterKey, sessionSalt);
     return sessionSalt.subarray(0, 14);
   }
 
@@ -152,8 +170,8 @@ export class Context {
       sessionAuthTag,
       Buffer.from([0x00, 0x01]),
     ]);
-    firstRun = aes128EcbEncrypt(this.masterKey, firstRun);
-    secondRun = aes128EcbEncrypt(this.masterKey, secondRun);
+    firstRun = this.aes.ecbEncryptBlock(this.masterKey, firstRun);
+    secondRun = this.aes.ecbEncryptBlock(this.masterKey, secondRun);
     return Buffer.concat([firstRun, secondRun.subarray(0, 4)]);
   }
 
@@ -208,8 +226,14 @@ export class Context {
 
   /**
    * Advances the highest accepted index (ROC, s_l) only when the packet is
-   * newer than it. Older packets, duplicates and packets whose ROC was clamped
-   * leave the state unchanged.
+   * newer than it. Older packets and duplicates leave the state unchanged.
+   *
+   * A packet whose ROC was clamped to 0 is newer: no cycle precedes ROC=0, so
+   * it is more than half a cycle ahead in the first one (on receive, the
+   * authentication covers the ROC and proves it). Without advancing, the next
+   * wrap would be estimated as ROC=0 again: a receiver would reject everything
+   * from there on, and a sender would use the same indexes (IVs) twice.
+   * libsrtp advances here too.
    */
   commitPacketIndex(
     sequenceNumber: number,
@@ -225,8 +249,7 @@ export class Context {
     const delta =
       packetIndex(rolloverCounter, sequenceNumber) -
       packetIndex(s.rolloverCounter, s.lastSequenceNumber);
-    // A newer packet is at most half a cycle ahead of the highest index.
-    if (delta > 0 && delta <= HalfSequenceNumberCycle) {
+    if (delta > 0) {
       s.rolloverCounter = rolloverCounter;
       s.lastSequenceNumber = sequenceNumber;
     }
@@ -244,15 +267,19 @@ export class Context {
   }
 
   generateSrtpAuthTag(buf: Buffer, roc: number) {
-    this.srtpSessionAuth = createHmac("sha1", this.srtpSessionAuthTag);
+    if (
+      this.srtpAuthKeyHandle === undefined ||
+      this.srtpAuthKeySource !== this.srtpSessionAuthTag
+    ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtpSessionAuthTag);
+      this.srtpAuthKeySource = this.srtpSessionAuthTag;
+      this.srtpAuthKeyHandle = handle;
+    }
     const rocRaw = Buffer.alloc(4);
     rocRaw.writeUInt32BE(roc);
-
-    return this.srtpSessionAuth
-      .update(buf)
-      .update(rocRaw)
-      .digest()
-      .slice(0, 10);
+    return this.aes.hmacSha1(this.srtpAuthKeyHandle, buf, rocRaw).slice(0, 10);
   }
 
   index(ssrc: number) {
@@ -263,9 +290,16 @@ export class Context {
     return s.srtcpIndex;
   }
 
+  /**
+   * Sets the last used SRTCP index of an SSRC; the next packet takes the one after.
+   * @throws {RangeError} not a 31-bit index
+   */
   setIndex(ssrc: number, index: number) {
+    if (!Number.isInteger(index) || index < 0 || index > maxSrtcpIndex) {
+      throw new RangeError("the SRTCP index must be an integer of 31 bits");
+    }
     const s = this.getSrtcpSsrcState(ssrc);
-    s.srtcpIndex = index % 0x7fffffff;
+    s.srtcpIndex = index;
   }
 }
 
@@ -284,14 +318,8 @@ export type SrtcpSSRCState = {
   ssrc: number;
 };
 
-export class SrtpRolloverCounterOverflowError extends Error {
-  constructor(ssrc: number) {
-    super(
-      `SRTP rollover counter exhausted for ssrc ${ssrc}, re-keying required`,
-    );
-    this.name = "SrtpRolloverCounterOverflowError";
-  }
-}
+/** The SRTCP index has 31 bits (RFC 3711 §3.4). */
+export const maxSrtcpIndex = 0x7fffffff;
 
 const SequenceNumberCycle = 0x10000;
 const HalfSequenceNumberCycle = 0x8000;

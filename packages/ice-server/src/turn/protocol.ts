@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { randomBytes, randomUUID } from "crypto";
 
 import type { Address } from "../../../common/src";
@@ -213,7 +215,12 @@ export class TurnServerProtocol {
   private readonly channelLifetime: number;
   private readonly nonceLifetime: number;
   private readonly maxAllocations: number;
-  private readonly getPassword: (
+  /**
+   * `options.getPassword` as given. Called with an optional call so that the
+   * scriptc `--lib` build lowers it (a direct call of a callback field is
+   * SC4005 there); unset means no password, as before.
+   */
+  private readonly getPassword?: (
     username: string,
     realm: string,
   ) => string | undefined;
@@ -238,7 +245,7 @@ export class TurnServerProtocol {
     this.channelLifetime = options.channelLifetime ?? DEFAULT_CHANNEL_LIFETIME;
     this.nonceLifetime = options.nonceLifetime ?? DEFAULT_NONCE_LIFETIME;
     this.maxAllocations = options.maxAllocations ?? DEFAULT_MAX_ALLOCATIONS;
-    this.getPassword = options.getPassword ?? (() => undefined);
+    this.getPassword = options.getPassword;
     this.nowProvider = options.now;
     const passwordAlgorithms = options.passwordAlgorithms ?? [
       PasswordAlgorithm.SHA256,
@@ -1013,7 +1020,7 @@ export class TurnServerProtocol {
 
     const password =
       username && realm === this.realm
-        ? this.getPassword(username, this.realm)
+        ? this.getPassword?.(username, this.realm)
         : undefined;
     if (!username || !password) {
       return { response: this.challengeResponse(message, 401) };
@@ -1066,7 +1073,8 @@ export class TurnServerProtocol {
       return PasswordAlgorithm.MD5;
     }
     if (echoed === undefined || selected === undefined) return undefined;
-    if (!echoed.equals(offered)) return undefined;
+    // Buffer.equals has no scriptc lowering; Buffer.compare does (same result)
+    if (Buffer.compare(echoed, offered) !== 0) return undefined;
     const entry = parsePasswordAlgorithm(selected);
     if (!entry) return undefined;
     const algorithm = supportedPasswordAlgorithmOf(entry);

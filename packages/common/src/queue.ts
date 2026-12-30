@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * FIFO queue with amortized O(1) `shift()`.
  *
@@ -7,14 +9,24 @@
  * consumed prefix lazily, so indexed access (`at`) stays O(1).
  */
 export class FifoQueue<T> implements Iterable<T> {
-  private items: T[] = [];
+  /**
+   * Removed slots before `head` are `undefined`, so a removed element is not
+   * kept alive. The slot type says so: scriptc traps (SC4013) at run time when
+   * `undefined as T` is stored in a slot whose element is a class.
+   */
+  private items: (T | undefined)[] = [];
   private head = 0;
   /** Total number of elements removed from the front (for stable iteration). */
   private removed = 0;
 
-  constructor(items?: Iterable<T>) {
+  /**
+   * @param items initial elements (copied). An array rather than any
+   *   `Iterable`: iterating a generic iterable is not buildable with the
+   *   Sans-I/O scriptc `--lib` build.
+   */
+  constructor(items?: readonly T[]) {
     if (items) {
-      for (const item of items) this.items.push(item);
+      for (let i = 0; i < items.length; i++) this.items.push(items[i]);
     }
   }
 
@@ -31,7 +43,7 @@ export class FifoQueue<T> implements Iterable<T> {
   shift(): T | undefined {
     if (this.head >= this.items.length) return undefined;
     const item = this.items[this.head];
-    this.items[this.head] = undefined as T;
+    this.items[this.head] = undefined;
     this.head++;
     this.removed++;
     this.compact();
@@ -70,7 +82,7 @@ export class FifoQueue<T> implements Iterable<T> {
 
   findIndex(predicate: (item: T, index: number) => boolean) {
     for (let i = this.head; i < this.items.length; i++) {
-      if (predicate(this.items[i], i - this.head)) return i - this.head;
+      if (predicate(this.items[i] as T, i - this.head)) return i - this.head;
     }
     return -1;
   }
@@ -79,7 +91,7 @@ export class FifoQueue<T> implements Iterable<T> {
   filter(predicate: (item: T, index: number) => boolean) {
     const queue = new FifoQueue<T>();
     for (let i = this.head; i < this.items.length; i++) {
-      const item = this.items[i];
+      const item = this.items[i] as T;
       if (predicate(item, i - this.head)) queue.items.push(item);
     }
     return queue;
@@ -87,7 +99,7 @@ export class FifoQueue<T> implements Iterable<T> {
 
   forEach(callback: (item: T, index: number) => void) {
     for (let i = this.head; i < this.items.length; i++) {
-      callback(this.items[i], i - this.head);
+      callback(this.items[i] as T, i - this.head);
     }
   }
 
@@ -97,7 +109,7 @@ export class FifoQueue<T> implements Iterable<T> {
   }
 
   toArray(): T[] {
-    return this.items.slice(this.head);
+    return this.items.slice(this.head) as T[];
   }
 
   /**
@@ -105,14 +117,29 @@ export class FifoQueue<T> implements Iterable<T> {
    * across an `await`): elements removed meanwhile are skipped and iteration
    * continues with the current front instead of jumping over live elements.
    */
-  *[Symbol.iterator](): Iterator<T> {
-    let position = this.removed;
-    while (true) {
-      const index = Math.max(0, position - this.removed);
-      if (index >= this.length) return;
-      position = this.removed + index + 1;
-      yield this.items[this.head + index];
-    }
+  [Symbol.iterator]() {
+    // Not a generator: scriptc --lib (Sans-I/O build) cannot lower generators.
+    // Like a generator, the position is taken at the first next() (so
+    // elements unshifted before iteration starts are visited), and the
+    // iterator stays done once it reached the end.
+    let started = false;
+    let position = 0;
+    let finished = false;
+    return {
+      next: (): IteratorResult<T, undefined> => {
+        if (!started) {
+          started = true;
+          position = this.removed;
+        }
+        const index = Math.max(0, position - this.removed);
+        if (finished || index >= this.length) {
+          finished = true;
+          return { value: undefined, done: true };
+        }
+        position = this.removed + index + 1;
+        return { value: this.items[this.head + index] as T, done: false };
+      },
+    };
   }
 
   private reset() {

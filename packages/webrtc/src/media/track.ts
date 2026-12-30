@@ -1,5 +1,4 @@
 import { randomUUID } from "crypto";
-import { OverconstrainedError } from "../errors";
 import { Event } from "../imports/common";
 import {
   type Extensions,
@@ -7,9 +6,11 @@ import {
   type RtpHeader,
   RtpPacket,
 } from "../imports/rtp";
+import { OverconstrainedError } from "../overconstrainedError";
 import type { Kind } from "../types/domain";
 import { DomEventTarget } from "./domEventTarget";
 import type { RTCRtpCodecParameters } from "./parameters";
+import type { SendRtpOptions } from "./rtpSender";
 import {
   constraintFitnessDistance,
   findFailedRequiredConstraint,
@@ -73,6 +74,13 @@ export type RtpReceivePacketType =
 
 export type RtpReceiveInfo = {
   type: RtpReceivePacketType;
+  /**
+   * What the header extension IDs of the packet mean: the ID → URI list
+   * negotiated at delivery for the m-line that received it. Pass it to `RTCRtpSender.sendRtp()`
+   * as `sourceHeaderExtensions` when forwarding the packet. Unset for a packet
+   * that was not received from a connection.
+   */
+  headerExtensions?: readonly { id: number; uri: string }[];
 };
 
 /** Options of {@link MediaStreamTrack.notifySourceChanged}. */
@@ -134,11 +142,23 @@ class TrackBroadcastSource {
     this.upstreamStops.add(once);
   }
 
-  deliverRtp(packet: RtpPacket, extensions?: Extensions) {
-    const live = [...this.tracks].filter((track) => !track.stopped);
-    for (const track of live) {
-      track.applyIncomingRtp(packet.clone(), extensions);
+  /** Takes over `packet`: the caller must not use it afterwards. */
+  deliverRtp(
+    packet: RtpPacket,
+    extensions?: Extensions,
+    info?: RtpReceiveInfo,
+  ) {
+    if (this.tracks.size === 1) {
+      const [track] = this.tracks;
+      track.applyIncomingRtp(packet, extensions, info);
+      return;
     }
+    const live = [...this.tracks].filter((track) => !track.stopped);
+    // `packet` is the caller's own copy, so the last track takes it as is.
+    live.forEach((track, i) => {
+      const own = i === live.length - 1 ? packet : packet.clone();
+      track.applyIncomingRtp(own, extensions, info);
+    });
   }
 
   deliverRtcp(packet: RtcpPacket) {
@@ -196,7 +216,13 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
   remote = false;
   label: string;
   kind!: K;
-  /** Track ID. Defaults to {@link uuid} when not given to the constructor. */
+  /**
+   * Track ID, decided when the track is created. Defaults to {@link uuid} when
+   * not given to the constructor. Attaching the track to an `RTCRtpSender`
+   * does not change it; `trackIdentifier` in stats is this value. The track ID
+   * a sender writes in SDP (`a=msid`) is `RTCRtpSender.trackId`.
+   * @see tests/integrate/getStats.test.ts "addTrack, addTransceiver and replaceTrack keep the id of the track"
+   */
   id!: string;
   /**mediaSsrc */
   ssrc?: number;
@@ -428,7 +454,14 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
     this.appliedConstraints = structuredClone(constraints);
   }
 
-  writeRtp = (rtp: RtpPacket | Buffer) => {
+  /**
+   * Send a packet with the senders of this track.
+   * `options.sourceHeaderExtensions` is that of `RTCRtpSender.sendRtp()`: pass
+   * `info.headerExtensions` of the {@link onReceiveRtp} the packet came from
+   * to have its header extensions sent under each sender's own IDs.
+   * @see tests/media/headerExtensionForwarding.test.ts
+   */
+  writeRtp = (rtp: RtpPacket | Buffer, options?: SendRtpOptions) => {
     if (this.remote) {
       throw new Error("this is remoteTrack");
     }
@@ -438,7 +471,15 @@ export class MediaStreamTrack<K extends Kind = Kind> extends DomEventTarget {
       : rtp.clone();
     packet.header.payloadType =
       this.codec?.payloadType ?? packet.header.payloadType;
-    this.broadcastSource.deliverRtp(packet);
+    const headerExtensions = options?.sourceHeaderExtensions;
+    this.broadcastSource.deliverRtp(
+      packet,
+      undefined,
+      headerExtensions && {
+        type: RtpReceivePacketType.media,
+        headerExtensions,
+      },
+    );
   };
 
   writeRtcp = (rtcp: RtcpPacket) => {

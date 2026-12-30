@@ -253,8 +253,8 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
   }
 
   /**
-   * Internal: W3C webrtc-pc 4.4.1.6 step 2.2.6, no stream ID could be
-   * generated: `closed`, then `error` and `close`, each listener isolated.
+   * Internal: `closed`, then `error` and `close`, each listener isolated.
+   * @see tests/datachannel/peerAbort.test.ts "the peer's pc.close() fires error (sctp-failure) before close on every channel"
    * @see tests/issue/815.test.ts "a channel waiting for an ID closes with OperationError when none is left"
    * @see tests/issue/815.test.ts "close still fires when error listeners throw"
    * @see tests/issue/815.test.ts "every error subscriber is notified even if one throws"
@@ -266,11 +266,14 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     this.stateChange.executeIsolated(onError, "closed");
     this.stateChanged.executeIsolated(onError, "closed");
     this.error.executeIsolated((e) => log("error subscriber failed", e), error);
-    notifySafely(log, "onerror", () => this.onerror?.({ error }));
+    const errorEvent = new RTCErrorEvent("error", { error });
+    notifySafely(log, "onerror", () => this.onerror?.(errorEvent));
     // Test: tests/issue/815.test.ts "a channel failing for lack of an ID without any listener throws nothing"
-    this.emitIsolated((e) => log("error listener failed", e), "error", {
-      error,
-    });
+    this.emitIsolated(
+      (e) => log("error listener failed", e),
+      "error",
+      errorEvent,
+    );
     this.fireEvent("close", (e) => log("close listener failed", e));
     log("failed", error.message);
   }
@@ -285,15 +288,39 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     state: DCState,
     { notifyClosing = true }: { notifyClosing?: boolean } = {},
   ) {
+    this.transitionReadyState(state, notifyClosing, false);
+  }
+
+  /**
+   * Opens a channel the peer announced and queues its open event as a task.
+   * @internal
+   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
+   */
+  setReadyStateFromRemote() {
+    this.transitionReadyState("open", true, true);
+  }
+
+  private transitionReadyState(
+    state: DCState,
+    notifyClosing: boolean,
+    queueOpenEvent: boolean,
+  ) {
     if (state !== this.readyState) {
       this.readyState = state;
       const onError = (e: unknown) => log("state listener failed", state, e);
+      if (state !== "open") this.cancelQueuedOpenEvent();
       this.stateChange.executeIsolated(onError, state);
       this.stateChanged.executeIsolated(onError, state);
 
       switch (state) {
         case "open":
-          this.fireEvent("open", onError);
+          if (queueOpenEvent) {
+            this.queuedOpenEvent = setImmediate(() =>
+              this.flushQueuedOpenEvent(),
+            );
+          } else {
+            this.fireEvent("open", onError);
+          }
           break;
         case "closed":
           this.fireEvent("close", onError);
@@ -306,6 +333,26 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
       }
       log("change state", state);
     }
+  }
+
+  private queuedOpenEvent?: ReturnType<typeof setImmediate>;
+
+  /**
+   * Fires the queued open event now (before a message for the channel).
+   * @internal
+   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
+   */
+  flushQueuedOpenEvent() {
+    if (!this.queuedOpenEvent) return;
+    this.cancelQueuedOpenEvent();
+    if (this.readyState !== "open") return;
+    this.fireEvent("open", (e) => log("open listener failed", e));
+  }
+
+  private cancelQueuedOpenEvent() {
+    if (!this.queuedOpenEvent) return;
+    clearImmediate(this.queuedOpenEvent);
+    this.queuedOpenEvent = undefined;
   }
 
   /**
@@ -330,10 +377,19 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     this._bufferedAmount += amount;
     if (crossesThreshold && (notifyClosed || this.readyState !== "closed")) {
       // Test: tests/issue/815.notification.test.ts "bufferedamountlow: later listeners run and sending continues"
-      const onError = (e: unknown) =>
-        log("bufferedamountlow listener failed", e);
-      this.bufferedAmountLow.executeIsolated(onError);
-      this.fireEvent("bufferedamountlow", onError);
+      if (this.bufferedAmountLow.hasSubscribers) {
+        const onError = (e: unknown) =>
+          log("bufferedamountlow listener failed", e);
+        this.bufferedAmountLow.executeIsolated(onError);
+        this.fireEvent("bufferedamountlow", onError);
+      } else if (
+        this.onbufferedamountlow !== undefined ||
+        this.listenerCount("bufferedamountlow") > 0
+      ) {
+        this.fireEvent("bufferedamountlow", (e) =>
+          log("bufferedamountlow listener failed", e),
+        );
+      }
     }
   }
 
@@ -345,29 +401,43 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     type: "open" | "close" | "closing" | "bufferedamountlow",
     onError: (error: unknown) => void,
   ) {
-    const event = new globalThis.Event(type);
     const name = `on${type}` as const;
+    const handler = this[name] as EventHandler<globalThis.Event> | undefined;
+    if (handler === undefined && this.listenerCount(type) === 0) {
+      return;
+    }
+    const event = new globalThis.Event(type);
     // Not dispatched through a DOM EventTarget, so `bufferedamountlow` points
     // target / currentTarget at this channel itself.
-    const setEventProperty = (
-      key: "target" | "currentTarget",
-      value: this | null,
-    ) =>
-      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
-      Object.defineProperty(event, key, {
-        configurable: true,
-        enumerable: true,
-        value,
-      });
     const hasTarget = type === "bufferedamountlow";
     if (hasTarget) {
-      setEventProperty("target", this);
-      setEventProperty("currentTarget", this);
+      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
+      Object.defineProperty(event, "target", {
+        configurable: true,
+        enumerable: true,
+        value: this,
+      });
+      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
+      Object.defineProperty(event, "currentTarget", {
+        configurable: true,
+        enumerable: true,
+        value: this,
+      });
     }
-    notifySafely(log, name, () => this[name]?.(event));
+    // Called as a method, like `this[name]?.(event)`: a plain-function
+    // handler sees the channel as `this` (DOM event handler semantics).
+    // Test: tests/datachannel/bufferedAmount.test.ts "plain-function onopen / onclosing / onclose / onbufferedamountlow handlers are called with the channel as this"
+    notifySafely(log, name, () => handler?.call(this, event));
     this.emitIsolated(onError, type, event);
     // DOM: currentTarget is null once dispatch has finished.
-    if (hasTarget) setEventProperty("currentTarget", null);
+    if (hasTarget) {
+      // Allowed monkey-patch (root AGENTS.md): DOM Event target / currentTarget.
+      Object.defineProperty(event, "currentTarget", {
+        configurable: true,
+        enumerable: true,
+        value: null,
+      });
+    }
   }
 
   /**
@@ -429,6 +499,18 @@ export interface MessageEvent {
   data: RTCDataChannelMessageData;
 }
 
-export interface RTCErrorEvent {
-  error: any;
+/**
+ * The `error` event of {@link RTCDataChannel} (W3C `RTCErrorEvent`).
+ * @see tests/datachannel/peerAbort.test.ts "the peer's pc.close() fires error (sctp-failure) before close on every channel"
+ */
+export class RTCErrorEvent extends globalThis.Event {
+  readonly error: any;
+
+  constructor(type: string, init: { error: any }) {
+    super(type);
+    if (init?.error == undefined) {
+      throw new TypeError("RTCErrorEvent: error is required");
+    }
+    this.error = init.error;
+  }
 }

@@ -1,7 +1,7 @@
 import type { Candidate } from "../candidate";
 import type { Address, Event } from "../imports/common";
 import type { MessageIntegrityMode } from "../stun/const";
-import type { Message } from "../stun/message";
+import type { Message, StunIntegrityKey } from "../stun/message";
 
 /**
  * Options for a STUN transaction / Protocol.request.
@@ -13,10 +13,18 @@ export interface TransactionRequestOptions {
   retransmissions?: number;
   /**
    * Initial response wait deadline in milliseconds.
-   * Doubled after each retransmission when retransmissions > 0.
-   * Defaults to RETRY_RTO when omitted.
+   * Doubled after each retransmission when retransmissions > 0. Defaults to
+   * RETRY_RTO when omitted. With `retransmitInterval` it is the deadline of
+   * the whole transaction instead.
    */
   responseTimeout?: number;
+  /**
+   * Resend the request at this fixed interval (milliseconds) until
+   * `responseTimeout` passed since the first send, instead of
+   * `retransmissions` times with a doubling wait. Used by the nominations of
+   * UDP pairs (`IceOptions.connectivityCheckTiming`).
+   */
+  retransmitInterval?: number;
   /** Called for each wire send (attempt 0 is the initial transmission). */
   onRequestSent?: (attempt: number) => void;
   /** Abort the outstanding transaction (e.g. consent lifecycle teardown). */
@@ -35,6 +43,13 @@ export interface TransactionRequestOptions {
    * complete the transaction.
    */
   integrityKey?: Buffer;
+  /**
+   * The HMAC key of `integrityKey` prepared once (the ICE agent's per-password
+   * cache), so signing and verifying do not prepare it for every request.
+   * Used only when its bytes equal `integrityKey`; otherwise ignored.
+   * @internal
+   */
+  preparedIntegrityKey?: StunIntegrityKey;
   /**
    * Integrity attributes a request signed with `integrityKey` carries.
    * Defaults to `"sha1"` (MESSAGE-INTEGRITY only). Responses are accepted

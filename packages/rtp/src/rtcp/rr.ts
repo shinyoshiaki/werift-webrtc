@@ -1,4 +1,6 @@
-import { bufferReader, bufferWriter } from "../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { bufferReader, bufferWriter } from "../../../common/src/sansio";
 import { RtcpHeader } from "./header";
 
 export class RtcpRrPacket {
@@ -8,7 +10,12 @@ export class RtcpRrPacket {
   readonly type = RtcpRrPacket.type;
 
   constructor(props: Partial<RtcpRrPacket> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("reports")) this.reports = props.reports!;
+    if (keys.includes("type")) this.type = props.type!;
   }
 
   serialize() {
@@ -37,9 +44,17 @@ export class RtcpRrPacket {
   }
 }
 
+/** The cumulative number of packets lost is a signed 24-bit field. */
+const MIN_PACKETS_LOST = -0x800000;
+const MAX_PACKETS_LOST = 0x7fffff;
+
 export class RtcpReceiverInfo {
   ssrc!: number;
   fractionLost!: number;
+  /**
+   * Cumulative number of packets lost; negative when duplicates outnumber the
+   * losses. Limited to the signed 24-bit range on the wire (RFC 3550 A.3).
+   */
   packetsLost!: number;
   highestSequence!: number;
   jitter!: number;
@@ -49,7 +64,17 @@ export class RtcpReceiverInfo {
   dlsr!: number;
 
   constructor(props: Partial<RtcpReceiverInfo> = {}) {
-    Object.assign(this, props);
+    const keys = Object.keys(props);
+    // Declared fields only (scriptc --lib cannot lower Object.assign);
+    // `Object.keys` keeps Object.assign's own enumerable handling (including explicit `undefined`).
+    if (keys.includes("ssrc")) this.ssrc = props.ssrc!;
+    if (keys.includes("fractionLost")) this.fractionLost = props.fractionLost!;
+    if (keys.includes("packetsLost")) this.packetsLost = props.packetsLost!;
+    if (keys.includes("highestSequence"))
+      this.highestSequence = props.highestSequence!;
+    if (keys.includes("jitter")) this.jitter = props.jitter!;
+    if (keys.includes("lsr")) this.lsr = props.lsr!;
+    if (keys.includes("dlsr")) this.dlsr = props.dlsr!;
   }
 
   toJSON() {
@@ -65,12 +90,16 @@ export class RtcpReceiverInfo {
   }
 
   serialize() {
+    const packetsLost = Math.min(
+      Math.max(this.packetsLost, MIN_PACKETS_LOST),
+      MAX_PACKETS_LOST,
+    );
     return bufferWriter(
       [4, 1, 3, 4, 4, 4, 4],
       [
         this.ssrc,
         this.fractionLost,
-        this.packetsLost,
+        packetsLost < 0 ? packetsLost + 0x1000000 : packetsLost,
         this.highestSequence,
         this.jitter,
         this.lsr,
@@ -93,7 +122,8 @@ export class RtcpReceiverInfo {
     return new RtcpReceiverInfo({
       ssrc,
       fractionLost,
-      packetsLost,
+      packetsLost:
+        packetsLost > MAX_PACKETS_LOST ? packetsLost - 0x1000000 : packetsLost,
       highestSequence,
       jitter,
       lsr,

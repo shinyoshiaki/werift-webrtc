@@ -290,14 +290,21 @@ export class SelectionReplacement {
    */
   controlledDataReceived(protocol: Protocol, addr: Address) {
     const selected = this.host.selected();
-    const sameAddress = (pair: CandidatePair) =>
-      pair.protocol === protocol &&
-      pair.remoteAddr[0] === addr[0] &&
-      pair.remoteAddr[1] === addr[1];
-    const pair =
-      selected && sameAddress(selected)
-        ? selected
-        : this.host.checkList().find(sameAddress);
+    let pair: CandidatePair | undefined;
+    if (
+      selected &&
+      selected.protocol === protocol &&
+      selected.hasRemoteAddr(addr)
+    ) {
+      pair = selected;
+    } else {
+      for (const candidate of this.host.checkList()) {
+        if (candidate.protocol === protocol && candidate.hasRemoteAddr(addr)) {
+          pair = candidate;
+          break;
+        }
+      }
+    }
     if (!pair) return;
     this.lastData.set(pair, ++this.dataSequence);
     if (
@@ -391,7 +398,7 @@ export class SelectionReplacement {
 
   abort() {
     const inFlight = this.inFlight;
-    inFlight?.abort.abort();
+    inFlight?.abort.abort("cancelled");
     this.inFlight = undefined;
     if (inFlight) this.host.nominationEnded?.(inFlight.pair);
   }
@@ -446,6 +453,11 @@ export class SelectionReplacement {
   /** A nominating check of `evaluate` is in flight. */
   get nominating() {
     return this.inFlight !== undefined;
+  }
+
+  /** The pair of the nominating check in flight. */
+  get nominatingPair() {
+    return this.inFlight?.pair;
   }
 
   /** The next NOMINATION value (renomination); it only increases. */

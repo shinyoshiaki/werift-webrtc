@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import * as tls from "node:tls";
-import { setTimeout } from "timers/promises";
+import { setTimeout as sleep } from "timers/promises";
 
 import {
   encodePasswordAlgorithm,
@@ -41,12 +41,11 @@ import {
   isUnauthenticatedChallenge,
   resolveRequestAddress,
   Transaction,
+  transactionIntegrityKey,
 } from "../stun/transaction";
 import type { Protocol, TransactionRequestOptions } from "../types/model";
-import {
-  credentialRetryDecisionOf,
-  type PasswordAlgorithmNegotiation,
-} from "./credential";
+import type { PasswordAlgorithmNegotiation } from "./credential";
+import { credentialRetryDecisionOf } from "./credentialMessage";
 import {
   decodeChannelData,
   encodeChannelData,
@@ -62,6 +61,12 @@ const DEFAULT_ALLOCATION_LIFETIME = 600;
 const UDP_TRANSPORT = 0x11000000;
 /** 300 (Try Alternate) redirects followed for one Allocate before giving up. */
 const DEFAULT_MAX_ALLOCATE_REDIRECTS = 3;
+/**
+ * How long `TurnProtocol.close()` waits for the server to delete the
+ * allocation, a 438 (Stale Nonce) retry included. With the 50 ms RTO an
+ * unanswered request is sent 4 times (at 0 / 50 / 150 / 350 ms).
+ */
+const ALLOCATION_RELEASE_TIMEOUT_MS = 500;
 
 export {
   TurnRedirectError,
@@ -153,8 +158,8 @@ export class StunOverTurnProtocol implements Protocol {
       ) {
         const transaction = this.turn.transactions[message.transactionIdHex];
         if (transaction) {
-          const verified = transaction.integrityKey
-            ? parseMessage(data, transaction.integrityKey)
+          const verified = transaction.verifyKey
+            ? parseMessage(data, transaction.verifyKey)
             : message;
           if (!verified) {
             log("STUN over TURN response failed MESSAGE-INTEGRITY check");
@@ -187,7 +192,13 @@ export class StunOverTurnProtocol implements Protocol {
       onRequestSent,
     );
     if (integrityKey) {
-      request.addIntegrity(integrityKey, options.integrityAlgorithm);
+      request.addIntegrity(
+        transactionIntegrityKey({
+          integrityKey,
+          preparedIntegrityKey: options.preparedIntegrityKey,
+        })!,
+        options.integrityAlgorithm,
+      );
       request.addFingerprint();
     }
 
@@ -263,6 +274,19 @@ export class TurnProtocol implements Protocol {
   readonly onAllocationLost = new Event<[Error]>();
   /** The allocation succeeded and is not lost yet (see `onAllocationLost`). */
   private allocated = false;
+  /**
+   * Until when (Unix ms) the server may still hold the allocation; undefined
+   * once it is known to be gone. Unlike `allocated`, a Refresh that timed out
+   * or a routing error keeps it: `close()` still has to delete the allocation.
+   */
+  private allocationExpiresAt?: number;
+  /**
+   * The Refresh with LIFETIME 0 `close()` is waiting for: the only request
+   * that is sent, and whose response is processed, once `closed` is set.
+   */
+  private releaseRequest?: Message;
+  /** The first `close()`, which every later call shares. */
+  private closing?: Promise<void>;
   /** Why the connection to the server closed by itself (see `transportLost`). */
   private lostTransportError?: Error;
   private readonly dataConfirmation = new DataSendConfirmation();
@@ -280,7 +304,7 @@ export class TurnProtocol implements Protocol {
   mappedAddress!: Address;
   localCandidate!: Candidate;
   transactions: { [hexId: string]: Transaction } = {};
-  /** close() ran: no new transaction starts. */
+  /** close() ran: no new transaction starts, except `releaseRequest`. */
   private closed = false;
   private refreshHandle?: Cancelable<void>;
   private channelNumber = 0x4000;
@@ -361,7 +385,13 @@ export class TurnProtocol implements Protocol {
     // close() ran while the response was in flight: no refresh starts.
     if (this.closed) throw new TransactionCancelled();
     this.allocated = true;
+    this.allocationRenewed(exp);
     this.refresh(exp);
+  }
+
+  /** The server keeps the allocation for `lifetime` seconds from now. */
+  private allocationRenewed(lifetime: number | undefined) {
+    this.allocationExpiresAt = Date.now() + (lifetime ?? this.lifetime) * 1000;
   }
 
   /**
@@ -371,8 +401,10 @@ export class TurnProtocol implements Protocol {
    * requests fail at once.
    */
   private transportLost(error: Error) {
-    if (this.closed || this.lostTransportError) return;
+    if (this.lostTransportError) return;
     this.lostTransportError = error;
+    // The server deletes the allocation of a closed TCP/TLS connection.
+    this.allocationExpiresAt = undefined;
     this.refreshHandle?.resolve?.();
     for (const transaction of Object.values(this.transactions)) {
       transaction.fail(error);
@@ -384,13 +416,20 @@ export class TurnProtocol implements Protocol {
    * Throws why no new transaction can start: the connection to the server is
    * lost, or `close()` ran. Call it right before registering a transaction,
    * with no `await` in between: `transportLost()` and `close()` only end the
-   * transactions registered by then.
+   * transactions registered by then. After `close()` only the request that
+   * deletes the allocation may still start.
    *
    * @internal
    */
-  assertUsable() {
+  assertUsable(request?: Message) {
     if (this.lostTransportError) throw this.lostTransportError;
-    if (this.closed) throw new TransactionCancelled();
+    if (this.closed && !this.isReleaseRequest(request)) {
+      throw new TransactionCancelled();
+    }
+  }
+
+  private isReleaseRequest(request: Message | undefined) {
+    return request !== undefined && request === this.releaseRequest;
   }
 
   /** See `onAllocationLost`. */
@@ -528,8 +567,14 @@ export class TurnProtocol implements Protocol {
     const addr = decoded && this.addrByChannel[decoded.channelNumber];
 
     if (addr && decoded) {
-      this.onData.execute(decoded.data, addr);
+      this.deliver(decoded.data, addr);
     }
+  }
+
+  /** Report relayed data; none after `close()`, though the socket may still be open. */
+  private deliver(data: Buffer, addr: Address) {
+    if (this.closed) return;
+    this.onData.execute(data, addr);
   }
 
   private handleSTUNMessage(data: Buffer, addr: Address) {
@@ -548,14 +593,14 @@ export class TurnProtocol implements Protocol {
           this.handleResponse(transaction, message, data, addr);
         }
       } else if (message.messageClass === classes.REQUEST) {
-        this.onData.execute(data, addr);
+        this.deliver(data, addr);
       }
 
       if (message.getAttributeValue("DATA")) {
         const buf: Buffer = message.getAttributeValue("DATA");
         const peerAddress =
           message.getAttributeValue("XOR-PEER-ADDRESS") ?? addr;
-        this.onData.execute(buf, peerAddress);
+        this.deliver(buf, peerAddress);
       }
     } catch (error) {
       log("parse error", data.toString());
@@ -576,7 +621,7 @@ export class TurnProtocol implements Protocol {
     data: Buffer,
     addr: Address,
   ) {
-    if (!transaction.integrityKey) {
+    if (!transaction.verifyKey) {
       transaction.responseReceived(message, addr);
       return;
     }
@@ -584,7 +629,7 @@ export class TurnProtocol implements Protocol {
       transaction.challengeReceived(message, addr);
       return;
     }
-    const verified = parseMessage(data, transaction.integrityKey);
+    const verified = parseMessage(data, transaction.verifyKey);
     if (verified) {
       transaction.responseReceived(verified, addr);
       return;
@@ -625,10 +670,15 @@ export class TurnProtocol implements Protocol {
     data: Buffer,
     addr: Address,
     options?: TransportSendOptions,
+    request?: Message,
   ) {
+    const releasing = this.isReleaseRequest(request);
     if (this.transport.closed) {
+      if (releasing) throw new Error("transport closed");
       return;
     }
+    // close() waits for the allocation's deletion with the socket still open.
+    if (this.closed && !releasing) return;
 
     const stream = isStreamTransport(this.transport);
     try {
@@ -642,7 +692,8 @@ export class TurnProtocol implements Protocol {
       if (isPathBrokenSendError(error)) this.allocationLost(error);
       // A datagram to an IP address reported no error before `confirm`
       // (the callers do not expect one); the others still reject.
-      if (!stream && isIP(addr[0]) !== 0) {
+      // `close()` does: it stops waiting when the deletion cannot be sent.
+      if (!releasing && !stream && isIP(addr[0]) !== 0) {
         log("send failed", addr, error);
         return;
       }
@@ -673,7 +724,7 @@ export class TurnProtocol implements Protocol {
         const delay = (5 / 6) * exp * 1000;
         log("refresh delay", delay, { exp });
         try {
-          await setTimeout(delay, undefined, { signal: abort.signal });
+          await sleep(delay, undefined, { signal: abort.signal });
         } catch (error) {
           if (abort.signal.aborted) {
             return;
@@ -695,15 +746,17 @@ export class TurnProtocol implements Protocol {
             abort.signal,
           );
           exp = message.getAttributeValue("LIFETIME");
+          this.allocationRenewed(exp);
           log("refresh", { exp });
         } catch (error) {
           if (abort.signal.aborted) {
             return;
           }
           log("refresh error", error);
-          // RFC 8656 §7: a Refresh that failed (an error response such as
+          // RFC 8656 §8: a Refresh that failed (an error response such as
           // 437 Allocation Mismatch, or no response) leaves no allocation
-          // to rely on.
+          // to rely on. Only 437 says that the server has none.
+          if (isAllocationMismatch(error)) this.allocationExpiresAt = undefined;
           this.allocationLost(
             error instanceof Error ? error : new Error(String(error)),
           );
@@ -776,12 +829,13 @@ export class TurnProtocol implements Protocol {
     // Prefer the TURN session integrity key for response verification.
     const resolvedAddr = await this.resolveRequestTarget(addr);
     // close() or a connection loss during the lookup: no transaction starts.
-    this.assertUsable();
+    this.assertUsable(request);
     const options = buildTransactionOptions(
       signing.integrityKey,
       retransmissionsOrOptions,
       onRequestSent,
     );
+    if (this.isReleaseRequest(request)) options.failOnSendError = true;
     const transaction = new Transaction(request, resolvedAddr, this, options);
     this.transactions[request.transactionIdHex] = transaction;
 
@@ -1131,25 +1185,75 @@ export class TurnProtocol implements Protocol {
   }
 
   async sendStun(message: Message, addr: Address) {
-    await this.send(message.bytes, addr, { confirm: true });
+    await this.send(message.bytes, addr, { confirm: true }, message);
   }
 
   /**
-   * Release the client: its transactions, refresh timer and socket. Known
-   * constraint (as in develop): the allocation is not deleted on the server
-   * (no Refresh with lifetime 0), so the server keeps it until its lifetime
-   * ends.
+   * Release the client. Its transactions, refresh timer and data end at once.
+   * An allocation the server may still hold is then deleted with a Refresh of
+   * LIFETIME 0 (RFC 8656 §8.1), so the same 5-tuple can allocate again, and
+   * the socket closes when the server answered, the request could not be
+   * sent, or after 500 ms at most. The deletion is best effort: its failure
+   * does not reject. Every call shares the first one's completion.
+   *
+   * Known constraint: an allocation whose Allocate response was not processed
+   * before `close()` is not deleted; the server keeps it until it expires.
    */
-  async close() {
-    if (this.closed) return;
+  close(): Promise<void> {
+    this.closing ??= this.shutdown();
+    return this.closing;
+  }
+
+  private async shutdown() {
     this.closed = true;
     // An allocation, refresh or ChannelBind still waiting settles now.
     for (const transaction of Object.values(this.transactions)) {
       transaction.cancel();
     }
     this.refreshHandle?.resolve?.();
-    await this.transport.close();
-    this.onAllocationLost.complete();
+    try {
+      if (
+        this.allocationExpiresAt !== undefined &&
+        Date.now() < this.allocationExpiresAt &&
+        !this.transport.closed
+      ) {
+        await this.releaseAllocation();
+      }
+    } finally {
+      try {
+        await this.transport.close();
+      } finally {
+        this.onAllocationLost.complete();
+      }
+    }
+  }
+
+  /** Delete the allocation on the server (see `close()`); never rejects. */
+  private async releaseAllocation() {
+    this.allocationExpiresAt = undefined;
+    const request = new Message(methods.REFRESH, classes.REQUEST).setAttribute(
+      "LIFETIME",
+      0,
+    );
+    this.releaseRequest = request;
+    // Not AbortSignal.timeout(): its timer cannot be cleared.
+    const deadline = new AbortController();
+    const timer = setTimeout(
+      () => deadline.abort(),
+      ALLOCATION_RELEASE_TIMEOUT_MS,
+    );
+    try {
+      await this.requestWithRetry(request, this.server, deadline.signal);
+      log("allocation released");
+    } catch (error) {
+      // RFC 8656 §8.3: a 437 to a deletion is a success, the server has no
+      // such allocation (e.g. the response to an earlier transmission was lost).
+      if (isAllocationMismatch(error)) log("allocation already released");
+      else log("failed to release the allocation", error);
+    } finally {
+      clearTimeout(timer);
+      this.releaseRequest = undefined;
+    }
   }
 }
 
@@ -1173,6 +1277,15 @@ export interface TurnClientOptions {
    * own family always selects the socket. Defaults to 4.
    */
   udpFamily?: 4 | 6;
+  /**
+   * Requested OS receive buffer size (`SO_RCVBUF`) of the UDP socket, in
+   * bytes (an integer from 1 to 2147483647, else a `RangeError`). Applied only
+   * with `transport: "udp"`. Unset keeps the OS default; the OS may clamp or
+   * refuse the value (see `UdpTransportOptions.recvBufferSize`).
+   */
+  udpRecvBufferSize?: number;
+  /** As `udpRecvBufferSize`, for the send buffer (`SO_SNDBUF`). */
+  udpSendBufferSize?: number;
   /**
    * Aborting it while the TCP/TLS connection is established or the
    * allocation runs closes the client (its socket and transactions) and
@@ -1217,6 +1330,8 @@ export async function createTurnClient(
     transport: transportType,
     connectTimeoutMs,
     udpFamily,
+    udpRecvBufferSize,
+    udpSendBufferSize,
     signal,
   }: TurnClientOptions = {},
 ) {
@@ -1232,6 +1347,8 @@ export async function createTurnClient(
         ? await UdpTransport.init(selectTurnUdpSocketType(address, udpFamily), {
             portRange,
             interfaceAddresses,
+            recvBufferSize: udpRecvBufferSize,
+            sendBufferSize: udpSendBufferSize,
           })
         : transportType === "tcp"
           ? await TcpTransport.init(address, streamOptions)
@@ -1347,6 +1464,14 @@ function tryAlternateOf(
     server: reachable ?? servers[0],
     domain: error.response.getAttributeValue("ALTERNATE-DOMAIN"),
   };
+}
+
+/** Whether `error` is a 437 (Allocation Mismatch): the server has no such allocation. */
+function isAllocationMismatch(error: unknown) {
+  return (
+    error instanceof TransactionFailed &&
+    error.response.getAttributeValue("ERROR-CODE")?.[0] === 437
+  );
 }
 
 function ipFamily(host: string): number {

@@ -1,24 +1,17 @@
 import { SCTP_STATE } from "../../../sctp/src";
 import type { PeerConfig } from "../api/peerConfig";
 import { createWebRtcDomException } from "../errors";
-import { negotiateRemoteCodecs, type TransceiverManager } from "../media";
+import type { TransceiverManager } from "../media";
 import type { NegotiationTransaction } from "../negotiationTransaction";
 import type { SctpTransportManager } from "../sctpManager";
 import type { MediaDescription, SessionDescription } from "../sdp";
 import type { SDPManager } from "../sdpManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
+import { sameFingerprintSet } from "../transport/dtls-fingerprint";
 import type { RTCSignalingState } from "../types/domain";
+import type { NegotiatedCodecs } from "./answerCodecs";
 import type { BundleTopology } from "./bundleTopology";
-
-function fingerprintKey(params: NonNullable<MediaDescription["dtlsParams"]>) {
-  return params.fingerprints
-    .map(
-      ({ algorithm, value }) =>
-        `${algorithm.toLowerCase()}:${value.replaceAll(":", "").toLowerCase()}`,
-    )
-    .sort()
-    .join("|");
-}
+import { planDtlsAssociation } from "./dtlsAssociationPlan";
 
 /**
  * Validation of a description before any transaction or live state changes.
@@ -113,6 +106,7 @@ export class DescriptionValidation {
         localRole !== "auto" &&
         live &&
         (!prepared || prepared === live) &&
+        !this.negotiation.startsNewDtlsAssociation(live) &&
         ["connecting", "connected"].includes(live.state) &&
         live.role !== "auto" &&
         live.role !== localRole
@@ -162,27 +156,128 @@ export class DescriptionValidation {
     }
   }
 
+  private liveTransportOf(media: MediaDescription) {
+    return media.kind === "application"
+      ? this.sctp.sctpTransport?.dtlsTransport
+      : this.transceivers
+          .getTransceivers()
+          .find((t) => t.mid === media.rtp.muxId)?.dtlsTransport;
+  }
+
+  /**
+   * Decides per transport whether the remote description keeps, replaces or rejects its DTLS association.
+   * @see tests/issue/927.test.ts "a remote $type without a=fingerprint (bundlePolicy $bundlePolicy, DataChannel $dataChannel, ICE restart $restart) is rejected and the running association stays connected"
+   * @see tests/issue/927.test.ts "a remote re-offer splitting an m-line out of BUNDLE with new ICE credentials and $change keeps the shared transport's association"
+   */
+  planDtlsAssociations(remoteSdp: SessionDescription) {
+    const newAssociations = new Set<RTCDtlsTransport>();
+    const owners =
+      remoteSdp.type === "offer"
+        ? this.topology.planPending(remoteSdp).owners
+        : undefined;
+    for (const media of remoteSdp.media) {
+      if (media.port === 0) continue;
+      if (this.topology.isBundledNonTag(remoteSdp, media.rtp.muxId)) {
+        this.assertMemberFingerprintsOfTag(remoteSdp, media);
+        continue;
+      }
+      const transport = this.liveTransportOf(media);
+      if (!transport) continue;
+      const mid = media.rtp.muxId ?? "";
+      const prepared = this.negotiation.transportByMid.get(mid);
+      const describesLiveTransport = owners
+        ? !owners.has(mid) || owners.get(mid)!.reuse === transport
+        : !prepared || prepared === transport;
+      const decision = planDtlsAssociation(
+        transport,
+        media,
+        remoteSdp.type,
+        describesLiveTransport,
+      );
+      if (decision.kind === "reject") {
+        throw createWebRtcDomException(
+          "InvalidModificationError",
+          decision.message,
+        );
+      }
+      if (decision.kind === "newAssociation") newAssociations.add(transport);
+    }
+    return newAssociations;
+  }
+
+  /**
+   * Rejects a BUNDLE member whose fingerprints differ from its tag's while the association runs.
+   * @see tests/issue/927.test.ts "a BUNDLE member whose fingerprint differs from its tag's is rejected and the running association stays connected"
+   */
+  private assertMemberFingerprintsOfTag(
+    remoteSdp: SessionDescription,
+    media: MediaDescription,
+  ) {
+    const transport = this.liveTransportOf(media);
+    if (
+      !transport ||
+      !media.dtlsParams ||
+      !transport.hasRemoteParameters ||
+      !["connecting", "connected"].includes(transport.state)
+    ) {
+      return;
+    }
+    const tagMid = this.topology.bundleTagOf(remoteSdp, media.rtp.muxId);
+    const tag = remoteSdp.media.find((m) => m.rtp.muxId === tagMid);
+    if (
+      tag?.dtlsParams &&
+      !sameFingerprintSet(
+        tag.dtlsParams.fingerprints,
+        media.dtlsParams.fingerprints,
+      )
+    ) {
+      throw createWebRtcDomException(
+        "InvalidModificationError",
+        `The fingerprints of a BUNDLE member differ from its tag's on a ${transport.state} DTLS association`,
+      );
+    }
+  }
+
+  /**
+   * Validates a remote description before any state changes. For an answer /
+   * pranswer, the codecs of its audio / video m-lines are judged by
+   * `planAnswerCodecs` (`TransceiverManager.planRemoteRtpCodecs`, whose
+   * `resolveAnswerCodecs()` holds the acceptance rules), at the point the
+   * first such m-line is checked; the plan it returns is the one the caller
+   * applies, so validation and application cannot disagree.
+   * @returns the DTLS transports that start a new association and the codec
+   * plan of an answer / pranswer (`undefined` for an offer)
+   */
   validateRemote(
     remoteSdp: SessionDescription,
     signalingState: RTCSignalingState,
-  ) {
-    this.sdp.validateRemoteDescription(remoteSdp);
+    planAnswerCodecs?: () => Map<number, NegotiatedCodecs>,
+  ): {
+    newAssociations: Set<RTCDtlsTransport>;
+    answerCodecPlan: Map<number, NegotiatedCodecs> | undefined;
+  } {
+    let answerCodecPlan: Map<number, NegotiatedCodecs> | undefined;
+    const planAnswer = () => {
+      if (remoteSdp.type === "offer" || !planAnswerCodecs) return;
+      answerCodecPlan ??= planAnswerCodecs();
+    };
     this.topology.assertAnswerKeepsSharedTransports(remoteSdp, signalingState);
     this.assertRecyclesOnlyStoppedMLines(remoteSdp);
+    const newAssociations = this.planDtlsAssociations(remoteSdp);
     for (const [mediaIndex, media] of remoteSdp.media.entries()) {
-      if (!["audio", "video", "application"].includes(media.kind)) {
-        throw createWebRtcDomException(
-          "OperationError",
-          "Unsupported media kind",
-        );
-      }
       if (media.kind === "application" && media.port !== 0) {
         if (!media.sctpPort || media.sctpPort < 1 || media.sctpPort > 65535) {
           throw createWebRtcDomException("OperationError", "Invalid SCTP port");
         }
+        // A description that replaces the DTLS association may change the sctp-port.
+        // Test: tests/issue/927.test.ts "$direction handover to a peer with another sctp-port: the old SCTP association ends on the old port, the new one uses the new port"
         if (
           this.sctp.sctpRemotePort &&
-          this.sctp.sctpRemotePort !== media.sctpPort
+          this.sctp.sctpRemotePort !== media.sctpPort &&
+          !(
+            this.sctp.sctpTransport &&
+            newAssociations.has(this.sctp.sctpTransport.dtlsTransport)
+          )
         ) {
           throw createWebRtcDomException(
             "InvalidModificationError",
@@ -190,60 +285,14 @@ export class DescriptionValidation {
           );
         }
       }
-      if (
-        remoteSdp.type !== "offer" &&
-        media.port !== 0 &&
-        media.kind !== "application" &&
-        negotiateRemoteCodecs(
-          this.transceivers
-            .getTransceivers()
-            .find((transceiver) => transceiver.mid === media.rtp.muxId)
-            ?.pendingLocalOfferCodecs ?? this.localCodecsFor(media),
-          media,
-        ).length === 0
-      ) {
-        throw createWebRtcDomException(
-          "InvalidAccessError",
-          "No supported codec in answer",
-        );
-      }
-      if (media.port !== 0 && this.sdp.currentRemoteDescription) {
-        const currentMedia =
-          this.sdp.currentRemoteDescription.media[mediaIndex];
-        const transport =
-          media.kind === "application"
-            ? this.sctp.sctpTransport?.dtlsTransport
-            : this.transceivers
-                .getTransceivers()
-                .find((t) => t.mid === media.rtp.muxId)?.dtlsTransport;
-        if (
-          transport?.state === "connected" &&
-          currentMedia?.dtlsParams &&
-          media.dtlsParams
-        ) {
-          if (
-            fingerprintKey(currentMedia.dtlsParams) !==
-            fingerprintKey(media.dtlsParams)
-          ) {
-            throw createWebRtcDomException(
-              "InvalidModificationError",
-              "Changing the fingerprint of a connected DTLS association is unsupported",
-            );
-          }
-        }
-      }
+      if (media.port !== 0 && media.kind !== "application") planAnswer();
       // An answer or pranswer keeps the DTLS role of a live association
       // (RFC 8842 section 5.5), including one a first negotiation connected
       // at its pranswer; only a new association, such as a BUNDLE split owner
       // prepared for this proposal, may take another role. A non-tag BUNDLE
       // member never sets a role, so it is not checked.
       if (media.port !== 0 && remoteSdp.type !== "offer") {
-        const transport =
-          media.kind === "application"
-            ? this.sctp.sctpTransport?.dtlsTransport
-            : this.transceivers
-                .getTransceivers()
-                .find((t) => t.mid === media.rtp.muxId)?.dtlsTransport;
+        const transport = this.liveTransportOf(media);
         const prepared = this.negotiation.transportByMid.get(
           media.rtp.muxId ?? "",
         );
@@ -259,6 +308,9 @@ export class DescriptionValidation {
           remoteRole &&
           remoteRole !== "auto" &&
           transport &&
+          // A new DTLS association may take the other role.
+          // Test: tests/issue/927.test.ts "$direction handover to a peer with the same certificate that changes the setup role establishes a new association (RFC 8842 section 3.1)"
+          !newAssociations.has(transport) &&
           ["connecting", "connected"].includes(transport.state) &&
           transport.role !== "auto" &&
           (!prepared || prepared === transport) &&
@@ -287,8 +339,10 @@ export class DescriptionValidation {
           transport?.state === "connected" &&
           provisional?.dtlsParams &&
           media.dtlsParams &&
-          fingerprintKey(provisional.dtlsParams) !==
-            fingerprintKey(media.dtlsParams)
+          !sameFingerprintSet(
+            provisional.dtlsParams.fingerprints,
+            media.dtlsParams.fingerprints,
+          )
         ) {
           throw createWebRtcDomException(
             "InvalidModificationError",
@@ -332,13 +386,7 @@ export class DescriptionValidation {
       // Checked before a replacement retires the previous pending offer.
       this.topology.assertPendingSctpBinding(remoteSdp);
     }
-  }
-
-  /**
-   * Local codecs an answer m-line without a recorded local offer is checked
-   * against: the configured codecs (a sender track's codec is not adopted).
-   */
-  private localCodecsFor(media: MediaDescription) {
-    return this.config.codecs[media.kind as "audio" | "video"] ?? [];
+    planAnswer();
+    return { newAssociations, answerCodecPlan };
   }
 }

@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /*!
  * Portions of this file are ported from libwebrtc
  * (https://webrtc.googlesource.com/src, commit 0fda16159e33adf59c71a7ad1173dcbe5a632102).
@@ -6,7 +8,7 @@
  * patent grant; both are reproduced in THIRD_PARTY_LICENSES_LIBWEBRTC.txt
  * (shipped with this package).
  */
-import { uint16Gt } from "../../imports/common";
+import { uint16Gt } from "../../imports/commonSansIo";
 
 /** 16-bit transport-wide sequence modulus. */
 export const TWCC_SEQ_MOD = 0x10000;

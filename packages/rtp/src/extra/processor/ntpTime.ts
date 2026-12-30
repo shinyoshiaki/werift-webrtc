@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import { randomUUID } from "crypto";
 
 import {
@@ -5,7 +7,7 @@ import {
   type RtcpPacket,
   RtcpSrPacket,
   type RtpPacket,
-} from "../..";
+} from "../../sansio";
 import type { Processor } from "./interface";
 
 export type NtpTimeInput = {
@@ -21,6 +23,16 @@ export interface NtpTimeOutput {
   eol?: boolean;
 }
 
+interface NtpTimeStats {
+  ntpReceived?: string;
+  payloadType?: number;
+  timeSource?: string;
+  inputRtp?: number;
+  calcBaseNtp?: number;
+  calcLatestNtp?: number;
+  calcNtp?: number;
+}
+
 export class NtpTimeBase implements Processor<NtpTimeInput, NtpTimeOutput> {
   public clockRate: number;
 
@@ -31,7 +43,7 @@ export class NtpTimeBase implements Processor<NtpTimeInput, NtpTimeOutput> {
   private latestRtpTimestamp?: number;
   private currentElapsed = 0;
   private buffer: RtpPacket[] = [];
-  private internalStats = {};
+  private internalStats: NtpTimeStats = {};
   started = false;
 
   constructor(clockRate: number) {

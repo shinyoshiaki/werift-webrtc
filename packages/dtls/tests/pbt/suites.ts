@@ -11,6 +11,10 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 const config: DeepSearchConfig = {
   // 1 seed あたりの時間が長い順 (実時間の handshake (DTLS 1.2 / 1.3 hybrid)、乱択の Flight3 判定、純粋な規則)。
   suites: {
+    constructorProps: {
+      file: "tests/pbt/constructorProps/constructorPropsProperty.test.ts",
+      prefix: "WERIFT_DTLS_CONSTRUCTOR_PROPS",
+    },
     handshake: {
       file: "tests/pbt/handshake/handshakeProperty.test.ts",
       prefix: "WERIFT_DTLS_HANDSHAKE",
@@ -58,6 +62,10 @@ const config: DeepSearchConfig = {
     recordSequence: {
       file: "tests/pbt/recordSequence/recordSequenceProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_SEQUENCE",
+    },
+    keyCache: {
+      file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
+      prefix: "WERIFT_DTLS_KEY_CACHE",
     },
     reassembler: {
       file: "tests/pbt/reassembler/reassemblerProperty.test.ts",

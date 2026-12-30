@@ -66,6 +66,41 @@ describe("RTCDtlsTransport DTLS peer restart", () => {
     }
   }, 30_000);
 
+  test("a peer that restarts with other sequence numbers is not reported as loss or jitter", async () => {
+    // Arrange: 20000 から 20 個を受信する
+    const peers = await connectedMediaAndDataPeers();
+    try {
+      await peers.sendRtp(20, 20_000);
+      await waitUntil(() => peers.received.length >= 20, "no RTP");
+      const receiver = peers.pc2.getReceivers()[0]!;
+      const reportOf = () =>
+        (receiver as any).buildReceiverReports()[0].reports[0];
+      expect(reportOf()).toMatchObject({ packetsLost: 0, fractionLost: 0 });
+      const { srtp } = peers.pc2.dtlsTransports[0]!;
+
+      // Act: DTLS を張り直し、送信側は後ろの番号と timestamp から再開する
+      await restartDtlsClient(peers.client);
+      await waitUntil(
+        () => peers.pc2.dtlsTransports[0]!.srtp !== srtp,
+        "pc2 did not re-key",
+      );
+      const before = peers.received.length;
+      await peers.sendRtp(20, 5_000);
+      await waitUntil(
+        () => peers.received.length >= before + 20,
+        "no RTP after restart",
+      );
+
+      // Assert: 跳んだ番号は損失にならず、timestamp の跳びも jitter (48 kHz) に入らない
+      const report = reportOf();
+      expect(report).toMatchObject({ packetsLost: 0, fractionLost: 0 });
+      expect(report.highestSequence & 0xffff).toBe(5_019);
+      expect(report.jitter).toBeLessThan(48_000);
+    } finally {
+      await Promise.allSettled([peers.pc1.close(), peers.pc2.close()]);
+    }
+  }, 30_000);
+
   test("a restart whose certificate does not match a=fingerprint is not switched to and the transport stays connected", async () => {
     // Arrange: サーバー側の a=fingerprint を書き換え、張り直しの証明書が一致しないようにする
     const peers = await connectedMediaAndDataPeers();

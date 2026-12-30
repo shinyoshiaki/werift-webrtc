@@ -11,9 +11,32 @@ import type { DeepSearchConfig } from "../../../pbt/src";
 const config: DeepSearchConfig = {
   // 1 seed あたりの時間が長い順 (実時間に近いモデル、fake timer の長い流れ、純粋な規則)。
   suites: {
+    ipAddress: {
+      file: "tests/pbt/ipAddress/ipAddressProperty.test.ts",
+      prefix: "WERIFT_ICE_IP_ADDRESS",
+    },
     checkListGrace: {
       file: "tests/pbt/checkListGrace/checkListGraceProperty.test.ts",
       prefix: "WERIFT_ICE_CHECK_LIST_GRACE",
+    },
+    checkTiming: {
+      file: "tests/pbt/checkTiming/checkTimingProperty.test.ts",
+      prefix: "WERIFT_ICE_CHECK_TIMING",
+      seeds: 5000,
+    },
+    nominationTimeout: {
+      file: "tests/pbt/nominationTimeout/nominationTimeoutProperty.test.ts",
+      prefix: "WERIFT_ICE_NOMINATION_TIMEOUT",
+      seeds: 2000,
+    },
+    triggeredCheck: {
+      file: "tests/pbt/triggeredCheck/triggeredCheckProperty.test.ts",
+      prefix: "WERIFT_ICE_TRIGGERED_CHECK",
+      seeds: 2000,
+    },
+    holePunching: {
+      file: "tests/pbt/holePunching/holePunchingProperty.test.ts",
+      prefix: "WERIFT_ICE_HOLE_PUNCHING",
     },
     regularNomination: {
       file: "tests/pbt/regularNomination/regularNominationProperty.test.ts",
@@ -50,6 +73,14 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/failoverRules/failoverRulesProperty.test.ts",
       prefix: "WERIFT_ICE_FAILOVER_RULES",
       seeds: 5000,
+    },
+    keyCache: {
+      file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
+      prefix: "WERIFT_ICE_KEY_CACHE",
+    },
+    candidateSdp: {
+      file: "tests/pbt/candidateSdp/candidateSdpProperty.test.ts",
+      prefix: "WERIFT_ICE_CANDIDATE_SDP",
     },
   },
 };

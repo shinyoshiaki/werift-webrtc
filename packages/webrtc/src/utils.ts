@@ -66,7 +66,14 @@ export function reverseDirection(dir: MediaDirection): MediaDirection {
   return dir;
 }
 
-export const milliTime = Date.now;
+/**
+ * Epoch milliseconds of the monotonic clock: a system clock correction does not
+ * move it, so differences are always elapsed time.
+ */
+export const milliTime = () =>
+  Math.floor(performance.timeOrigin + performance.now());
+
+export const timestampSeconds = () => Date.now() / 1000;
 
 const startupTimestampInMicroseconds =
   BigInt(Date.now()) * 1000n - process.hrtime.bigint() / 1000n;
@@ -74,8 +81,6 @@ const startupTimestampInMicroseconds =
 export const microTime = () => {
   return startupTimestampInMicroseconds + process.hrtime.bigint() / 1000n;
 };
-
-export const timestampSeconds = () => Date.now() / 1000;
 
 const NTP_FRACTION_SCALE = 2 ** 32;
 

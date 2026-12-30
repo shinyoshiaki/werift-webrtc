@@ -5,6 +5,7 @@ import {
   type IceServerReachedInfo,
   MissingMappedAddressError,
 } from "./candidateError";
+import type { ConnectivityCheckTimingOptions } from "./connectivityCheck";
 import type { MdnsLookup } from "./dns/lookup";
 import type { IceGatheringErrorInfo } from "./gatheringError";
 import type { Cancelable } from "./helper";
@@ -191,6 +192,12 @@ export class CandidatePair implements CandidatePairStats {
 
   readonly id = randomUUID().toString();
   handle?: Cancelable<void>;
+  /**
+   * Set while a check of the pair is in flight: the peer's own check arrived,
+   * so check the pair again at once (`PairCheck`).
+   * @internal
+   */
+  triggerCheck?: () => void;
   nominated = false;
   remoteNominated = false;
   /**
@@ -293,8 +300,18 @@ export class CandidatePair implements CandidatePairStats {
     return this.protocol.localCandidate;
   }
 
+  // A new tuple on every read: a caller that writes to it (an
+  // `iceFilterCandidatePair` callback, a custom Protocol) must not change where
+  // this pair sends or which source addresses it matches.
+  // Test: tests/ice/remoteAddr.test.ts "writing to a returned remoteAddr does not change the pair's next remoteAddr"
   get remoteAddr(): Address {
     return [this.remoteCandidate.host, this.remoteCandidate.port];
+  }
+
+  /** @internal Whether `addr` is {@link remoteAddr}, without creating the tuple (per datagram). */
+  hasRemoteAddr(addr: Address): boolean {
+    const { host, port } = this.remoteCandidate;
+    return host === addr[0] && port === addr[1];
   }
 
   get component() {
@@ -626,6 +643,16 @@ export interface IceOptions {
    */
   incomingCheckTimeout?: number;
   /**
+   * Timing of UDP connectivity checks. A pair is checked every `intervalMs`
+   * (default 200, stretched to 20 ms × the pairs still being checked) and
+   * fails after `timeoutMs` (default 7500) without an answer, also when the
+   * check nominates. This is the fixed interval of libwebrtc and pion/ice,
+   * not the backoff from 500 ms of RFC 8445 §14.3. TCP checks are sent once
+   * with a 3 s timeout, regardless of this option.
+   * @see ConnectivityCheckTimingOptions
+   */
+  connectivityCheckTiming?: ConnectivityCheckTimingOptions;
+  /**
    * Seconds to wait for a TURN TCP/TLS connection to be established.
    * Defaults to 8.
    */
@@ -654,9 +681,14 @@ export interface IceOptions {
    *   succeeds later replaces the selection. Consent checks of the selected
    *   pair carry USE-CANDIDATE as well.
    * - `"regular"`: RFC 8445 §8.1.1 regular nomination. Checks carry no
-   *   USE-CANDIDATE; after `nominationDelayMs` (or end-of-candidates) the
-   *   best valid pair is nominated once with a separate check and never
-   *   replaced.
+   *   USE-CANDIDATE. After `nominationDelayMs` (or end-of-candidates),
+   *   the agent nominates the best valid pair and never replaces it. If all responses
+   *   are lost, it tries up to three USE-CANDIDATE transactions on that
+   *   pair before rejecting connect(), independently of incomingCheckTimeout.
+   *   With the default UDP timing (`connectivityCheckTiming`) this takes
+   *   about 22.5 s (formerly 4.65 s) from the first nomination. A failed live re-check
+   *   of an accepted provisional path takes about 7.5 s, and up to 15 s
+   *   while the peer's checks still arrive on it.
    *
    * Toward an ICE-lite peer the first valid pair is nominated in either mode.
    */
@@ -691,7 +723,8 @@ export interface IceOptions {
    * UDP socket bound to the wildcard address that advertises no host
    * candidate: the OS picks its route (a full-tunnel VPN, an interface the
    * host sockets do not cover), and its server-reflexive candidates carry
-   * the related address `0.0.0.0` / `::`. The IPv4 wildcard socket queries
+   * the related address `0.0.0.0` / `::` (the IPv4 one may be
+   * only a fallback, see `wildcardStunSocket`). The IPv4 wildcard socket queries
    * every server, the IPv6 one only the IPv6 literal servers. It checks only
    * the remote candidates whose route leaves from an address no UDP host
    * socket is bound to, so a peer on a covered path learns no
@@ -760,7 +793,62 @@ export interface IceOptions {
   useIpv4: boolean;
   useIpv6: boolean;
   useLinkLocalAddress?: boolean;
+  /**
+   * UDP ports `[min, max]` the host, wildcard STUN and TURN/UDP sockets and
+   * the passive TCP listeners are bound within; any free port when unset.
+   * Agents may share a range. By default the IPv4 wildcard STUN socket is
+   * then opened only as a fallback, see {@link IceOptions.wildcardStunSocket}.
+   */
   portRange?: [number, number];
+  /**
+   * When the IPv4 wildcard STUN socket (see `stunServers`) is opened in
+   * addition to the host sockets. It has no effect on the IPv6 one.
+   *
+   * - `"auto"` (default): as `"fallback"` with `portRange`, as `"always"`
+   *   without it.
+   * - `"always"`: at every gathering, taking a port of the `portRange`.
+   * - `"fallback"`: only when the IPv4 UDP host sockets (kept by an ICE
+   *   restart or new) do not cover the route to the STUN / TURN servers: none
+   *   is bound, or the OS sends to the servers from an address without a host
+   *   socket (an excluded interface). Otherwise the host sockets query the
+   *   STUN servers and one socket (port) per agent is saved. An unknown route (no
+   *   server resolves or is routed) counts as covered. A covering host socket
+   *   that does not reach the STUN server is not replaced: the server is
+   *   reported as not reached (701).
+   *   It is also opened, until a pair is selected, for an IPv4 UDP remote
+   *   candidate routed from an address without a host socket. Known while
+   *   gathering (an answerer), the socket is gathered as usual. Added later,
+   *   it only sends checks and no candidate is signaled for it, so a peer
+   *   behind a NAT that drops packets from unknown addresses is not reached
+   *   before an ICE restart, which keeps the socket and signals its candidate.
+   *   A DNAT to another local address needs `"always"`.
+   *
+   * No value reaches such a peer when the path to it leaves through another
+   * public address than the path to the STUN server: use a TURN server.
+   */
+  wildcardStunSocket?: "auto" | "always" | "fallback";
+  /**
+   * Requested OS receive buffer size (`SO_RCVBUF`), in bytes, of each UDP
+   * socket this agent opens for ICE: the host sockets, the wildcard sockets
+   * (see `stunServers`) and the TURN over UDP sockets. TCP / TLS sockets are
+   * not affected. An integer from 1 to 2147483647; anything else makes the
+   * `Connection` constructor throw a `RangeError`. Unset keeps the OS default.
+   *
+   * It is a request, not a guarantee. Linux clamps it to `net.core.rmem_max`
+   * (raise that sysctl to go beyond it), raises a very small value to its
+   * minimum, and reports twice the value it set. macOS and BSD have other
+   * limits and may refuse a value; a refusal is logged and the socket keeps
+   * the OS value. The size is per socket, so the memory it may take grows
+   * with the number of local addresses, TURN servers and agents.
+   *
+   * An ICE restart keeps the UDP host and wildcard sockets, so their sizes.
+   */
+  udpRecvBufferSize?: number;
+  /**
+   * As `udpRecvBufferSize`, for the send buffer (`SO_SNDBUF`; the Linux limit
+   * is `net.core.wmem_max`). The two are independent.
+   */
+  udpSendBufferSize?: number;
   /**
    * Local addresses to bind the UDP host sockets to, per family.
    *

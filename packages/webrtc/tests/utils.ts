@@ -20,9 +20,9 @@ import {
   createLocalTurnServer,
   turnAllocations,
 } from "../../ice/tests/utils";
+import type { SCTP } from "../../sctp/src";
 import { SCTP_STATE } from "../../sctp/src";
 import { DataChunk, parsePacket } from "../../sctp/src/chunk";
-import type { SCTP } from "../../sctp/src/sctp";
 import {
   type ConnectionState,
   type PeerConfig,
@@ -919,6 +919,29 @@ export function captureSctpSendOptions(transport: RTCSctpTransport) {
     calls.push({ ppId, options });
     return send(streamId, ppId, userData, options);
   };
+  const sendWithCallback = sctp.sendWithCallback.bind(sctp);
+  sctp.sendWithCallback = (
+    streamId,
+    ppId,
+    userData,
+    expiry,
+    maxRetransmits,
+    ordered,
+    onResult,
+    onError,
+  ) => {
+    calls.push({ ppId, options: { expiry, maxRetransmits, ordered } });
+    sendWithCallback(
+      streamId,
+      ppId,
+      userData,
+      expiry,
+      maxRetransmits,
+      ordered,
+      onResult,
+      onError,
+    );
+  };
   return calls;
 }
 
@@ -1034,6 +1057,16 @@ export function iceIntegrityConfig(config: Partial<PeerConfig> = {}): {
 export function sdpIceOptionLines(sdp: string) {
   return sdp.split(/\r?\n/).filter((line) => line.startsWith("a=ice-options:"));
 }
+
+/**
+ * Same result as the former `Object.assign(this, props)` constructors: the
+ * field defaults of `create()` overwritten by every own property of `props`
+ * (an explicit `undefined` included). Reference for the explicit constructors.
+ */
+export const assignLikeFormerConstructor = (
+  create: () => object,
+  props: object,
+) => Object.assign(create(), props);
 
 /**
  * Who awaits the ICE checks in `TransportActivation`:

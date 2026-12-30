@@ -1,4 +1,4 @@
-import { OverconstrainedError as WeriftOverconstrainedError } from "../errors";
+import { OverconstrainedError as WeriftOverconstrainedError } from "../overconstrainedError";
 
 export type { RTCPeerConnectionConfig } from "../peerConnection";
 // The core class: `instanceof` holds for descriptions werift creates too.

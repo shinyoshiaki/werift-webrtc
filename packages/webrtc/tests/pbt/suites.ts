@@ -16,11 +16,33 @@
  *             300 seeds x 8 steps (`iceGatheringCompletion` values, preset, setConfiguration)
  *   heapVerdict tests/pbt/heapVerdict/heapVerdictProperty.test.ts, 300 seeds
  *             (the P3 heap verdicts on synthetic series)
+ *   dtlsAssociationPlan tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts,
+ *             300 seeds x 50 steps (reuse / new association / reject of a
+ *             remote description's DTLS parameters, issue 927)
+ *   handoverCarrier tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts,
+ *             300 seeds x 30 steps (the carriers, fingerprint comparison and
+ *             readiness / SRTP reset of a DTLS association handover, issue 927)
+ *   mediaAdmission tests/pbt/mediaAdmission/mediaAdmissionProperty.test.ts,
+ *             300 seeds x 60 steps (the media admission and replaced-pair flag
+ *             of an ICE datagram against the develop order, issue 927)
+ *   sackFlush tests/pbt/sackFlush/sackFlushProperty.test.ts, 300 seeds
+ *             (the early return of the SACK notification against develop's
+ *             unconditional DataChannel flush)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
  *   sender    tests/pbt/sender/senderProperty.test.ts, 300 seeds x 300 steps
  *   receiver  tests/pbt/receiver/receiverProperty.test.ts, 300 seeds x 300 steps
+ *   receiverJitter tests/pbt/receiverJitter/receiverJitterProperty.test.ts, 300 seeds x 60 steps
+ *             (receiver jitter against a BigInt model over timestamp wraps, pauses and jumps)
+ *   receiverReport tests/pbt/receiverReport/receiverReportProperty.test.ts, 300 seeds x 800 steps
+ *             (loss and sequence fields of Receiver Reports against a model)
+ *   senderReport tests/pbt/senderReport/senderReportProperty.test.ts, 300 seeds x 60 steps
+ *             (Sender Report counts and `outbound-rtp` stats over 2^32 packets and octets)
+ *   receiverRekey tests/pbt/receiverRekey/receiverRekeyProperty.test.ts, 300 seeds x 200 steps
+ *             (receivers and TWCC feedback after new SRTP keys against a new receiver)
+ *   nackPosition tests/pbt/nackPosition/nackPositionProperty.test.ts, 300 seeds x 200 arrivals
+ *             (numbers NACK asks for with FID RTX, media and RTX behind their own SRTP replay window)
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
  *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
  *             300 seeds x 300 steps (a fifth of them per sender seed)
@@ -36,14 +58,34 @@
  * SDP suites (not in the default list either):
  *   sdpCodecRules tests/pbt/sdpCodecRules/sdpCodecRulesProperty.test.ts, 300 seeds x 24 lines
  *   payloadTypeAssignment tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts, 300 seeds
+ *   headerExtensionIds tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts, 150 seeds x 8 steps
+ *             (configured, new m-line and answer RTP header extension IDs)
+ *   headerExtensionNegotiation tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts, 100 seeds x 12 operations
+ *             (offer extension IDs over unapplied offers, negotiations, rollbacks, setConfiguration and stop)
+ *   headerExtensionMode tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts, 300 seeds x 8 packets
+ *             (`"standard"` / `"passthrough"` header extension IDs, forms and drops of forwarded packets
+ *             and of their NACK retransmissions, with or without RTX)
+ *   headerExtensionForwarding tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts, 100 seeds x 6 rounds
+ *             (received extensions forwarded by URI, upstream with / without BUNDLE and renegotiated)
+ *   answerCodecs tests/pbt/answerCodecs/answerCodecsProperty.test.ts, 300 seeds x 30 scenarios
+ *             (`resolveAnswerCodecs`: send / receive sets, auxiliary codecs, acceptance)
+ *   codecHelpers tests/pbt/codecHelpers/codecHelpersProperty.test.ts, 300 seeds x 30 draws
+ *             (`use*` codec helper defaults and options)
+ *   wptDummyMedia tests/pbt/wptDummyMedia/wptDummyMediaProperty.test.ts, 300 seeds x 2 tracks
+ *             (WPT runner dummy video track payloads)
+ *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
+ *             (WPT browser-compatible PeerConnection config)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
- *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,senderReport,receiverRekey,nackPosition,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,headerExtensionNegotiation,headerExtensionMode,headerExtensionForwarding,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
  *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
+ *   datachannelSend tests/pbt/datachannelSend/datachannelSendProperty.test.ts, 300 seeds
+ *             x 12 sends (CI runs 6 seeds): input kinds, connecting / steady / queued timing,
+ *             rejected inputs (unsupported values, over max-message-size)
  *
- *   npm run pbt:deep -- --suite earlyMessage
+ *   npm run pbt:deep -- --suite earlyMessage,datachannelSend
  * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
  * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -133,6 +175,10 @@ const config: DeepSearchConfig = {
     "gatheringEnd",
     "gatheringConfig",
     "heapVerdict",
+    "dtlsAssociationPlan",
+    "handoverCarrier",
+    "mediaAdmission",
+    "sackFlush",
   ],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
@@ -140,6 +186,10 @@ const config: DeepSearchConfig = {
   },
   // 1 分割あたりの時間が長い順 (leak、20 step の fuzz、…) に並べ、最後に待つ時間を減らす。
   suites: {
+    constructorProps: {
+      file: "tests/pbt/constructorProps/constructorPropsProperty.test.ts",
+      prefix: "WERIFT_WEBRTC_CONSTRUCTOR_PROPS",
+    },
     leak: {
       file: "tests/pbt/leak/negotiationLeakProperty.test.ts",
       steps: 10,
@@ -267,6 +317,22 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/heapVerdict/heapVerdictProperty.test.ts",
       prefix: "WERIFT_HEAP_VERDICT",
     },
+    dtlsAssociationPlan: {
+      file: "tests/pbt/dtlsAssociationPlan/dtlsAssociationPlanProperty.test.ts",
+      prefix: "WERIFT_DTLS_ASSOCIATION_PLAN",
+    },
+    handoverCarrier: {
+      file: "tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts",
+      prefix: "WERIFT_HANDOVER_CARRIER",
+    },
+    mediaAdmission: {
+      file: "tests/pbt/mediaAdmission/mediaAdmissionProperty.test.ts",
+      prefix: "WERIFT_MEDIA_ADMISSION",
+    },
+    sackFlush: {
+      file: "tests/pbt/sackFlush/sackFlushProperty.test.ts",
+      prefix: "WERIFT_SACK_FLUSH",
+    },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",
       prefix: "WERIFT_SENDER",
@@ -328,9 +394,65 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/payloadTypeAssignment/payloadTypeAssignmentProperty.test.ts",
       prefix: "WERIFT_PAYLOAD_TYPE_ASSIGNMENT",
     },
+    headerExtensionIds: {
+      file: "tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_IDS",
+    },
+    headerExtensionNegotiation: {
+      file: "tests/pbt/headerExtensionIds/negotiationSequenceProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_NEGOTIATION",
+    },
+    headerExtensionMode: {
+      file: "tests/pbt/headerExtensionMode/headerExtensionModeProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_MODE",
+    },
+    headerExtensionForwarding: {
+      file: "tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts",
+      prefix: "WERIFT_HEADER_EXTENSION_FORWARDING",
+    },
+    answerCodecs: {
+      file: "tests/pbt/answerCodecs/answerCodecsProperty.test.ts",
+      prefix: "WERIFT_ANSWER_CODECS",
+    },
+    codecHelpers: {
+      file: "tests/pbt/codecHelpers/codecHelpersProperty.test.ts",
+      prefix: "WERIFT_CODEC_HELPERS",
+    },
+    wptDummyMedia: {
+      file: "tests/pbt/wptDummyMedia/wptDummyMediaProperty.test.ts",
+      prefix: "WERIFT_WPT_DUMMY_MEDIA",
+    },
+    wptBrowserConfig: {
+      file: "tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts",
+      prefix: "WERIFT_WPT_BROWSER_CONFIG",
+    },
     earlyMessage: {
       file: "tests/pbt/earlyMessage/earlyMessageProperty.test.ts",
       prefix: "WERIFT_EARLY_MESSAGE",
+    },
+    datachannelSend: {
+      file: "tests/pbt/datachannelSend/datachannelSendProperty.test.ts",
+      prefix: "WERIFT_DATACHANNEL_SEND",
+    },
+    receiverJitter: {
+      file: "tests/pbt/receiverJitter/receiverJitterProperty.test.ts",
+      prefix: "WERIFT_RECEIVER_JITTER",
+    },
+    receiverReport: {
+      file: "tests/pbt/receiverReport/receiverReportProperty.test.ts",
+      prefix: "WERIFT_RECEIVER_REPORT",
+    },
+    senderReport: {
+      file: "tests/pbt/senderReport/senderReportProperty.test.ts",
+      prefix: "WERIFT_SENDER_REPORT",
+    },
+    nackPosition: {
+      file: "tests/pbt/nackPosition/nackPositionProperty.test.ts",
+      prefix: "WERIFT_NACK_POSITION",
+    },
+    receiverRekey: {
+      file: "tests/pbt/receiverRekey/receiverRekeyProperty.test.ts",
+      prefix: "WERIFT_RECEIVER_REKEY",
     },
   },
 };

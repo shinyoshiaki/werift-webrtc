@@ -1,11 +1,11 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import {
   NONCE_COOKIE,
   type PasswordAlgorithm,
   parsePasswordAlgorithms,
   supportedPasswordAlgorithmOf,
-} from "../../../ice-server/src/turn/auth";
-import type { AttributeKey } from "../stun/attributes";
-import { Message } from "../stun/message";
+} from "../../../ice-server/src/turn/passwordAlgorithm";
 
 export { NONCE_COOKIE, parsePasswordAlgorithms };
 
@@ -78,11 +78,25 @@ export type CredentialRetryDecision =
   | { retry: CredentialRetry }
   | { reason: string };
 
-/** @see tests/turn/credential.test.ts "ワイヤ上の $name はリトライしない" */
-function wireCountOf(message: Message, key: AttributeKey) {
-  return Message.wireStateOf(message).wire.filter(
-    (attribute) => attribute.kind === "known" && attribute.name === key,
-  ).length;
+/**
+ * The attributes of a 401 / 438 error response that the long-term credential
+ * mechanism looks at. `credentialChallengeOf` in `credentialMessage.ts` reads
+ * them from a STUN `Message`; this file stays free of `Message` so that it is
+ * buildable with the Sans-I/O scriptc `--lib` build.
+ */
+export interface CredentialChallenge {
+  /** ERROR-CODE number, undefined without ERROR-CODE. */
+  errorCode?: number;
+  /** The first NONCE, undefined without NONCE. */
+  nonce?: Buffer;
+  /** How many NONCE attributes the response carries on the wire. */
+  nonceCount: number;
+  /** REALM, undefined without REALM. */
+  realm?: string;
+  /** The first PASSWORD-ALGORITHMS, undefined without it. */
+  passwordAlgorithms?: Buffer;
+  /** How many PASSWORD-ALGORITHMS attributes the response carries on the wire. */
+  passwordAlgorithmsCount: number;
 }
 
 /**
@@ -93,13 +107,11 @@ function wireCountOf(message: Message, key: AttributeKey) {
  * @see tests/turn/credential.test.ts "$name ではリトライしない理由を返す"
  */
 function passwordAlgorithmOf(
-  response: Message,
+  challenge: CredentialChallenge,
   nonce: Buffer,
 ): { negotiation?: PasswordAlgorithmNegotiation } | { reason: string } {
   const features = parseNonceSecurityFeatures(nonce);
-  const passwordAlgorithms: Buffer | undefined = response.getAttributeValue(
-    "PASSWORD-ALGORITHMS",
-  );
+  const passwordAlgorithms = challenge.passwordAlgorithms;
   if (features?.passwordAlgorithms && passwordAlgorithms === undefined) {
     return {
       reason:
@@ -112,7 +124,7 @@ function passwordAlgorithmOf(
   if (passwordAlgorithms === undefined) {
     return {};
   }
-  if (wireCountOf(response, "PASSWORD-ALGORITHMS") !== 1) {
+  if (challenge.passwordAlgorithmsCount !== 1) {
     return { reason: "duplicate PASSWORD-ALGORITHMS" };
   }
   const entries = parsePasswordAlgorithms(passwordAlgorithms);
@@ -132,6 +144,8 @@ function passwordAlgorithmOf(
  * Decide whether a 401 (Unauthenticated) or 438 (Stale Nonce) error response
  * allows one retry with new credentials (RFC 8489 §9.2.5), and with which
  * realm, nonce and password algorithm; otherwise say why the error is final.
+ * `credentialRetryDecisionOf` in `credentialMessage.ts` applies this to a STUN
+ * `Message`.
  *
  * - NONCE is required, once, and the Security Features must allow the retry
  *   (passwordAlgorithmOf).
@@ -141,31 +155,32 @@ function passwordAlgorithmOf(
  *   so only a new REALM allows the retry.
  * - 438: retry with the new NONCE and the current realm, which a REALM in
  *   the response must not contradict.
+ * @see tests/turn/credential.test.ts "credentialRetryDecisionOfChallenge"
  */
-export function credentialRetryDecisionOf(
-  response: Message,
+export function credentialRetryDecisionOfChallenge(
+  challenge: CredentialChallenge,
   sent: SentCredentials,
   currentRealm: string | undefined,
 ): CredentialRetryDecision {
-  const [errorCode] = response.getAttributeValue("ERROR-CODE") ?? [];
+  const errorCode = challenge.errorCode;
   if (errorCode !== 401 && errorCode !== 438) {
     return { reason: `error code ${errorCode} is not 401 or 438` };
   }
 
-  const nonce: Buffer | undefined = response.getAttributeValue("NONCE");
+  const nonce = challenge.nonce;
   if (!nonce?.length) {
     return { reason: "no NONCE" };
   }
-  if (wireCountOf(response, "NONCE") !== 1) {
+  if (challenge.nonceCount !== 1) {
     return { reason: "duplicate NONCE" };
   }
-  const features = passwordAlgorithmOf(response, nonce);
+  const features = passwordAlgorithmOf(challenge, nonce);
   if ("reason" in features) {
     return features;
   }
   const passwordAlgorithm = features.negotiation;
 
-  const realm: string | undefined = response.getAttributeValue("REALM");
+  const realm = challenge.realm;
   if (errorCode === 401) {
     if (!realm) {
       return { reason: "401 without REALM" };
@@ -186,14 +201,18 @@ export function credentialRetryDecisionOf(
 }
 
 /**
- * The retry {@link credentialRetryDecisionOf} allows, or undefined when the
- * error is final.
+ * The retry {@link credentialRetryDecisionOfChallenge} allows, or undefined
+ * when the error is final.
  */
-export function credentialRetryOf(
-  response: Message,
+export function credentialRetryOfChallenge(
+  challenge: CredentialChallenge,
   sent: SentCredentials,
   currentRealm: string | undefined,
 ): CredentialRetry | undefined {
-  const decision = credentialRetryDecisionOf(response, sent, currentRealm);
+  const decision = credentialRetryDecisionOfChallenge(
+    challenge,
+    sent,
+    currentRealm,
+  );
   return "retry" in decision ? decision.retry : undefined;
 }

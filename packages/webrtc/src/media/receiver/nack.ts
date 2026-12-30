@@ -4,13 +4,17 @@ import {
   GenericNack,
   RtcpTransportLayerFeedback,
   type RtpPacket,
+  SRTP_REPLAY_WINDOW_SIZE,
 } from "../../imports/rtp";
 import type { RTCRtpReceiver } from "../rtpReceiver";
 
 const log = debug("werift:packages/webrtc/src/media/receiver/nack.ts");
 
-/** Holes NACK asks for at once (the newest ones). */
-const LOST_SIZE = 30 * 5;
+/**
+ * Holes NACK asks for at once (the newest ones), and RTX-restored numbers
+ * remembered ahead of the media, per media SSRC.
+ */
+export const LOST_SIZE = 30 * 5;
 /**
  * Holes kept per media SSRC for RTX verification. At least {@link LOST_SIZE},
  * so every requested hole is kept; holes past NACK's retries stay
@@ -63,8 +67,12 @@ export class NackHandler {
     return [...this.streams.keys()];
   }
 
-  /** `packet` is a media packet (RTX already restored to its media SSRC). */
-  addPacket(packet: RtpPacket) {
+  /**
+   * `packet` is a media packet. `retransmission`: restored from RTX to its
+   * media SSRC. One before the first media packet does not set the position: its
+   * old number would make every packet up to that media packet a hole.
+   */
+  addPacket(packet: RtpPacket, retransmission = false) {
     const { ssrc } = packet.header;
     this.mediaSourceSsrc = ssrc;
     if (this.closed) return;
@@ -82,7 +90,11 @@ export class NackHandler {
       evicted.close();
       this.streams.delete(oldest);
     }
-    stream.addPacket(packet.header.sequenceNumber, packet.header.timestamp);
+    stream.addPacket(
+      packet.header.sequenceNumber,
+      packet.header.timestamp,
+      retransmission,
+    );
   }
 
   /**
@@ -115,10 +127,20 @@ export class NackHandler {
     return this.streams.get(ssrc)?.holeCount ?? 0;
   }
 
+  /** RTX-restored numbers remembered ahead of the media of `ssrc`. */
+  restoredCountOf(ssrc: number) {
+    return this.streams.get(ssrc)?.restoredCount ?? 0;
+  }
+
   close() {
     this.closed = true;
     for (const stream of this.streams.values()) stream.close();
     this.streams.clear();
+  }
+
+  /** Internal: drop the holes of old SRTP keys before asking for them. */
+  followSrtpRekey() {
+    this.receiver.followSrtpRekey();
   }
 
   /** Internal: send one NACK for `ssrc` and notify {@link onPacketLost}. */
@@ -154,11 +176,26 @@ interface Hole {
  * requested packet can always be verified when its RTX arrives.
  */
 class NackStream {
-  /** Extended (wrap-counting) sequence number and timestamp of the newest packet. */
-  private newestExt?: number;
+  /**
+   * Highest extended (wrap-counting) sequence number received on the media
+   * SSRC itself, the reference of {@link extend}.
+   */
+  private mediaExt?: number;
+  /** Newest 16-bit number when the media jumped ahead by half the numbers or more. */
+  private jumpedFrom?: number;
+  /**
+   * Extended sequence number and timestamp of the newest packet, RTX included:
+   * less than the SRTP replay window ahead of {@link mediaExt}.
+   */
+  private newestExt = 0;
   private newestTimestamp = 0;
   /** Holes by extended sequence number, oldest first (insertion order). */
   private readonly holes = new Map<number, Hole>();
+  /**
+   * RTX-restored numbers received before the first media packet, or too far
+   * ahead of the media (newest ones).
+   */
+  private readonly restoredEarly = new Set<number>();
   private nackLoop?: ReturnType<typeof setInterval>;
   private readonly ssrc: number;
   private readonly handler: NackHandler;
@@ -181,13 +218,55 @@ class NackStream {
     return this.holes.size;
   }
 
-  addPacket(sequenceNumber: number, timestamp: number) {
-    if (this.newestExt === undefined) {
-      this.newestExt = sequenceNumber;
+  get restoredCount() {
+    return this.restoredEarly.size;
+  }
+
+  addPacket(
+    sequenceNumber: number,
+    timestamp: number,
+    retransmission: boolean,
+  ) {
+    // As in `StreamStatistics.jumpedAhead`: SRTP drops a packet this far behind
+    // the highest one of the media SSRC, so the stream jumped ahead by half the
+    // numbers or more. Only media is compared, and only with media: RTX has its
+    // own SSRC and replay window, so it may restore a number of any age, and
+    // may be ahead of the media.
+    if (
+      !retransmission &&
+      this.mediaExt !== undefined &&
+      this.mediaExt - this.extend(sequenceNumber) >= SRTP_REPLAY_WINDOW_SIZE
+    ) {
+      this.close();
+      this.mediaExt = undefined;
+      this.jumpedFrom = this.newestExt & 0xffff;
+    }
+    if (this.mediaExt === undefined) {
+      if (retransmission) {
+        this.rememberRestored(sequenceNumber);
+        return;
+      }
+      this.mediaExt = this.newestExt = sequenceNumber;
       this.newestTimestamp = timestamp;
       return;
     }
     const ext = this.extend(sequenceNumber);
+    if (!retransmission) {
+      this.mediaExt = Math.max(this.mediaExt, ext);
+    } else if (ext - this.mediaExt >= SRTP_REPLAY_WINDOW_SIZE) {
+      // Too far ahead to move the position. It is an old number instead when a
+      // quarter of the numbers ahead or more: remembered, it would hide a loss
+      // one cycle later. After a jump, a number up to the one jumped from is an
+      // old one too until the media wraps.
+      const old =
+        ext - this.mediaExt >= 0x4000 ||
+        (this.jumpedFrom !== undefined &&
+          this.mediaExt <= 0xffff &&
+          ext > 0xffff &&
+          sequenceNumber <= this.jumpedFrom);
+      if (!old) this.rememberRestored(sequenceNumber);
+      return;
+    }
     if (ext <= this.newestExt) {
       // 遅着・再送で欠落が埋まった。台帳にない番号は重複か要求外なので何もしない。
       this.holes.delete(ext);
@@ -197,7 +276,11 @@ class NackStream {
 
     // 新しい欠落: 台帳に入るのは末尾 MAX_HOLES 個まで (それ以前は要求も検証もしない)。
     const from = Math.max(this.newestExt + 1, ext - MAX_HOLES);
+    let added = false;
+    const received = this.takeRestoredUpTo(ext);
     for (let missing = from; missing < ext; missing++) {
+      if (received?.has(missing)) continue;
+      added = true;
       this.holes.set(missing, {
         sequenceNumber: missing & 0xffff,
         timestampBefore: this.newestTimestamp,
@@ -208,12 +291,12 @@ class NackStream {
     this.newestExt = ext;
     this.newestTimestamp = timestamp;
     this.pruneHoles();
-    if (from < ext) this.startLoop();
+    if (added) this.startLoop();
   }
 
   /** Whether an RTX packet with this original number and timestamp fills a hole. */
   canRepair(sequenceNumber: number, timestamp: number, slack: number) {
-    if (this.newestExt === undefined) return false;
+    if (this.mediaExt === undefined) return false;
     const hole = this.holes.get(this.extend(sequenceNumber));
     if (!hole) return false;
     // 時刻は欠落直後の受信パケットからの符号付き差で比べる (32 bit の折り返しに依存しない)。
@@ -231,7 +314,7 @@ class NackStream {
    * `retryCount`) only stop the request and keep the hole verifiable.
    */
   private pruneHoles() {
-    const newest = this.newestExt!;
+    const newest = this.newestExt;
     for (const [ext] of this.holes) {
       // 16 bit の番号は 0x8000 以上離れると前後を区別できない。
       if (this.holes.size <= MAX_HOLES && newest - ext < 0x8000) break;
@@ -245,11 +328,32 @@ class NackStream {
     }
   }
 
-  /** `sequenceNumber` as the extended number nearest the newest. */
+  /** `sequenceNumber` as the extended number nearest the highest media one. */
   private extend(sequenceNumber: number) {
-    const newest = this.newestExt!;
-    const delta = (sequenceNumber - newest) & 0xffff;
-    return newest + (delta < 0x8000 ? delta : delta - 0x10000);
+    const media = this.mediaExt!;
+    const delta = (sequenceNumber - media) & 0xffff;
+    return media + (delta < 0x8000 ? delta : delta - 0x10000);
+  }
+
+  /** Take the numbers up to `ext` out of {@link restoredEarly}, if any are there. */
+  private takeRestoredUpTo(ext: number) {
+    if (this.restoredEarly.size === 0) return undefined;
+    const received = new Set<number>();
+    for (const early of this.restoredEarly) {
+      const earlyExt = this.extend(early);
+      if (earlyExt > ext) continue;
+      received.add(earlyExt);
+      this.restoredEarly.delete(early);
+    }
+    return received;
+  }
+
+  private rememberRestored(sequenceNumber: number) {
+    this.restoredEarly.add(sequenceNumber);
+    if (this.restoredEarly.size > LOST_SIZE) {
+      const [oldest] = this.restoredEarly;
+      this.restoredEarly.delete(oldest);
+    }
   }
 
   private startLoop() {
@@ -266,6 +370,7 @@ class NackStream {
   close() {
     this.stopLoop();
     this.holes.clear();
+    this.restoredEarly.clear();
   }
 
   private stopLoop() {
@@ -274,6 +379,7 @@ class NackStream {
   }
 
   private async sendNack() {
+    this.handler.followSrtpRekey();
     const lost = this.lostSeqNumbers;
     if (lost.length === 0) {
       this.stopLoop();

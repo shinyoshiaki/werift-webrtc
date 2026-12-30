@@ -1,10 +1,10 @@
 import type { CompatibilityOptionValue } from "./api/compatibilityOptions";
-import { DISCARD_HOST, DISCARD_PORT } from "./const";
+import { DISCARD_HOST, DISCARD_PORT, isSupportedMediaKind } from "./const";
 import { createWebRtcDomException } from "./errors";
 import type { RTCRtpTransceiver } from "./media";
-import { normalizeCodecMimeType } from "./media/codecCompatibility";
 import {
   type RTCRtpCodecParameters,
+  type RTCRtpHeaderExtensionParameters,
   RTCRtpSimulcastParameters,
 } from "./media/parameters";
 import type { MediaDirection } from "./media/rtpTransceiver";
@@ -371,7 +371,10 @@ export class SDPManager {
     type: "offer" | "answer" | "pranswer";
   }): SessionDescription {
     const description = SessionDescription.parse(sdp);
-    if (!isLocal && type === "offer") this.acceptBundleOnlyMedia(description);
+    if (!isLocal && type === "offer") {
+      this.acceptBundleOnlyMedia(description);
+      this.rejectUnsupportedMedia(description);
+    }
     this.validateDescription({ description, isLocal, signalingState, type });
     if (!isLocal && type !== "offer") this.alignInitialAnswerMids(description);
     this.validateSections(description, type, isLocal);
@@ -425,6 +428,29 @@ export class SDPManager {
         media.port = DISCARD_PORT;
         media.acceptedBundleOnly = true;
       }
+    }
+  }
+
+  /**
+   * RFC 3264 §6 / RFC 9429 §5.3.1: an m-line whose media type werift does not
+   * support is rejected on its own and the rest of the offer is negotiated.
+   * Its `port` becomes 0, so every "port 0 = rejected" check applies: the
+   * answer echoes it with port 0 outside the BUNDLE group, it gets no
+   * transceiver and no transport (unlike an audio / video m-line without a
+   * common codec, whose transceiver is stopped at the answer), and a later
+   * offer may reuse its position. `offeredPort` keeps the received port for
+   * `remoteDescription`. It runs after `acceptBundleOnlyMedia`, which needs
+   * the received port of an unsupported BUNDLE tag.
+   * @see tests/issue/985.test.ts "位置 $name の未対応 m-line だけを port 0 で拒否する"
+   */
+  private rejectUnsupportedMedia(offer: SessionDescription) {
+    for (const media of offer.media) {
+      if (isSupportedMediaKind(media.kind)) continue;
+      if (media.port !== 0 && !media.acceptedBundleOnly) {
+        media.offeredPort = media.port;
+      }
+      media.acceptedBundleOnly = false;
+      media.port = 0;
     }
   }
 
@@ -551,6 +577,13 @@ export class SDPManager {
     }
     for (const [index, media] of description.media.entries()) {
       const offered = offer.media[index];
+      // Test: tests/issue/985.test.ts "remote $type の kind が offer と違えば InvalidAccessError で拒否し、状態を変えない ($from → $to)"
+      if (!isLocal && media.kind !== offered.kind) {
+        throw createWebRtcDomException(
+          "InvalidAccessError",
+          "The media type of an answer m-line must match the offer",
+        );
+      }
       if (
         media.kind !== offered.kind ||
         (offered.rtp.muxId && media.rtp.muxId !== offered.rtp.muxId)
@@ -589,6 +622,63 @@ export class SDPManager {
     );
   }
 
+  /**
+   * The header extensions of every active m-line (port not 0) of the current
+   * and pending, local and remote descriptions: the ID -> URI mappings the
+   * session uses or proposes. A new m-line must not give one of these IDs to
+   * another URI (`TransceiverManager.assignConfiguredHeaderExtensions`).
+   *
+   * Only m-lines whose MID belongs to a live (not stopped) transceiver of
+   * this connection count: an m-line of a stopped or replaced transceiver
+   * left in old descriptions no longer reserves its IDs.
+   * @internal
+   */
+  sessionHeaderExtensions(
+    transceivers: readonly {
+      mid: string | null;
+      kind: string;
+      stopped: boolean;
+    }[],
+  ): {
+    kind: string;
+    headerExtensions: RTCRtpHeaderExtensionParameters[];
+  }[] {
+    const liveMids = new Map(
+      transceivers
+        .filter(
+          (transceiver) => !transceiver.stopped && transceiver.mid != undefined,
+        )
+        .map((transceiver) => [transceiver.mid!, transceiver.kind]),
+    );
+    return [
+      this.currentLocalDescription,
+      this.pendingLocalDescription,
+      this.currentRemoteDescription,
+      this.pendingRemoteDescription,
+    ].flatMap((description) =>
+      (description?.media ?? [])
+        .filter(
+          (media) =>
+            media.port !== 0 &&
+            media.rtp.muxId != undefined &&
+            liveMids.get(media.rtp.muxId) === media.kind,
+        )
+        .map((media) => ({
+          kind: media.kind,
+          headerExtensions: media.rtp.headerExtensions,
+        })),
+    );
+  }
+
+  /** @internal The MIDs of the applied local description that is not negotiated yet. */
+  pendingLocalMids(): Set<string> {
+    return new Set(
+      (this.pendingLocalDescription?.media ?? []).flatMap(
+        (media) => media.rtp.muxId ?? [],
+      ),
+    );
+  }
+
   private negotiatedHeaderExtensions(index: number) {
     const media = this.negotiatedMedia(index);
     if (!media) return [];
@@ -601,30 +691,49 @@ export class SDPManager {
 
   /**
    * RFC 8285 section 7: a header extension ID in use must not be remapped to
-   * another URI within the session (Chrome rejects it too). The router's ID
-   * map is shared by every m-line, so a remap in the proposal would reparse
-   * current RTP while the description is still pending. Adding extensions,
-   * or moving a URI to a new ID, stays allowed.
+   * another URI within the session (Chrome rejects it too): current RTP would
+   * be read with it while the description is still pending. An ID belongs to
+   * its m-line and to those it is bundled with, now or in the proposal, so
+   * other m-lines may use it for another URI. Adding extensions, or moving a
+   * URI to a new ID, stays allowed.
+   * @see tests/issue/googleMeetInterop.test.ts "BUNDLE を使わない m-line どうしは同じ ID を別の URI に使ったまま再交渉でき、同じ m-line での付け替えは拒否する"
    */
   private assertStableHeaderExtensionIds(next: SessionDescription) {
-    const active = new Map<number, string>();
-    for (const index of this.currentRemoteDescription?.media.keys() ?? []) {
-      for (const extension of this.negotiatedHeaderExtensions(index)) {
-        active.set(extension.id, extension.uri);
-      }
-    }
-    for (const media of next.media) {
-      if (media.port === 0) continue;
-      for (const extension of media.rtp.headerExtensions) {
-        const uri = active.get(extension.id);
-        if (uri !== undefined && uri !== extension.uri) {
+    const current = this.currentRemoteDescription;
+    if (!current) return;
+    const bundles = [current, next].flatMap(({ group }) =>
+      group.filter(({ semantic }) => semantic === "BUNDLE"),
+    );
+    next.media.forEach((media, nextIndex) => {
+      if (media.port === 0) return;
+      const mid = media.rtp.muxId;
+      const active = new Map<number, string>();
+      current.media.forEach((other, index) => {
+        const otherMid = other.rtp.muxId;
+        const shared =
+          index === nextIndex ||
+          bundles.some(
+            ({ items }) =>
+              mid !== undefined &&
+              otherMid !== undefined &&
+              items.includes(mid) &&
+              items.includes(otherMid),
+          );
+        if (!shared) return;
+        for (const { id, uri } of this.negotiatedHeaderExtensions(index)) {
+          active.set(id, uri);
+        }
+      });
+      for (const { id, uri } of media.rtp.headerExtensions) {
+        const used = active.get(id);
+        if (used !== undefined && used !== uri) {
           throw createWebRtcDomException(
             "InvalidModificationError",
-            `RTP header extension id ${extension.id} cannot be remapped within a session`,
+            `RTP header extension id ${id} cannot be remapped within a session`,
           );
         }
       }
-    }
+    });
   }
 
   /**
@@ -746,24 +855,16 @@ export class SDPManager {
         !t.stopped,
     );
     const placeholderIndices = new Set<number>();
+    const recycledByIndex = this.planRecycledMLines(
+      currentMedia,
+      transceivers,
+      added,
+    );
 
     currentMedia.forEach((m, i) => {
-      // werift also writes an `inactive` m-line with port zero, so only an
-      // m-line whose transceiver is gone or stopped is recyclable.
-      const owner = transceivers.find(
-        (t) => !!m.rtp.muxId && t.mid === m.rtp.muxId,
-      );
-      const recyclable =
-        m.kind !== "application" &&
-        (!owner || owner.stopped) &&
-        (m.port === 0 || this.currentRemoteDescription?.media[i]?.port === 0);
-      // A stopped position is reused only by the same kind (issue 705 design).
-      const index = recyclable
-        ? added.findIndex((transceiver) => transceiver.kind === m.kind)
-        : -1;
-      const recycled = index >= 0 ? added.splice(index, 1)[0] : undefined;
+      const recycled = recycledByIndex.get(i);
       if (recycled) {
-        recycled.mid = this.allocateMid(this.midSuffix ? "av" : "");
+        recycled.mid ??= this.allocateMid(this.midSuffix ? "av" : "");
         recycled.mLineIndex = i;
         description.media.push(
           this.createMediaDescriptionForTransceiver(
@@ -886,7 +987,8 @@ export class SDPManager {
       if (
         reservedIndex != undefined &&
         placeholderIndices.has(reservedIndex) &&
-        description.media[reservedIndex]?.kind === transceiver.kind
+        (description.media[reservedIndex]?.kind === transceiver.kind ||
+          !isSupportedMediaKind(description.media[reservedIndex].kind))
       ) {
         // 確定済みの port 0 位置を新しい MID で再利用する
         placeholderIndices.delete(reservedIndex);
@@ -933,6 +1035,69 @@ export class SDPManager {
 
     this.applyBundleCandidates(description);
     return description;
+  }
+
+  /**
+   * Which `added` transceiver takes which rejected position of the current
+   * description (JSEP 5.2.2), by m-line index. A stopped audio / video
+   * position is reused only by the same kind (issue 705 design); the position
+   * of an unsupported media type belongs to no transceiver, so audio and
+   * video may both take it. Same-kind positions are filled first. A position
+   * of an unsupported type that a transceiver already reserved is left to that
+   * one, and a transceiver whose reserved position went to another one of its
+   * kind takes a free position of an unsupported type.
+   * @see tests/issue/985.test.ts "同じ kind の停止位置を、未対応 kind の位置より先に再利用する"
+   */
+  private planRecycledMLines(
+    currentMedia: MediaDescription[],
+    transceivers: RTCRtpTransceiver[],
+    added: RTCRtpTransceiver[],
+  ) {
+    const recycled = new Map<number, RTCRtpTransceiver>();
+    const waiting = [...added];
+    const take = (
+      index: number,
+      accepts: (transceiver: RTCRtpTransceiver) => boolean,
+    ) => {
+      const position = waiting.findIndex(accepts);
+      if (position >= 0) recycled.set(index, waiting.splice(position, 1)[0]);
+    };
+    // werift also writes an `inactive` m-line with port zero, so only an
+    // m-line whose transceiver is gone or stopped is recyclable.
+    const recyclable = [...currentMedia.entries()].filter(([index, media]) => {
+      const owner = transceivers.find(
+        (t) => !!media.rtp.muxId && t.mid === media.rtp.muxId,
+      );
+      return (
+        media.kind !== "application" &&
+        (!owner || owner.stopped) &&
+        (media.port === 0 ||
+          this.currentRemoteDescription?.media[index]?.port === 0)
+      );
+    });
+    for (const [index, media] of recyclable) {
+      take(index, (transceiver) => transceiver.kind === media.kind);
+    }
+    // Reserved by addTransceiver() (no MID yet) or by an offer that is not
+    // committed (a MID the current description does not have).
+    const reserving = transceivers.filter(
+      (t) =>
+        !currentMedia.some((m) => !!t.mid && m.rtp.muxId === t.mid) &&
+        t.mLineIndex !== undefined &&
+        !t.stopping &&
+        !t.stopped,
+    );
+    waiting.push(...reserving.filter((t) => recycled.has(t.mLineIndex!)));
+    for (const [index, media] of recyclable) {
+      if (
+        isSupportedMediaKind(media.kind) ||
+        reserving.some((t) => t.mLineIndex === index)
+      ) {
+        continue;
+      }
+      take(index, () => true);
+    }
+    return recycled;
   }
 
   private liveTransportOr(
@@ -982,6 +1147,29 @@ export class SDPManager {
     signalingState: string;
     transportByMid?: Map<string, RTCDtlsTransport>;
   }): SessionDescription {
+    return this.buildAnswerSdpForAssociation({
+      transceivers,
+      sctpTransport,
+      signalingState,
+      transportByMid,
+      startsNewDtlsAssociation: () => false,
+    });
+  }
+
+  /** @internal */
+  buildAnswerSdpForAssociation({
+    transceivers,
+    sctpTransport,
+    signalingState,
+    transportByMid,
+    startsNewDtlsAssociation = () => false,
+  }: {
+    transceivers: RTCRtpTransceiver[];
+    sctpTransport: RTCSctpTransport | undefined;
+    signalingState: string;
+    transportByMid?: Map<string, RTCDtlsTransport>;
+    startsNewDtlsAssociation?: (transport: RTCDtlsTransport) => boolean;
+  }): SessionDescription {
     if (
       !["have-remote-offer", "have-local-pranswer"].includes(signalingState)
     ) {
@@ -995,6 +1183,9 @@ export class SDPManager {
     addSDPHeader("answer", description);
 
     const remoteDescription = this._remoteDescription;
+    // werift's answer can carry `a=extmap-allow-mixed` (it reads both forms),
+    // but RFC 8285 §6 only negotiates mixing when the offer has it too.
+    description.extMapAllowMixed = remoteDescription.extMapAllowMixed;
     const fallbackDtlsTransport = this.findLiveDtlsTransport(
       transceivers,
       sctpTransport,
@@ -1097,7 +1288,10 @@ export class SDPManager {
 
       // # determine DTLS role, or preserve the currently configured role
       if (media.dtlsParams && dtlsTransport) {
-        if (dtlsTransport.role === "auto") {
+        if (
+          dtlsTransport.role === "auto" ||
+          startsNewDtlsAssociation(dtlsTransport)
+        ) {
           // RFC 8842 section 5.3: answer `passive` to an `active` offer and
           // `active` to `actpass`/`passive`.
           media.dtlsParams.role =
@@ -1230,44 +1424,6 @@ export class SDPManager {
       );
   }
 
-  /**
-   * remote answer / pranswer を適用する前の検証。
-   * 非ゼロ port の RTP m-line が pending local offer と共通 codec を持たなければ拒否する。
-   */
-  private assertRemoteAnswerCodecs(remoteSdp: SessionDescription) {
-    if (!["answer", "pranswer"].includes(remoteSdp.type)) {
-      return;
-    }
-    const offer = this.pendingLocalDescription;
-    if (!offer) {
-      return;
-    }
-    remoteSdp.media.forEach((media, index) => {
-      if (!["audio", "video"].includes(media.kind) || media.port === 0) {
-        return;
-      }
-      const offered = offer.media[index];
-      if (!offered || offered.port === 0 || offered.kind !== media.kind) {
-        return;
-      }
-      const hasCommonCodec = media.rtp.codecs.some(
-        (codec) =>
-          codec.name.toLowerCase() !== "rtx" &&
-          offered.rtp.codecs.some(
-            (offeredCodec) =>
-              normalizeCodecMimeType(offeredCodec.mimeType) ===
-              normalizeCodecMimeType(codec.mimeType),
-          ),
-      );
-      if (!hasCommonCodec) {
-        throw createWebRtcDomException(
-          "InvalidAccessError",
-          `No common codec for m-line ${index} (mid=${media.rtp.muxId}) in remote ${remoteSdp.type}`,
-        );
-      }
-    });
-  }
-
   setLocalDescription(description: SessionDescription) {
     if (description.type === "offer" || description.type === "pranswer") {
       this.pendingLocalDescription = description;
@@ -1319,20 +1475,10 @@ export class SDPManager {
       signalingState,
       type: sessionDescription.type,
     });
-    this.validateRemoteDescription(remoteSdp);
 
     this.applyRemoteDescription(remoteSdp);
 
     return remoteSdp;
-  }
-
-  /**
-   * 状態を変更する前の remote description の検証。失敗時は signaling state /
-   * descriptions を保つ。answer / pranswer は pending local offer と共通 codec を持つ。
-   * (re-offer による BUNDLE の分割・統合は negotiation transaction が staged topology として扱う)
-   */
-  validateRemoteDescription(remoteSdp: SessionDescription) {
-    this.assertRemoteAnswerCodecs(remoteSdp);
   }
 
   applyRemoteDescription(remoteSdp: SessionDescription) {

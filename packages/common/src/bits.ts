@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 export class BitWriter {
   private bitLength: number;
 
@@ -22,10 +24,20 @@ export class BitWriter {
   }
 }
 
+/**
+ * Reads `length` bits of the octet `bits` from `startIndex` (0 is the most
+ * significant bit), cut at the end of the octet. Parsers rely on an exception
+ * when a truncated payload supplies `undefined` or a start index is outside
+ * the byte.
+ * @throws {RangeError} `bits` is not an octet or `startIndex` is outside it
+ */
 export function getBit(bits: number, startIndex: number, length: number = 1) {
-  let bin = bits.toString(2).split("");
-  bin = [...Array(8 - bin.length).fill("0"), ...bin];
-  const s = bin.slice(startIndex, startIndex + length).join("");
-  const v = Number.parseInt(s, 2);
-  return v;
+  if (!(bits >= 0 && bits <= 0xff)) {
+    throw new RangeError("getBit: not an octet");
+  }
+  if (!(startIndex >= 0 && startIndex < 8)) {
+    throw new RangeError("getBit: start index is outside the octet");
+  }
+  const end = Math.min(startIndex + length, 8);
+  return (bits >> (8 - end)) & ((1 << (end - startIndex)) - 1);
 }

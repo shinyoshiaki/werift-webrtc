@@ -1,3 +1,5 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 /**
  * DTLS protocol version selection for public Options.
  * Default when omitted is DTLS 1.2 only for backward compatibility.

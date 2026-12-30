@@ -141,10 +141,11 @@ bssl-echo: negotiated cipher=TLS_AES_128_GCM_SHA256 group=X25519MLKEM768 group_i
 5. **Dual-stack client and a forged HelloVerifyRequest** — a werift
    `[1.3, 1.2]` client gets a forged HelloVerifyRequest before BoringSSL's
    ServerHello (`WireImpairment.inboundFirst` / `holdInboundMs`) and answers it
-   on the DTLS 1.2 cookie path while BoringSSL continues DTLS 1.3. On plain UDP
-   the cookie ClientHello keeps `message_seq` 0, which BoringSSL takes as a
-   CH-A duplicate; with `message_seq` 1 BoringSSL aborts with
-   `EXCESS_HANDSHAKE_DATA` (observed while choosing the value).
+   on the DTLS 1.2 cookie path while BoringSSL continues DTLS 1.3. The cookie
+   ClientHello has `message_seq` 1 on every path (RFC 6347 §4.2.2, needed by
+   pion/dtls), so BoringSSL aborts with `EXCESS_HANDSHAKE_DATA`. The test pins
+   this known raw-UDP risk (the HelloVerifyRequest is unauthenticated; see
+   "Dual-stack cookie ClientHello `message_seq`" in `packages/dtls/README.md`).
 
 Every scenario checks the group from both sides: `SSL_get_group_id` (harness
 line) and werift's `negotiatedGroup` getter. Failures must surface alerts /

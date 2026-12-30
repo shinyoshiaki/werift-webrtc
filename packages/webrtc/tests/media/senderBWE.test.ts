@@ -2,6 +2,7 @@ import {
   LightweightBandwidthEstimator,
   SenderBandwidthEstimator,
 } from "../../src/media/sender/senderBWE";
+import { milliTime } from "../../src/utils";
 import { pendingFeedback, recordSentPackets } from "../fixture";
 
 describe("media/sender/senderBWE", () => {
@@ -17,7 +18,7 @@ describe("media/sender/senderBWE", () => {
   test("keeps sent packets for feedback only for a bounded time", () => {
     // Arrange: 10 秒前に送った 100 packet。
     const estimator = new LightweightBandwidthEstimator();
-    const now = Date.now();
+    const now = milliTime();
     recordSentPackets(estimator, { count: 100, sentAtMs: now - 10_000 });
 
     // Act: いま 1 packet 送る。

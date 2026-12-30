@@ -1,17 +1,17 @@
+import { debug } from "../imports/common";
 import type { DtlsSocket } from "../imports/dtls";
+import { SrtcpSession, SrtpSession } from "../imports/rtp";
 import {
-  debug,
   keyLength,
   type RtcpPacket,
   RtcpPacketConverter,
-  RtpPacket,
-  SrtcpSession,
+  type RtpPacket,
   SrtpAuthenticationError,
-  SrtpSession,
   saltLength,
-} from "../imports/rtp";
+} from "../imports/rtpSansIo";
 
 const log = debug("werift:packages/webrtc/src/transport/dtls-srtp.ts");
+const rtcpLog = debug("werift-rtp:packages/rtp/src/rtcp/rtcp.ts");
 
 /** @internal Derive SRTP/SRTCP sessions from the negotiated DTLS-SRTP keys. */
 export function createSrtpSessions(dtls: DtlsSocket) {
@@ -106,6 +106,16 @@ export class SrtpAccess {
     this.writable = false;
   }
 
+  /**
+   * Drops the SRTP keys and both permissions for a new DTLS association.
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "a new DTLS association drops the SRTP keys and both permissions"
+   * @see tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts "R: a new association's reset drops every readiness milestone, timestamp, SRTP key and permission, and a waiter is released only by a milestone reached again"
+   */
+  reset(): void {
+    this.sessions = undefined;
+    this.revoke();
+  }
+
   /** Stop writing (early output withdrawn) until the next {@link update}. */
   revokeWrite(): void {
     this.writable = false;
@@ -131,7 +141,7 @@ export function decryptRtcp(
     throw error;
   }
   try {
-    return RtcpPacketConverter.deSerialize(dec);
+    return RtcpPacketConverter.deSerialize(dec, rtcpLog);
   } catch (error) {
     log("dropping malformed SRTCP packet", error);
     return;
@@ -143,20 +153,13 @@ export function decryptRtp(
   srtp: SrtpSession,
   data: Buffer,
 ): RtpPacket | undefined {
-  let dec: Buffer;
   try {
-    dec = srtp.decrypt(data);
+    return srtp.decryptPacket(data);
   } catch (error) {
     if (error instanceof SrtpAuthenticationError) {
       log("dropping invalid SRTP packet", error);
       return;
     }
     throw error;
-  }
-  try {
-    return RtpPacket.deSerialize(dec);
-  } catch (error) {
-    log("dropping malformed SRTP packet", error);
-    return;
   }
 }

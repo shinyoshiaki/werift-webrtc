@@ -22,9 +22,9 @@ import {
   ProtocolVersionError,
 } from "../../version";
 import { type Dtls13Host, isStaleRxGeneration } from "./host";
+import { log } from "./log";
 import {
   AUTHENTICATED_FRAGMENT_TTL_MS,
-  log,
   MAX_ACK_RECORD_NUMBERS,
   MAX_HS_MESSAGE_BYTES,
   type ReceivedHandshake,

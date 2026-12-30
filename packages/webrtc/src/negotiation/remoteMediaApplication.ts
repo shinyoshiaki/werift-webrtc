@@ -1,6 +1,6 @@
 import type { TransceiverPairing } from "../api/peerConfig";
+import { isSupportedMediaKind } from "../const";
 import type {
-  RTCRtpCodecParameters,
   RTCRtpTransceiver,
   RtpRouter,
   TransceiverManager,
@@ -17,11 +17,13 @@ import type { SDPManager } from "../sdpManager";
 import type { RTCDtlsTransport } from "../transport/dtls";
 import type { RTCIceTransport } from "../transport/ice";
 import type { RTCSctpTransport } from "../transport/sctp";
+import { type NegotiatedCodecs, noNegotiatedCodecs } from "./answerCodecs";
 import {
   livePairingView,
   matchRemoteTransceiver,
   type PairingView,
 } from "./transceiverPairing";
+import { candidateCarrierOf, groupTagOf } from "./unsupportedMedia";
 
 type RemoteMediaEntry = {
   remoteMedia: MediaDescription;
@@ -138,7 +140,7 @@ export class RemoteMediaApplication {
 
   apply(
     remoteSdp: SessionDescription,
-    codecPlan: Map<number, RTCRtpCodecParameters[]> = new Map(),
+    codecPlan: Map<number, NegotiatedCodecs> = new Map(),
   ): RemoteMediaPlan {
     const bundleGroups =
       this.sdp.bundlePolicy === "disable"
@@ -194,8 +196,9 @@ export class RemoteMediaApplication {
         }
         return { remoteMedia, index: i, sctpTransport };
       }
-      if (!["audio", "video"].includes(remoteMedia.kind)) {
-        throw new Error("invalid media kind");
+      // An unsupported media type is rejected (port 0) without a transceiver.
+      if (!isSupportedMediaKind(remoteMedia.kind)) {
+        return { remoteMedia, index: i };
       }
       let transceiver = this.findTransceiver(remoteMedia, i, associated);
       if (!transceiver) {
@@ -323,10 +326,10 @@ export class RemoteMediaApplication {
       // only at the commit. New members join their group tag's transport.
       for (const group of bundleGroups) {
         const members = membersOf(group);
+        const tagMid = groupTagOf(remoteSdp, group);
         const tag =
-          members.find(
-            (entry) => entry.remoteMedia.rtp.muxId === group.items[0],
-          ) ?? members[0];
+          members.find((entry) => entry.remoteMedia.rtp.muxId === tagMid) ??
+          members[0];
         const shared = tag && ownerOf(tag)!.dtlsTransport;
         for (const entry of members) {
           const owner = ownerOf(entry)!;
@@ -354,10 +357,9 @@ export class RemoteMediaApplication {
       const members = membersOf(group);
       if (members.length === 0) continue;
       // The tag's transport first, then any other member's.
+      const tagMid = groupTagOf(remoteSdp, group);
       const preferred = [
-        ...members.filter(
-          (entry) => entry.remoteMedia.rtp.muxId === group.items[0],
-        ),
+        ...members.filter((entry) => entry.remoteMedia.rtp.muxId === tagMid),
         ...members,
       ];
       let shared = preferred
@@ -402,9 +404,15 @@ export class RemoteMediaApplication {
     remoteSdp: SessionDescription,
     entries: RemoteMediaEntry[],
     plan: RemoteMediaPlan,
-    codecPlan: Map<number, RTCRtpCodecParameters[]>,
+    codecPlan: Map<number, NegotiatedCodecs>,
   ) {
     const accepted = new Set<RemoteMediaEntry>();
+    // Local answers mirror the offer's a=extmap-allow-mixed; answers from the
+    // peer count only when the local offer had it too.
+    const extMapAllowMixed =
+      remoteSdp.extMapAllowMixed &&
+      (remoteSdp.type === "offer" ||
+        (this.sdp.pendingLocalDescription?.extMapAllowMixed ?? false));
     for (const entry of entries) {
       const { remoteMedia, index: i, transceiver } = entry;
       if (transceiver) {
@@ -415,7 +423,8 @@ export class RemoteMediaApplication {
               remoteMedia,
               remoteSdp.type,
               i,
-              codecPlan.get(i) ?? [],
+              codecPlan.get(i) ?? noNegotiatedCodecs(),
+              extMapAllowMixed,
             )
           ) {
             accepted.add(entry);
@@ -493,6 +502,25 @@ export class RemoteMediaApplication {
       }
     }
 
+    const acceptedMedia = new Set(
+      [...accepted].map(({ remoteMedia }) => remoteMedia),
+    );
+    // The rejected m-lines of an unsupported media type whose candidates
+    // belong to the transport of another m-line, by that m-line.
+    const carriedBy = new Map<MediaDescription, MediaDescription[]>();
+    for (const media of remoteSdp.media) {
+      const carrier = candidateCarrierOf(
+        remoteSdp,
+        media,
+        this.sdp.bundlePolicy,
+        (member) => !acceptedMedia.has(member),
+      );
+      if (!carrier || carrier === media) continue;
+      const carried = carriedBy.get(carrier) ?? [];
+      carried.push(media);
+      carriedBy.set(carrier, carried);
+    }
+
     for (const entry of entries) {
       const { remoteMedia } = entry;
       const owner = ownerOf(entry);
@@ -523,8 +551,9 @@ export class RemoteMediaApplication {
       const iceTransport = dtlsTransport.iceTransport;
       const bundledNonTag = !!group && groupParamSources.get(group) !== entry;
       const ownsGeneration = !preserveCurrentTransport || !!pendingTransport;
+      const carried = carriedBy.get(remoteMedia) ?? [];
 
-      plan.transportUpdates.push(() => {
+      plan.transportUpdates.push(async () => {
         if (remoteMedia.iceParams && ownsGeneration && !bundledNonTag) {
           // A rejected (port 0) m-line is not inactive media.
           const renomination = remoteSdp.media.some(
@@ -549,17 +578,45 @@ export class RemoteMediaApplication {
           }
         }
         if (remoteMedia.dtlsParams && ownsGeneration && !bundledNonTag) {
-          dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          if (
+            remoteSdp.type === "answer" &&
+            this.negotiation.startsNewDtlsAssociation(dtlsTransport)
+          ) {
+            dtlsTransport.retireAssociationPath();
+            try {
+              await this.sctp.resetForNewDtlsAssociation(dtlsTransport);
+            } finally {
+              // The new association starts even when ending the old SCTP association fails.
+              // Test: tests/issue/927.test.ts "$direction handover: the old SCTP association failing to stop still binds the new association, which connects with the new peer"
+              dtlsTransport.beginNewAssociation(remoteMedia.dtlsParams);
+            }
+          } else {
+            dtlsTransport.setRemoteParams(remoteMedia.dtlsParams);
+          }
         }
 
         // # add ICE candidates
         if (ownsGeneration && !bundledNonTag) {
           remoteMedia.iceCandidates.forEach(iceTransport.addRemoteCandidate);
+          const added = new Set(
+            remoteMedia.iceCandidates.map((c) => c.toJSON().candidate),
+          );
+          for (const candidate of carried.flatMap(
+            (media) => media.iceCandidates,
+          )) {
+            const text = candidate.toJSON().candidate;
+            if (added.has(text)) continue;
+            added.add(text);
+            iceTransport.addRemoteCandidate(candidate);
+          }
         }
 
         // End-of-candidates ends the shared generation whichever BUNDLE
         // m-line carries it; it runs after every m-line's candidates.
-        if (remoteMedia.iceCandidatesComplete && ownsGeneration) {
+        if (
+          ownsGeneration &&
+          [remoteMedia, ...carried].some((media) => media.iceCandidatesComplete)
+        ) {
           plan.endOfCandidates.push(iceTransport);
         }
 

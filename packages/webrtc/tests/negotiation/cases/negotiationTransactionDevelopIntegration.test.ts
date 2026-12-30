@@ -380,9 +380,10 @@ describe("develop features inside the negotiation transaction", () => {
         await a.getSenders()[0].replaceTrack(replacement);
         const answer = await b.createAnswer();
 
-        // Act: H264 の remote pranswer を暫定適用してから rollback する。
+        // Act: H264 の remote pranswer を適用してから rollback する。
         await c.setRemote(a, answer, { type: "pranswer" });
-        expect(replacement.codec?.name.toUpperCase()).toEqual("H264");
+        // Assert: 確定済みのセッションは pranswer で送信形式を変えず、差し替えた track も current の VP8 のまま。
+        expect(replacement.codec?.name.toUpperCase()).toEqual("VP8");
         await c.setLocal(a, "rollback");
 
         // Assert: 差し替えた track の codec も current の VP8 に戻る。

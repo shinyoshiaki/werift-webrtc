@@ -1,79 +1,157 @@
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
 import type { RtpHeader } from "../../rtp/rtp";
+import { CipherAesGcm } from "../cipher/gcm";
+import type { SrtpAesProvider } from "../cipher/provider";
 import { ProtectionProfileAeadAes128Gcm, type SrtpProfile } from "../const";
-import { SrtpAuthenticationError, SrtpReplayError } from "../error";
+import {
+  SrtpAuthenticationError,
+  SrtpReplayError,
+  SrtpRolloverCounterOverflowError,
+} from "../error";
 import { parseSrtpRtpHeader } from "../packet";
 import { SrtpReplayWindow } from "../replay";
-import {
-  Context,
-  SrtpRolloverCounterOverflowError,
-  type SrtpSsrcState,
-} from "./context";
+import { Context } from "./context";
 
 export class SrtpContext extends Context {
   /** Receive-side replay windows (RFC 3711 §3.3.2), per SSRC. */
   /** @internal */
   readonly rtpReplayWindows: { [ssrc: number]: SrtpReplayWindow } = {};
 
-  constructor(masterKey: Buffer, masterSalt: Buffer, profile: SrtpProfile) {
-    super(masterKey, masterSalt, profile);
+  constructor(
+    masterKey: Buffer,
+    masterSalt: Buffer,
+    profile: SrtpProfile,
+    aes: SrtpAesProvider,
+  ) {
+    super(masterKey, masterSalt, profile, aes);
   }
 
-  encryptRtp(payload: Buffer, header: RtpHeader) {
-    const s = this.getSrtpSsrcState(header.ssrc);
-    const roc = this.estimateRolloverCounter(header.sequenceNumber, s);
+  // A packet is handled in steps, so that the native library
+  // (native/slices/srtp.mts) can run the cipher on the payload outside this
+  // code: plan (state and header only) -> cipher -> commit.
 
-    const enc = this.cipher.encryptRtp(header, payload, roc);
-    this.commitPacketIndex(header.sequenceNumber, roc, s);
-    return enc;
+  /**
+   * Plans the protection of a packet: its ROC, with the send state advanced.
+   * @throws {SrtpRolloverCounterOverflowError}
+   */
+  planRtpProtection(ssrc: number, sequenceNumber: number): number {
+    const s = this.getSrtpSsrcState(ssrc);
+    const roc = this.estimateRolloverCounter(sequenceNumber, s);
+    this.commitPacketIndex(sequenceNumber, roc, s);
+    return roc;
   }
 
-  decryptRtp(cipherText: Buffer): [Buffer, RtpHeader] {
-    const header = parseSrtpRtpHeader(cipherText, this.rtpAuthTagLength);
-
-    const existingState = this.srtpSSRCStates[header.ssrc];
-    const nextState: SrtpSsrcState = existingState
-      ? { ...existingState }
-      : {
-          ssrc: header.ssrc,
-          rolloverCounter: 0,
-          lastSequenceNumber: 0,
-        };
-    let roc: number;
+  /**
+   * Plans the unprotection of a received packet without changing any state:
+   * nothing about the packet is authenticated yet.
+   * @throws {SrtpAuthenticationError} malformed, or its ROC is exhausted
+   * @throws {SrtpReplayError}
+   */
+  planRtpUnprotection(packet: Buffer): SrtpUnprotectionPlan {
+    const header = parseSrtpRtpHeader(packet, this.rtpAuthTagLength);
+    const ssrc = header.ssrc;
+    const s = this.srtpSSRCStates[ssrc];
+    let rolloverCounter = 0;
     try {
-      roc = this.estimateRolloverCounter(header.sequenceNumber, nextState);
+      if (s) {
+        rolloverCounter = this.estimateRolloverCounter(
+          header.sequenceNumber,
+          s,
+        );
+      }
     } catch (error) {
       if (error instanceof SrtpRolloverCounterOverflowError) {
         throw new SrtpAuthenticationError(error.message);
       }
       throw error;
     }
+    const index = rolloverCounter * 0x10000 + header.sequenceNumber;
+    const replay = this.rtpReplayWindows[ssrc];
+    if (replay && !replay.check(index)) throw srtpReplayError(ssrc, index);
+    return { header, rolloverCounter, index };
+  }
 
-    // RFC 3711 §3.3.2: reject replayed / too-old packets by packet index.
-    // A new SSRC gets its window only after authentication, so forged
-    // packets with arbitrary SSRCs cannot grow receiver state.
-    const index = roc * 0x10000 + header.sequenceNumber;
-    const existingReplay = this.rtpReplayWindows[header.ssrc];
-    if (existingReplay && !existingReplay.check(index)) {
-      throw new SrtpReplayError(
-        `SRTP replay rejected (ssrc=${header.ssrc} index=${index})`,
-      );
+  /**
+   * Accepts a packet that was authenticated and decrypted: records its index
+   * and advances the ROC. RFC 3711 §3.3.2. A new SSRC gets its state only
+   * here, so forged packets with arbitrary SSRCs cannot grow it.
+   * @throws {SrtpReplayError} the same index was accepted after the plan
+   */
+  commitRtpUnprotection(ssrc: number, index: number): void {
+    let replay = this.rtpReplayWindows[ssrc];
+    if (!replay) {
+      replay = new SrtpReplayWindow();
+      this.rtpReplayWindows[ssrc] = replay;
+    } else if (!replay.check(index)) {
+      throw srtpReplayError(ssrc, index);
     }
-
-    const dec = this.cipher.decryptRtp(cipherText, roc, header);
-    const replay = existingReplay ?? new SrtpReplayWindow();
     replay.accept(index);
-    this.rtpReplayWindows[header.ssrc] = replay;
-    this.commitPacketIndex(header.sequenceNumber, roc, nextState);
-    if (existingState) {
-      Object.assign(existingState, nextState);
-    } else {
-      this.srtpSSRCStates[header.ssrc] = nextState;
-    }
+    this.commitPacketIndex(
+      index % 0x10000,
+      Math.floor(index / 0x10000),
+      this.getSrtpSsrcState(ssrc),
+    );
+  }
 
-    return dec;
+  encryptRtp(payload: Buffer, header: RtpHeader) {
+    // Not planRtpProtection: a header that cannot be serialized must not
+    // advance the state.
+    const s = this.getSrtpSsrcState(header.ssrc);
+    const roc = this.estimateRolloverCounter(header.sequenceNumber, s);
+
+    // Narrowed to one cipher class before the call: an RtpHeader passed to a
+    // method of the CipherAesCtr | CipherAesGcm union makes the Sans-I/O
+    // scriptc --lib build fail (SC4005).
+    const cipher = this.cipher;
+    const enc =
+      cipher instanceof CipherAesGcm
+        ? cipher.encryptRtp(header, payload, roc)
+        : cipher.encryptRtp(header, payload, roc);
+    this.commitPacketIndex(header.sequenceNumber, roc, s);
+    return enc;
+  }
+
+  /** The decrypted packet (header, payload, padding) and its header. */
+  decryptRtp(cipherText: Buffer): [Buffer, RtpHeader] {
+    const [payload, header] = this.openRtp(cipherText);
+    const headerBuffer = cipherText.subarray(0, header.payloadOffset);
+    return [Buffer.concat([headerBuffer, payload]), header];
+  }
+
+  /**
+   * Authenticate and decrypt a packet without rebuilding it: the payload
+   * (padding included) and the header, whose extensions are views of
+   * `cipherText`.
+   * @internal
+   */
+  openRtp(cipherText: Buffer): [Buffer, RtpHeader] {
+    const { header, rolloverCounter, index } =
+      this.planRtpUnprotection(cipherText);
+    // Narrowed per cipher class for scriptc --lib (see encryptRtp).
+    const cipher = this.cipher;
+    const payload =
+      cipher instanceof CipherAesGcm
+        ? cipher.openRtp(cipherText, rolloverCounter, header)
+        : cipher.openRtp(cipherText, rolloverCounter, header);
+    // Recheck after authentication: another plan may have accepted this index.
+    this.commitRtpUnprotection(header.ssrc, index);
+    return [payload, header];
   }
 
   private get rtpAuthTagLength() {
     return this.profile === ProtectionProfileAeadAes128Gcm ? 16 : 10;
   }
 }
+
+/** What the cipher step needs to know about a received SRTP packet. */
+export interface SrtpUnprotectionPlan {
+  /** Not authenticated yet; its padding is unknown until the decryption. */
+  header: RtpHeader;
+  rolloverCounter: number;
+  /** ROC * 2^16 + SEQ */
+  index: number;
+}
+
+const srtpReplayError = (ssrc: number, index: number) =>
+  new SrtpReplayError(`SRTP replay rejected (ssrc=${ssrc} index=${index})`);

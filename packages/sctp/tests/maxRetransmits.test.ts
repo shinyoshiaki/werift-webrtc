@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { SCTP, SctpSendResult } from "../src";
+import { SCTP, SCTP_STATE, SctpSendResult } from "../src";
 import { type DataChunk, ForwardTsnChunk, ReConfigChunk } from "../src/chunk";
 import {
   advancePastT3,
@@ -8,6 +8,7 @@ import {
   createConnectedSctpPair,
   createControlledTransport,
   createDataLossPair,
+  createHoldableTransport,
   createMockSctp,
   createZeroWindowMockSctp,
   disposeMockSctp,
@@ -16,13 +17,14 @@ import {
   fireT3,
   flightSizeOf,
   flushImmediates,
+  internalsOf,
   outboundQueueOf,
   receiveInitAck,
   receiveInitTagged,
   receiveSack,
-  reportHeadMissing,
   recordedData,
   recordedForwardTsns,
+  reportHeadMissing,
   sendHeadWithThreeFollowers,
   sendMessage,
   sentDataTsns,
@@ -182,8 +184,8 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
           .map((c) => c.tsn),
       ).toEqual([z]);
       // T3 で縮んだ cwnd / ssthresh を大きな既知値に戻し、loss 判定による変化を検出できるようにする
-      (sctp as any).cwnd = 20000;
-      (sctp as any).ssthresh = 100000;
+      internalsOf(sctp).cwnd = 20000;
+      internalsOf(sctp).ssthresh = 100000;
 
       // Act: R と後続 W を新たに gap-ack する SACK で、破棄済み Z の欠落を 3 回報告する
       for (let i = 0; i < 3; i++) {
@@ -197,9 +199,9 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       }
 
       // Assert: 破棄済みチャンクの miss は loss 扱いされず、ssthresh も cwnd も縮まない
-      expect((sctp as any).ssthresh).toBe(100000);
-      expect((sctp as any).cwnd).toBeGreaterThanOrEqual(20000);
-      expect((sctp as any).fastRecoveryExit).toBeUndefined();
+      expect(internalsOf(sctp).ssthresh).toBe(100000);
+      expect(internalsOf(sctp).cwnd).toBeGreaterThanOrEqual(20000);
+      expect(internalsOf(sctp).fastRecoveryExit).toBeUndefined();
     } finally {
       await disposeMockSctp(sctp);
     }
@@ -213,17 +215,17 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       const t0 = await sendHeadWithThreeFollowers(sctp, { maxRetransmits: 0 });
       const allowanceBeforeTransmit: boolean[] = [];
       sctp.onSackReceived = async () => {
-        allowanceBeforeTransmit.push((sctp as any).fastRecoveryTransmit);
+        allowanceBeforeTransmit.push(internalsOf(sctp).fastRecoveryTransmit);
       };
 
       // Act: 先頭だけ欠けた Gap SACK を 3 回受け、Fast Retransmit で先頭を破棄させる
       await reportHeadMissing(sctp, t0);
 
       // Assert: 3 回目で fast recovery に入るが、再送対象がないので loss 分岐は許可を立てない
-      expect((sctp as any).fastRecoveryExit).toBeDefined();
+      expect(internalsOf(sctp).fastRecoveryExit).toBeDefined();
       expect(allowanceBeforeTransmit).toEqual([false, false, false]);
       // Assert: transmit 後も許可は残らない
-      expect((sctp as any).fastRecoveryTransmit).toBe(false);
+      expect(internalsOf(sctp).fastRecoveryTransmit).toBe(false);
     } finally {
       await disposeMockSctp(sctp);
     }
@@ -239,7 +241,7 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       });
       const allowanceBeforeTransmit: boolean[] = [];
       sctp.onSackReceived = async () => {
-        allowanceBeforeTransmit.push((sctp as any).fastRecoveryTransmit);
+        allowanceBeforeTransmit.push(internalsOf(sctp).fastRecoveryTransmit);
         // SACK 処理 (再送マーク) と transmit の間で先頭の寿命を切らす
         if (allowanceBeforeTransmit.length === 3) vi.advanceTimersByTime(2_000);
       };
@@ -257,11 +259,47 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
         sentForwardTsns(transport, before).map((c) => c.cumulativeTsn),
       ).toContain(t0);
       // Assert: 使われなかった許可は残らない
-      expect((sctp as any).fastRecoveryTransmit).toBe(false);
+      expect(internalsOf(sctp).fastRecoveryTransmit).toBe(false);
       expectFlightSizeInvariant(sctp);
     } finally {
       await disposeMockSctp(sctp);
       vi.useRealTimers();
+    }
+  });
+
+  test("a Fast Retransmit allowance whose chunk is acked before transmit does not outlive it", async () => {
+    // Arrange: 先頭の後ろに信頼メッセージを 3 件送り、以後の送信を保留する
+    const { transport, hold, release } = createHoldableTransport();
+    const sctp = SCTP.client(transport, 5000);
+    sctp.setRemotePort(5001);
+    const internal = internalsOf(sctp);
+    internal.associationState = SCTP_STATE.ESTABLISHED;
+    try {
+      const t0 = await sendHeadWithThreeFollowers(sctp);
+      hold();
+      await sendMessage(sctp, 100);
+
+      // Act: 送信の保留中に、先頭だけ欠けた Gap SACK を 3 回受ける
+      for (const end of [2, 3, 4]) {
+        void receiveSack(sctp, buildSack(tsnBefore(t0), [[2, end]]));
+      }
+      await settle();
+      // Assert: 先頭が再送待ちになり、許可が立っている（再送はまだ出ていない）
+      expect(internal.retransmitCount).toBe(1);
+      expect(internal.fastRecoveryTransmit).toBe(true);
+
+      // Act: 再送の前に先頭まで確認され、保留が解ける
+      void receiveSack(sctp, buildSack(t0 + 3));
+      release();
+      await settle();
+
+      // Assert: 使われなかった許可は残らない
+      expect(internal.retransmitCount).toBe(0);
+      expect(internal.fastRecoveryTransmit).toBe(false);
+      expectFlightSizeInvariant(sctp);
+    } finally {
+      release();
+      await sctp.stop();
     }
   });
 
@@ -314,7 +352,7 @@ describe("PR-SCTP retransmission-count (maxRetransmits) abandonment", () => {
       const forwardTsn = recordedForwardTsns(pair.recorder)[0];
       expect(forwardTsn?.cumulativeTsn).toBe(lost.tsn);
       expect(forwardTsn?.streams).toEqual([]);
-      expect((pair.server as any).lastReceivedTsn).toBe(lost.tsn);
+      expect(internalsOf(pair.server).lastReceivedTsn).toBe(lost.tsn);
       expect(sentQueueOf(pair.client)).toHaveLength(0);
 
       // Act: 2 件目を送る
@@ -473,13 +511,15 @@ describe("PR-SCTP is used only with a peer that announced it (RFC 3758 §3.3)", 
 
   test("a message queued with a lifetime before the handshake is abandoned once the peer announces PR-SCTP", async () => {
     // Arrange: ハンドシェイク前 (COOKIE_WAIT) に送信待ちの寿命付きメッセージを作り、PR-SCTP 未通知のまま寿命を過ぎさせる
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+    });
     const { transport } = createControlledTransport();
     const sctp = SCTP.client(transport, 5000);
     try {
       await sctp.start(5001);
       // 受信ウィンドウ 0 として、メッセージを送信待ちに留める
-      (sctp as any).peerAdvertisedRwnd = 0;
+      internalsOf(sctp).peerAdvertisedRwnd = 0;
       let result: SctpSendResult | undefined;
       void sctp
         .send(0, 51, Buffer.alloc(100, 1), { expiry: Date.now() + 100 })
@@ -540,7 +580,9 @@ describe("PR-SCTP is used only with a peer that announced it (RFC 3758 §3.3)", 
 
   test("a message waiting for the window past its expiry is kept, without spinning the expiry timer", async () => {
     // Arrange: PR-SCTP を通知しなかった相手が受信ウィンドウ 0 を通知し、寿命付きメッセージが送信待ちに残る
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+    });
     const { sctp } = createZeroWindowMockSctp();
     sctp.remotePartialReliability = false;
     try {

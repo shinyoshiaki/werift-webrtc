@@ -16,6 +16,7 @@ import {
   RtcpRrPacket,
   RtcpSrPacket,
   type RtpPacket,
+  type SrtpSession,
   type TransportWideCCPayload,
   unwrapRtx,
 } from "../imports/rtp";
@@ -23,7 +24,7 @@ import type { ReceiverNegotiationState } from "../negotiation/internalState";
 import { codecParametersFromString } from "../sdp";
 import type { RTCDtlsTransport } from "../transport/dtls";
 import type { Kind } from "../types/domain";
-import { compactNtp, ntpTimeToEpochMs, timestampSeconds } from "../utils";
+import { compactNtp, ntpTimeToEpochMs } from "../utils";
 import { deliveredTrackCodec, primaryTrackCodec } from "./codecCompatibility";
 import { usePLI, useTWCC } from "./extension/rtcpFeedback";
 import type {
@@ -72,6 +73,9 @@ const MAX_RETIRED_SSRCS_PER_RID = 8;
 /** Timestamp slack, in seconds of the media clock, of a hole (see `NackHandler.canRepair`). */
 const RTX_TIMESTAMP_SLACK_SECONDS = 1;
 
+/** The report count of an RTCP header is 5 bits (RFC 3550 §6.4.2). */
+const MAX_REPORT_BLOCKS = 31;
+
 const log = debug("werift:packages/webrtc/src/media/rtpReceiver.ts");
 
 /**
@@ -90,8 +94,8 @@ export type FallbackStream = {
   codec?: RTCRtpCodecParameters;
   /** Payload type of the packet that taught the SSRC (RED / media, as received). */
   payloadType: number;
-  /** Highest extended sequence number seen. */
-  highestExt: number;
+  /** Highest extended sequence number seen with the current SRTP keys. */
+  highestExt?: number;
   /**
    * Extended sequence number of the packet whose MID last set the mapping
    * (RFC 9143 section 9.2: an older packet's MID does not change it).
@@ -180,7 +184,7 @@ export class RTCRtpReceiver {
   private readonly droppedFidRtxSsrcs: number[] = [];
   private readonly rejectedSsrcs: number[] = [];
   private readonly nack = new NackHandler(this);
-  private readonly audioRedHandler = new RedHandler();
+  private audioRedHandler = new RedHandler();
 
   readonly type = "receiver";
   readonly uuid = randomUUID().toString();
@@ -197,7 +201,7 @@ export class RTCRtpReceiver {
    * compactNtp
    */
   readonly lastSRtimestamp: { [ssrc: number]: number } = {};
-  /**seconds */
+  /** Epoch seconds of the monotonic clock ({@link getStatsTimestamp}). */
   readonly receiveLastSRTimestamp: { [ssrc: number]: number } = {};
   readonly onPacketLost = this.nack.onPacketLost;
   readonly onRtcp = new Event<[RtcpPacket]>();
@@ -218,6 +222,8 @@ export class RTCRtpReceiver {
   rtcpRunning = false;
   private rtcpCancel = new AbortController();
   private remoteStreams: { [ssrc: number]: StreamStatistics } = {};
+  /** SRTP session the receive state belongs to; another one means new keys. */
+  private srtpSession?: SrtpSession;
   private senderReportsReceivedBySsrc: { [ssrc: number]: number } = {};
   private remoteTimestampsBySsrc: { [ssrc: number]: number } = {};
   private remotePacketCountBySsrc: { [ssrc: number]: number } = {};
@@ -235,7 +241,23 @@ export class RTCRtpReceiver {
   /** Media payload type last received on each SSRC (RTX resolved to its media SSRC). */
   private payloadTypeBySsrc: { [ssrc: number]: number } = {};
 
-  constructor(config: PeerConfig, kind: Kind, rtcpSsrc: number) {
+  private readonly headerExtensionsOf?: (
+    packet: RtpPacket,
+  ) => RtpReceiveInfo["headerExtensions"];
+
+  /**
+   * @param headerExtensionsOf Internal: the ID → URI list a packet of this
+   * m-line is read with, delivered with it (`RtpReceiveInfo.headerExtensions`).
+   */
+  constructor(
+    config: PeerConfig,
+    kind: Kind,
+    rtcpSsrc: number,
+    headerExtensionsOf?: (
+      packet: RtpPacket,
+    ) => RtpReceiveInfo["headerExtensions"],
+  ) {
+    this.headerExtensionsOf = headerExtensionsOf;
     this.config = config;
     this.kind = kind;
     this.rtcpSsrc = rtcpSsrc;
@@ -254,7 +276,38 @@ export class RTCRtpReceiver {
     if (this.receiverTWCCTransport && this.receiverTWCCTransport !== dtls) {
       this.releaseReceiverTWCC();
     }
+    // The peer continues its streams on another transport.
+    if (this.dtlsTransport !== dtls) this.srtpSession = undefined;
     this.dtlsTransport = dtls;
+  }
+
+  /**
+   * After an SRTP re-key (the peer restarted DTLS) the peer may continue every
+   * SSRC from any sequence number, and its clock may differ: whatever compares
+   * packets with earlier ones starts from the next packet, like in a new
+   * receiver. The totals of the statistics continue. `retiredSsrcsByRid`
+   * stays, too: a peer that restarted picks new SSRCs, and one that did not
+   * still needs the RID of a replaced FID media SSRC. Every entry point that
+   * receives, learns or reports runs it first. `ReceiverTWCC` does the same
+   * for its own.
+   * @internal
+   */
+  followSrtpRekey() {
+    const srtp = this.dtlsTransport?.srtp;
+    if (srtp === this.srtpSession) return;
+    const rekeyed = this.srtpSession !== undefined;
+    this.srtpSession = srtp;
+    if (!rekeyed) return;
+    for (const stream of Object.values(this.remoteStreams)) stream.restart();
+    for (const ssrc of this.nack.ssrcs) this.nack.forget(ssrc);
+    this.audioRedHandler = new RedHandler();
+    clearTable(this.probePaddingCompactBySsrc);
+    clearTable(this.lastSRtimestamp);
+    clearTable(this.receiveLastSRTimestamp);
+    for (const stream of this.fallbackStreams.values()) {
+      stream.highestExt = undefined;
+      stream.midUpdateExt = undefined;
+    }
   }
 
   /** Drop this receiver's reference to the transport-shared TWCC generator. */
@@ -372,13 +425,14 @@ export class RTCRtpReceiver {
     payloadType: number,
     from: { sequenceNumber: number; mid: boolean } | FallbackStream,
   ) {
+    this.followSrtpRekey();
     const codec = deliveredTrackCodec(
       this.kind,
       this.codecs[payloadType],
       this.codecArray,
     );
     const stream: FallbackStream =
-      "highestExt" in from
+      "payloadType" in from
         ? { ...from, codec, payloadType }
         : {
             codec,
@@ -410,6 +464,7 @@ export class RTCRtpReceiver {
    * receiver that takes it, so an invalid packet moves nothing.
    */
   observeFallbackPacket(ssrc: number, sequenceNumber: number) {
+    this.followSrtpRekey();
     const stream = this.fallbackStreams.get(ssrc);
     if (!stream) return undefined;
     const ext = extendRtpSequence(sequenceNumber, stream.highestExt);
@@ -418,7 +473,10 @@ export class RTCRtpReceiver {
     return {
       ext,
       midMayUpdate,
-      stream: { ...stream, highestExt: Math.max(stream.highestExt, ext) },
+      stream: {
+        ...stream,
+        highestExt: Math.max(stream.highestExt ?? ext, ext),
+      },
     };
   }
 
@@ -430,7 +488,7 @@ export class RTCRtpReceiver {
   acceptFallbackPacket(ssrc: number, ext: number, ownMid: boolean) {
     const stream = this.fallbackStreams.get(ssrc);
     if (!stream) return;
-    if (ext > stream.highestExt) stream.highestExt = ext;
+    stream.highestExt = Math.max(stream.highestExt ?? ext, ext);
     if (ownMid) stream.midUpdateExt = ext;
   }
 
@@ -952,44 +1010,64 @@ export class RTCRtpReceiver {
           signal: this.rtcpCancel.signal,
         });
 
-        const reports = Object.entries(this.remoteStreams).map(
-          ([ssrc, stream]) => {
-            let lastSRtimestamp = 0,
-              delaySinceLastSR = 0;
-            if (this.lastSRtimestamp[ssrc]) {
-              lastSRtimestamp = this.lastSRtimestamp[ssrc];
-              const delaySeconds =
-                timestampSeconds() - this.receiveLastSRTimestamp[ssrc];
-              if (delaySeconds > 0 && delaySeconds < 65536) {
-                delaySinceLastSR = int(delaySeconds * 65536);
-              }
-            }
-
-            return new RtcpReceiverInfo({
-              ssrc: Number(ssrc),
-              fractionLost: stream.fraction_lost,
-              packetsLost: stream.packets_lost,
-              highestSequence: stream.max_seq,
-              jitter: stream.jitter,
-              lsr: lastSRtimestamp,
-              dlsr: delaySinceLastSR,
-            });
-          },
-        );
-
-        const packet = new RtcpRrPacket({ ssrc: this.rtcpSsrc, reports });
+        const packets = this.buildReceiverReports();
+        const dtls = this.dtlsTransport;
+        const srtp = dtls?.srtp;
 
         try {
           if (this.config.debug.receiverReportDelay) {
             await setTimeout(this.config.debug.receiverReportDelay);
           }
-          await this.dtlsTransport.sendRtcp([packet]);
+          // One datagram each: many report blocks do not fit an MTU.
+          for (const packet of packets) {
+            // Re-keyed while waiting: the rest describes streams, and repeats
+            // Sender Report times, of the old keys.
+            if (this.dtlsTransport === dtls && dtls?.srtp !== srtp) break;
+            await this.dtlsTransport.sendRtcp([packet]);
+          }
         } catch (error) {
           log("sendRtcp failed", error);
           await setTimeout(500 + Math.random() * 1000);
         }
       }
     } catch (error) {}
+  }
+
+  /**
+   * Receiver Reports covering every remote stream, at least one; starts their
+   * next loss interval.
+   */
+  private buildReceiverReports() {
+    this.followSrtpRekey();
+    const reports = Object.entries(this.remoteStreams).map(([ssrc, stream]) => {
+      let lastSRtimestamp = 0,
+        delaySinceLastSR = 0;
+      if (this.lastSRtimestamp[ssrc]) {
+        lastSRtimestamp = this.lastSRtimestamp[ssrc];
+        const delaySeconds =
+          getStatsTimestamp() / 1000 - this.receiveLastSRTimestamp[ssrc];
+        if (delaySeconds > 0 && delaySeconds < 65536) {
+          delaySinceLastSR = int(delaySeconds * 65536);
+        }
+      }
+
+      return new RtcpReceiverInfo({
+        ssrc: Number(ssrc),
+        ...stream.takeReceptionReport(),
+        lsr: lastSRtimestamp,
+        dlsr: delaySinceLastSR,
+      });
+    });
+    const packets: RtcpRrPacket[] = [];
+    do {
+      packets.push(
+        new RtcpRrPacket({
+          ssrc: this.rtcpSsrc,
+          reports: reports.splice(0, MAX_REPORT_BLOCKS),
+        }),
+      );
+    } while (reports.length > 0);
+    return packets;
   }
 
   private getInboundRtpStatsId(track: MediaStreamTrack) {
@@ -1164,6 +1242,7 @@ export class RTCRtpReceiver {
   }
 
   handleRtcpPacket(packet: RtcpPacket) {
+    this.followSrtpRekey();
     switch (packet.type) {
       case RtcpSrPacket.type:
         {
@@ -1171,7 +1250,7 @@ export class RTCRtpReceiver {
           this.lastSRtimestamp[sr.ssrc] = compactNtp(
             sr.senderInfo.ntpTimestamp,
           );
-          this.receiveLastSRTimestamp[sr.ssrc] = timestampSeconds();
+          this.receiveLastSRTimestamp[sr.ssrc] = getStatsTimestamp() / 1000;
           this.senderReportsReceivedBySsrc[sr.ssrc] =
             (this.senderReportsReceivedBySsrc[sr.ssrc] ?? 0) + 1;
           this.remoteTimestampsBySsrc[sr.ssrc] = ntpTimeToEpochMs(
@@ -1190,13 +1269,19 @@ export class RTCRtpReceiver {
     this.onRtcp.execute(packet);
   }
 
+  // The RTP entry points below check the SRTP keys before anything else: also a
+  // packet that is dropped or delivered raw (an unnegotiated payload type)
+  // may read or leave state of its keys
+  // (tests/media/unknownPayloadRtp.test.ts "最初に届く未交渉 PT の番号を、前の鍵の padding の分だけ詰めない").
   handleRtpBySsrc = (packet: RtpPacket, extensions: Extensions) => {
+    this.followSrtpRekey();
     const track = this.trackBySSRC[packet.header.ssrc];
 
     this.handleRTP(packet, extensions, track);
   };
 
   handleRtpByRid = (packet: RtpPacket, rid: string, extensions: Extensions) => {
+    this.followSrtpRekey();
     const track = this.trackByRID[rid];
     const { ssrc } = packet.header;
     if (!track) {
@@ -1270,6 +1355,7 @@ export class RTCRtpReceiver {
     repairedRid: string,
     extensions: Extensions,
   ) => {
+    this.followSrtpRekey();
     if (!this.trackByRID[repairedRid]) {
       log("repaired rid has no track", repairedRid);
       this.rejectedSsrcs.push(packet.header.ssrc);
@@ -1546,7 +1632,7 @@ export class RTCRtpReceiver {
     packet: RtpPacket,
     codec: RTCRtpCodecParameters,
   ): { red?: Red } | { invalid: string } {
-    if (codec.name.toLowerCase() !== "red" || isPaddingOnlyRtpPacket(packet)) {
+    if (!isCodecNamed(codec, "red") || isPaddingOnlyRtpPacket(packet)) {
       return {};
     }
     let red: Red;
@@ -1666,10 +1752,12 @@ export class RTCRtpReceiver {
       return;
     }
 
-    this.remoteStreams[packet.header.ssrc] =
-      this.remoteStreams[packet.header.ssrc] ??
-      new StreamStatistics(codec.clockRate);
-    this.remoteStreams[packet.header.ssrc].add(packet);
+    let remoteStream = this.remoteStreams[packet.header.ssrc];
+    if (!remoteStream) {
+      remoteStream = new StreamStatistics(codec.clockRate);
+      this.remoteStreams[packet.header.ssrc] = remoteStream;
+    }
+    remoteStream.add(packet);
 
     const paddingOnly = isPaddingOnlyRtpPacket(packet);
     let receiveType: RtpReceivePacketType = paddingOnly
@@ -1709,7 +1797,10 @@ export class RTCRtpReceiver {
     this.payloadTypeBySsrc[packet.header.ssrc] = mediaCodec.payloadType;
 
     if (track?.kind === "video" && hasFeedback(mediaCodec, "nack")) {
-      this.nack.addPacket(packet);
+      this.nack.addPacket(
+        packet,
+        receiveType === RtpReceivePacketType.retransmission,
+      );
     }
 
     if (track) {
@@ -1733,7 +1824,7 @@ export class RTCRtpReceiver {
       }
     }
 
-    this.runRtcp();
+    if (!this.rtcpRunning) this.runRtcp();
   }
 
   /**
@@ -1751,6 +1842,8 @@ export class RTCRtpReceiver {
     extensions: Extensions,
     info: RtpReceiveInfo,
   ) {
+    const headerExtensions = this.headerExtensionsOf?.(packet);
+    if (headerExtensions) info = { ...info, headerExtensions };
     if (this.config.filterProbePaddingOnReceiveRtp === true) {
       const compacted = this.compactProbePaddingSequence(packet, info);
       if (!compacted) {
@@ -1854,7 +1947,16 @@ function extendRtpSequence(seq: number, lastExt: number | undefined): number {
 }
 
 function isRtxCodec(codec: RTCRtpCodecParameters | undefined) {
-  return codec?.name.toLowerCase() === "rtx";
+  return codec !== undefined && isCodecNamed(codec, "rtx");
+}
+
+/** `codec.name` is the lower case `name`; without splitting the MIME type per packet. */
+function isCodecNamed({ mimeType }: RTCRtpCodecParameters, name: string) {
+  const start = mimeType.indexOf("/") + 1;
+  return (
+    mimeType.length - start === name.length &&
+    mimeType.slice(start).toLowerCase() === name
+  );
 }
 
 function clearTable(table: Record<number, unknown>) {

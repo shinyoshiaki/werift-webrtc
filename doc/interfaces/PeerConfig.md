@@ -196,6 +196,64 @@ Prefer turn URL transport parameters or turnTransport.
 
 > **headerExtensions**: `Partial`\<\{ `audio`: [`RTCRtpHeaderExtensionParameters`](../classes/RTCRtpHeaderExtensionParameters.md)[]; `video`: [`RTCRtpHeaderExtensionParameters`](../classes/RTCRtpHeaderExtensionParameters.md)[]; \}\>
 
+RTP header extensions offered per kind.
+
+- An explicit `id` is kept as given. It must be an integer in 1-255,
+  the IDs RFC 8285 §5 allows in `a=extmap` (0 is padding; 4096-4351 are
+  offer/answer-only and never sent), and two different URIs must not use
+  the same `id`, in one kind or across audio and video (one ID means one
+  URI in a BUNDLE group). The constructor and `setConfiguration` throw a
+  `TypeError` otherwise and leave the configuration unchanged. The same
+  URI may use different explicit IDs in audio and video.
+- IDs 1-14 are sent in the one-byte header form, which every receiver
+  supports. When a sender negotiates an ID of 15-255, all its packets use
+  the two-byte form (RFC 8285 §4.3), so the elements werift writes do
+  not mix the forms in one stream. Without negotiated
+  `a=extmap-allow-mixed`, the stream keeps one form: one-byte unless an
+  ID above 14 or a long SDES value needs two-byte, and forwarded elements
+  that do not fit that form are omitted. With `a=extmap-allow-mixed`, a
+  forwarded packet whose element does not fit one-byte alone uses the
+  two-byte form. A forwarded packet in an RFC 3550 generic profile is
+  rebuilt in the stream's RFC 8285 form so negotiated MID / TWCC /
+  abs-send-time elements are stamped; the opaque generic extension block
+  is not carried in that form. Prefer 1-14 for peers that may not read
+  the two-byte form.
+- A packet forwarded from another connection is sent with the extensions
+  negotiated here only, matched by URI (see
+  [PeerConfig.rtpHeaderExtensionMode](#rtpheaderextensionmode)). List every URI to forward.
+- An extension without `id` gets one: the explicit `id` of the same URI
+  if there is one, else the ID this connection already gave that URI
+  (same kind first), else the smallest ID no other URI uses or reserves
+  (audio first, then video). One URI therefore gets one ID in both kinds,
+  as in Chrome, and `setConfiguration` does not renumber extensions in
+  use. An ID that `setConfiguration` drops stays reserved for its URI.
+  More than 14 URIs get IDs above 14 (two-byte form); more than 255
+  throw a `TypeError`.
+- A new m-line fits these IDs to the session: a URI another m-line of the
+  same kind uses keeps that ID, and a configured ID that another URI of
+  the session holds (also one the peer chose in its offer) moves to a
+  free ID, so one ID never names two URIs in the BUNDLE group.
+- The given objects are copied; their `id` is not modified.
+- `setConfiguration({ headerExtensions })` replaces both lists: a kind the
+  input leaves out is cleared (pass both kinds to keep one). IDs of the
+  previous configuration stay reserved for that call only; transceivers
+  already created keep their lists, and new m-lines are fitted to the
+  session as described above, so a cleared or dropped URI's ID is not
+  reused within the session.
+
+To keep the IDs of werift 0.x releases before this rule (all extensions
+numbered 1, 2, ... in audio then video order), pass those IDs explicitly.
+
+#### See
+
+ - tests/issue/googleMeetInterop.test.ts "明示した extension ID は offer の extmap にそのまま出る"
+ - tests/issue/googleMeetInterop.test.ts "ID を明示しない同じ URI は audio と video で同じ ID になり、別の URI は別の ID になる"
+ - tests/issue/googleMeetInterop.test.ts "異なる URI が同じ ID を明示した構成と 1〜255 の整数でない ID は TypeError になり、config は変わらない ($name)"
+ - tests/issue/googleMeetInterop.test.ts "ID 15 以上の extension を交渉した送信は two-byte header で送られ、受信側で URI どおりに解釈される"
+ - tests/issue/googleMeetInterop.test.ts "setConfiguration で外した URI の ID は、新しく足した URI に振られない"
+ - tests/issue/googleMeetInterop.test.ts "answer した後に足した m-line は、交渉済みの extension ID を使う"
+ - tests/pbt/headerExtensionIds/headerExtensionIdsProperty.test.ts "構成の extension ID は 1〜255 で明示 ID と使用中の ID を保ち、拒否は仕様どおりで何も変えない"
+
 ***
 
 ### iceAdditionalHostAddresses
@@ -213,6 +271,20 @@ An address assigned to a local interface is bound like an enumerated one; any ot
 ### iceCandidatePoolSize
 
 > **iceCandidatePoolSize**: `number`
+
+***
+
+### iceConnectivityCheckTiming
+
+> **iceConnectivityCheckTiming**: [`ConnectivityCheckTimingOptions`](ConnectivityCheckTimingOptions.md) \| `undefined`
+
+werift extension. Timing of UDP ICE connectivity checks
+(`IceOptions.connectivityCheckTiming`): a candidate pair is checked every
+`intervalMs` (default 200, stretched to 20ms × the pairs still being
+checked) and fails after `timeoutMs` (default 7500) without an answer.
+TCP checks, consent and failover backup probes keep their own deadlines.
+`timeoutMs` also applies to nominations; see `iceNomination` for how long
+`"regular"` retries them.
 
 ***
 
@@ -321,11 +393,12 @@ advertised. VPN / tunnel interfaces (`tun`, `utun`, `ipsec`, `tap`) are
 gathered with a low priority and the default-route address with the
 highest: the source address of the route to the configured STUN / TURN
 server (without one, no address is preferred and nothing else is probed).
-With a STUN server, one more socket per family is bound to the
-wildcard address: it advertises no host candidate but maps the route the
-OS picks (server-reflexive candidate with `raddr 0.0.0.0`).
+With a STUN server, one more socket per family (the IPv4 one may be
+only a fallback, see `iceWildcardStunSocket`) is bound to the wildcard
+address: it advertises no host candidate but maps the route the OS picks
+(server-reflexive candidate with `raddr 0.0.0.0`).
 `setLocalDescription()` waits only for that socket and the
-default-route one; the other interfaces' server-reflexive candidates
+default-route one (for every host socket when there is neither); the other interfaces' server-reflexive candidates
 trickle through `onicecandidate` before the end-of-candidates `null`.
 Set a family to `0.0.0.0` / `::` to gather its enumerated addresses over
 wildcard sockets instead.
@@ -367,7 +440,10 @@ ICE peer (`IceOptions.nomination`). `"semi-aggressive"` (default when
 undefined, as Chrome): the first pair whose check succeeds is selected at
 once and a higher-priority pair that succeeds later replaces it.
 `"regular"`: RFC 8445 regular nomination, one nomination after
-`iceNominationDelayMs`.
+`iceNominationDelayMs`. If its responses are lost it is retried on the
+same pair for up to three transactions, then the ICE transport fails,
+independently of `iceIncomingCheckTimeout`: about 22.5s after the first
+nomination with the default `iceConnectivityCheckTiming`.
 
 ***
 
@@ -404,7 +480,9 @@ RFC 8445 procedures either way. Cannot be changed after construction.
 
 > **icePortRange**: \[`number`, `number`\] \| `undefined`
 
-Minimum port and Maximum port must not be the same value
+UDP port range `[min, max]` of the ICE sockets, shared by every ICE
+transport. Minimum port and Maximum port must not be the same value.
+See `iceWildcardStunSocket` for the sockets that use it.
 
 ***
 
@@ -464,6 +542,45 @@ Defaults to 8 when undefined.
 
 ***
 
+### iceUdpRecvBufferSize
+
+> **iceUdpRecvBufferSize**: `number` \| `undefined`
+
+werift extension. Requested OS receive buffer size (`SO_RCVBUF`), in
+bytes, of each UDP socket ICE opens for this connection: the host
+sockets, the wildcard sockets of server-reflexive gathering and the TURN
+over UDP sockets. TCP / TLS sockets are not affected. Unset
+(`undefined`, the default) keeps the OS default.
+
+An integer from 1 to 2147483647; anything else makes the constructor and
+`setConfiguration()` throw a `RangeError` and changes nothing.
+
+It is a request, not a guarantee. Linux clamps it to `net.core.rmem_max`
+(raise that sysctl to go beyond it), raises a very small value to its
+minimum, and reports twice the value it set. macOS and BSD have other
+limits and may refuse a value; a refusal is logged and the socket keeps
+the OS value. The size is per socket, so the memory it may take grows
+with the number of local addresses, TURN servers and ICE transports.
+
+With `setConfiguration()`:
+- a new value applies to the ICE transports created afterwards, never to
+  an existing one;
+- an ICE restart does not apply it either: the transport keeps its UDP
+  sockets and the values it was created with;
+- an explicit `undefined` does not unset a value given before.
+
+***
+
+### iceUdpSendBufferSize
+
+> **iceUdpSendBufferSize**: `number` \| `undefined`
+
+werift extension. As `iceUdpRecvBufferSize`, for the send buffer
+(`SO_SNDBUF`; the Linux limit is `net.core.wmem_max`). The two are
+independent: either can be given or updated alone.
+
+***
+
 ### iceUseDefaultStunServer
 
 > **iceUseDefaultStunServer**: `boolean`
@@ -498,6 +615,34 @@ such as google cloud run
 ### iceUseTcp
 
 > **iceUseTcp**: `boolean`
+
+***
+
+### iceWildcardStunSocket
+
+> **iceWildcardStunSocket**: `"auto"` \| `"always"` \| `"fallback"`
+
+When an ICE transport opens the IPv4 wildcard STUN socket (see
+`iceInterfaceAddresses`) in addition to its host sockets. It has no
+effect on the IPv6 wildcard STUN socket.
+
+- `"auto"` (default): as `"fallback"` with `icePortRange`, as `"always"`
+  without it.
+- `"always"`: always opened, taking a port of the `icePortRange`.
+- `"fallback"`: only when no IPv4 host socket could be bound, or
+  when the OS sends to the STUN / TURN servers from an address without a
+  host socket (an excluded interface). This saves one socket (port)
+  per ICE transport otherwise. A remote candidate routed from such an
+  address opens it as well; when it arrives after gathering, no candidate
+  is signaled for the socket, so a peer behind a NAT may need an ICE
+  restart (it signals the candidate) or `"always"`. A DNAT to another
+  local address needs `"always"`.
+
+When the path to a peer behind a NAT leaves through another public
+address than the path to the STUN server (a VPN), use a TURN server.
+
+Like `icePortRange`, a change by `setConfiguration()` applies to the ICE
+transports created afterwards, not to an ICE restart of an existing one.
 
 ***
 
@@ -575,6 +720,39 @@ tests/media/retransmissionHistory.test.ts
 ### rtcpMuxPolicy
 
 > **rtcpMuxPolicy**: `"require"`
+
+***
+
+### rtpHeaderExtensionMode
+
+> **rtpHeaderExtensionMode**: [`RtpHeaderExtensionMode`](../type-aliases/RtpHeaderExtensionMode.md)
+
+How each new sender sends the header extensions of packets given to
+`sendRtp()` or received on its track (werift extension,
+[RtpHeaderExtensionMode](../type-aliases/RtpHeaderExtensionMode.md)). `setConfiguration()` may change it; the
+new value applies to senders created afterwards
+(`RTCRtpSender.rtpHeaderExtensionMode` changes one sender).
+- `"standard"` (default): for WebRTC peers, also when an SFU forwards a
+  received track. Every packet carries the sender's own MID / RID / TWCC /
+  abs-send-time. Other extensions both connections negotiated are sent
+  under this connection's ID for the same URI; those it did not negotiate
+  and a generic RFC 3550 profile block are dropped. A stream keeps one
+  RFC 8285 form unless `a=extmap-allow-mixed` was negotiated, so elements
+  outside that form are dropped too.
+- `"passthrough"`: for a receiver of your own that reads data the SDP does
+  not describe. As `"standard"`, but unnegotiated elements keep their ID
+  (dropped if this connection uses that ID), a generic RFC 3550 profile
+  block is sent unchanged on a packet without werift's extensions (no TWCC
+  sequence, so the bandwidth estimator does not see it), and an element
+  that does not fit one-byte switches its packet to two-byte, also when the
+  peer did not offer `a=extmap-allow-mixed` (RFC 8285 §6).
+
+`RTCRtpSender.getDroppedHeaderExtensionStats()` counts what was dropped.
+
+#### See
+
+ - tests/media/rtpSender.test.ts "rtpHeaderExtensionMode は既定 standard で、指定した値が新しい sender に渡り、setConfiguration 後は以降の sender に使われる"
+ - tests/media/headerExtensionForwarding.test.ts
 
 ***
 

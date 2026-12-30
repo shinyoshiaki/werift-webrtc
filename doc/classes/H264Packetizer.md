@@ -11,7 +11,7 @@ Single NAL / STAP-A (SPS+PPS) / FU-A fragmentation (RFC 6184).
 
 ## Extends
 
-- [`PacketizerBase`](PacketizerBase.md)
+- [`PacketizerBase`](PacketizerBase.md)\<[`H264PacketizeOptions`](../type-aliases/H264PacketizeOptions.md), `Buffer`\>
 
 ## Constructors
 

@@ -16,6 +16,35 @@ werift is designed so application code can use the familiar browser WebRTC model
 
 A small number of intentional or known edge-case differences remain for backward compatibility or unsupported legacy APIs. See [Browser API compatibility](../../docs/browser-api-compatibility.md) for those differences and the WPT strategy used to track exact browser behavior.
 
+## Codecs (`use...`) and media sources/sinks
+
+The `useH264()`, `useVP8()`, `useVP9()`, `useAV1()`, `useAV1X()`, `useOPUS()`, `usePCMU()`, `usePCMA()` and `useG722()` helpers create codec declarations for `PeerConfig.codecs`. Each accepts an options object (see `UseCodecOptions`).
+
+- `direction` defaults to `"all"`: the codec can be used for both sending and receiving.
+- `"sendonly"` limits the declaration to transceivers that can send; `"recvonly"` limits it to transceivers that can receive. `"sendrecv"` is the same as both directions. The transceiver's own `direction` still applies.
+
+```ts
+import { RTCPeerConnection, useH264, useVP8, useOPUS } from "werift";
+
+const pc = new RTCPeerConnection({
+  codecs: {
+    audio: [useOPUS()],
+    video: [
+      useVP8(), // send and receive (default)
+      useH264({ direction: "recvonly" }), // receive only
+    ],
+  },
+});
+```
+
+`use...()` only declares negotiation and RTP packetization/depacketization capability. The core `RTCPeerConnection` does not capture, encode, decode, or render raw audio/video. To actually send or receive a declared codec, prepare a media source or sink for that direction:
+
+- **Sending**: provide an encoder or other media pipeline that writes RTP packets of that codec into a `MediaStreamTrack` (`writeRtp()`), or use a built-in nonstandard Player source such as `createRemoteMediaPlayer` (`werift/nonstandard`) or the polyfill's `createMp4WebmRegister` for MP4/WebM files (H264, VP8, VP9, AV1, Opus).
+- **Receiving**: consume `MediaStreamTrack.onReceiveRtp` with your decoder, or use the built-in nonstandard `MediaRecorder` (`werift/nonstandard`) as a sink: WebM supports VP8, VP9, H264, and AV1/AV1X video plus Opus audio; Ogg supports Opus audio.
+- Codecs those helpers do not support (for example PCMU, PCMA, and G722) need your own encoder/decoder or media pipeline for the direction you enable.
+
+Without such an encoder/decoder or Player/Recorder, negotiation and SDP can still succeed, but no encoded media flows for that codec.
+
 ## DTLS 1.3 opt-in
 
 Default `new RTCPeerConnection()` still uses DTLS 1.2 only. DTLS 1.3 is an explicit opt-in via `dtls.protocolVersions`. SPED (DTLS handshake in ICE Binding) is a separate opt-in via `sped: true` (default false) and requires DTLS 1.3; the constructor and `setConfiguration()` reject `sped: true` without it.
@@ -234,6 +263,21 @@ timeouts are unchanged: a slow TURN server is still waited for, only not by
 `setLocalDescription()`. `createAnswer()` still gathers a new BUNDLE owner
 transport that a renegotiation needs before it returns.
 
+A UDP candidate pair is checked every 200 ms, as in libwebrtc and pion/ice
+(stretched to 20 ms × the pairs still being checked), and fails after 7.5 s
+without an answer, instead of five sends in 1.55 s (details in
+`packages/ice/README.md`). A check from the peer triggers the next check at
+once, so a delayed answer or a late NAT opening costs no extra wait. The
+werift extension `iceConnectivityCheckTiming` (`intervalMs`, `timeoutMs`)
+overrides both values. TCP checks, consent,
+backup probes, gathering and TURN allocation and refresh keep their deadlines.
+With `iceNomination: "regular"`, losing all replies to three UDP nomination
+transactions delays failure from about 4.65 s to 22.5 s after nomination
+starts, even with default grace. A failed re-check of an accepted
+provisional path takes about 7.5 s, and up to 15 s while the peer's checks
+still arrive on it. Rediscovery of a restored alternative path
+can take about 6 s longer if a pending connectivity check times out first.
+
 A peer that cannot trickle is simplest with `"blocking"`. With
 `"standard"` it waits until every transport of the description ended its
 gathering and sends the complete description then. Each transport's
@@ -318,6 +362,131 @@ gathering reached the server.
 
 `npm run wpt -- --update-baseline` records the PASS subtests of a single run.
 
+## Fixed UDP port range
+
+`icePortRange: [min, max]` (both included, `min < max`) limits the UDP ports of
+the ICE sockets (and the passive TCP listeners of `iceUseTcp`). All ICE
+transports share the range; without BUNDLE there is one per m-line.
+
+```ts
+const pc = new RTCPeerConnection({
+  bundlePolicy: "disable", // audio, video and DataChannel: 3 ICE transports
+  iceUseIpv6: false,
+  icePortRange: [50000, 50005], // 2 IPv4 host addresses x 3 transports
+});
+```
+
+Ports to reserve per ICE transport:
+
+- one per host address (IPv4 and, with `iceUseIpv6`, IPv6),
+- one for the IPv6 wildcard STUN socket, with `iceUseIpv6` and a STUN server
+  given as an IPv6 address,
+- one per TURN server reached over UDP,
+- one for the IPv4 wildcard STUN socket, with `iceWildcardStunSocket: "always"`
+  or when it is opened as a fallback (see below).
+
+This is the safe size: sockets bound to different addresses can share a port
+number, so fewer ports may do. The range is not reserved as a whole; when it
+runs out, the sockets opened last lose their candidates.
+
+`iceWildcardStunSocket` selects what happens to the extra IPv4 socket werift
+opens to query STUN from the wildcard address (Issue #940).
+
+| `iceWildcardStunSocket` | with `icePortRange` | without `icePortRange` |
+| --- | --- | --- |
+| `"auto"` (default) | as `"fallback"` | as `"always"` |
+| `"always"` | always opened next to the host sockets, as before v0.29.5 | the same |
+| `"fallback"` | opened only when the IPv4 host sockets do not cover a path | the same |
+
+As a fallback, the IPv4 host sockets query STUN, and the wildcard socket is
+opened only when no IPv4 host socket is bound, or when the OS sends to the
+STUN / TURN servers or to a remote candidate from an address without a host
+socket. `"fallback"` without `icePortRange` saves one UDP socket per ICE
+transport, with the limits below.
+
+For the fallback, the route to the configured STUN / TURN servers is looked up at
+every gathering, ICE restarts included (no packet is sent for it). If it leaves
+through an interface werift does not gather, such as `veth*` / `vmnet*`, the
+wildcard socket is opened and takes one port per ICE transport, so reserve that
+port on such hosts. Host sockets kept by an ICE restart count as bound, for the
+address they were bound to. If the route is unknown (no server name resolves, or
+there is no route) the wildcard socket is not opened next to a bound host socket.
+
+The route to each IPv4 UDP remote candidate is looked up too, until a pair is
+selected. This covers a peer reached through another, not gathered interface
+than the STUN / TURN servers (split routing), and takes the same extra port:
+
+- A remote candidate known while gathering (werift answers, or restarts ICE with
+  the peer's candidates known) opens the wildcard socket as usual, and its
+  server-reflexive candidate is signaled.
+- One that arrives later (werift offers) opens it for connectivity checks only.
+  No candidate is signaled after the end of gathering; the peer learns the
+  address from the checks.
+
+What the fallback gives up, connectivity checks included:
+
+- split routing when werift offers and the peer is behind a NAT that drops
+  packets from addresses it has not sent to (port-restricted): the peer never
+  learns the address of the late socket. An ICE restart
+  (`createOffer({ iceRestart: true })`) after the failure keeps that socket and
+  signals its candidate,
+- split routing that no remote candidate shows (the peer's address is not among
+  its candidates),
+- a DNAT to a local address other than the host sockets',
+- a retry after a failure: a host socket on the right route is not proof that it
+  reaches the STUN server. When none does, werift reports `icecandidateerror`
+  701 and does not open the wildcard socket afterwards, since that would exhaust
+  the range again.
+
+Use `"always"` (with a wider range) if you need those paths.
+
+With split routing and a peer behind such a NAT, both the ICE restart and
+`"always"` work only when the two paths leave through the same public address.
+The server-reflexive address is learned on the path to the STUN server; if the
+path to the peer goes through another NAT (a VPN with its own exit, for example),
+the peer sees a different address and its NAT drops the checks. Configure a TURN
+server for such hosts (over UDP it takes one port of the range).
+
+The IPv6 wildcard socket does not depend on this option, because IPv6 host
+sockets do not query STUN.
+
+Like `icePortRange`, a value changed by `setConfiguration()` applies to the ICE
+transports created afterwards; an existing one keeps its value across ICE
+restarts.
+
+## UDP socket buffer sizes
+
+`iceUdpRecvBufferSize` / `iceUdpSendBufferSize` (werift extensions, in bytes)
+request the OS receive / send buffer size (`SO_RCVBUF` / `SO_SNDBUF`) of the UDP
+sockets one `RTCPeerConnection` opens. Both are optional and independent;
+unset keeps the OS default.
+
+```ts
+const pc = new RTCPeerConnection({
+  iceUdpRecvBufferSize: 4 * 1024 * 1024,
+  iceUdpSendBufferSize: 1024 * 1024,
+});
+```
+
+- **Sockets**: the ICE host sockets, the wildcard sockets of server-reflexive
+  gathering and the TURN over UDP sockets. TCP / TLS (ICE-TCP, `turns:`, the TCP
+  fallback of TURN) and sockets outside the ICE data path (mDNS, for example)
+  are not affected.
+- **Values**: an integer from 1 to 2147483647. Anything else makes the
+  constructor and `setConfiguration()` throw a `RangeError` and leaves the
+  configuration unchanged.
+- **Not guaranteed**: Linux clamps the value to `net.core.rmem_max` /
+  `net.core.wmem_max` (raise these sysctls to go beyond them), raises a very
+  small one to its minimum, and reports twice the value it set
+  (`getRecvBufferSize()` of Node.js, for example). macOS and BSD have other
+  limits and may refuse a value. A refusal is logged (`DEBUG=werift*`) and the
+  connection continues with the OS value.
+- **Memory**: the size is per socket. One connection opens a socket per local
+  address, wildcard family and TURN server, for each ICE transport.
+- **`setConfiguration()`**: a new value applies to the ICE transports created
+  afterwards. An existing transport keeps its sockets and values, also through
+  an ICE restart. An explicit `undefined` does not unset a value.
+
 ## Where network interfaces cannot be enumerated
 
 `os.networkInterfaces()` throws where enumerating the network interfaces is
@@ -387,8 +556,9 @@ With `"aggressive"`, the remote side (browsers included) treats an inactive port
 In `"standard"`, `inactive` m-lines are kept and not reused. To reuse an m-line position, release it explicitly: call `transceiver.stop()` on the side that owns the track (in the browser, after `pc.removeTrack(sender)`) and renegotiate. The m-line is negotiated as port 0 and both sides stop it, then the next `addTransceiver()` / `addTrack()` of the same kind (browser or werift) takes that position with a new MID, so the number of m-lines does not grow. Choose `"aggressive"` only when you cannot change the remote side to call `stop()`.
 
 - Rejected (`transceiver.rejected`): no common codec or remote port 0. No sender/receiver pipeline, router registration, `ontrack` or TWCC is set up for it.
+- Unsupported media type (an m-line other than `audio` / `video` / `application`, such as `m=text`, Issue #985): also answered with port 0 at the same position with its kind, proto and MID, but it has no transceiver, so nothing in `getTransceivers()` reports it. `remoteDescription` shows the received port. The next local offer repeats it with port 0.
 - Stopped: `transceiver.stop()` releases media immediately and is negotiated as port 0 in the next local offer; `transceiver.stopped` becomes `true` when the answer is applied. An answerer that calls `stop()` answers `inactive` first and negotiates the stop in its own next offer.
-- Reused: after the port 0 negotiation completes, `addTransceiver()` of the same kind takes that position with a new MID and a new transceiver, so the number of m-lines does not grow. Positions that are only stopping are not reused.
+- Reused: after the port 0 negotiation completes, `addTransceiver()` of the same kind takes that position with a new MID and a new transceiver, so the number of m-lines does not grow. Positions that are only stopping are not reused. The position of an unsupported media type is reused by either kind, after the stopped positions of the same kind; a DataChannel does not take it.
 - `removeTrack(sender)` only detaches the track. `sender.replaceTrack(track)` plus `transceiver.direction = "sendrecv"` resumes sending on the same sender.
 
 See [the design note](../../docs/design/705-media-rejection-and-removetrack.md) for BUNDLE, ICE candidate and rollback details.
@@ -478,6 +648,10 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 - [Polyfill guide](../../docs/polyfill/README.md)
 - [Browser API compatibility differences](../../docs/browser-api-compatibility.md) (intentional differences from W3C, such as accepting a modified local offer — SDP munging — as Chrome does)
 
+## TWCC receive timing
+
+The receiver rounds each arrival relative to the time reconstructed from the preceding feedback deltas. This keeps the error within half a 250 µs tick throughout the report, including reordered arrivals. When a receive time is further from the previous one than a delta can express (about 8.19 s), the report ends there and the next one starts with its own reference time.
+
 ## TWCC send-side bandwidth estimation
 
 [TWCC](https://datatracker.ietf.org/doc/html/draft-holmer-rmcat-transport-wide-cc-extensions-01) provides transport-wide feedback; the **estimation algorithm is pluggable**.
@@ -540,6 +714,57 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 - `sender.senderBWE.onCongestion` / `onCongestionScore` remain a **one-release TypeScript compatibility surface**. They fire only on `LightweightBandwidthEstimator`; GCC/disabled expose no-op Events. Prefer `sender.senderBWE as LightweightBandwidthEstimator` or `isLightweightBandwidthEstimator`.
 - GCC follows libwebrtc goog_cc as a reference, but does not aim for a 1:1 match. Tests check GCC behavior in a simulated bottleneck: it backs off under congestion and loss, ramps up with probes, and backs off when feedback stops. They do not pin libwebrtc's exact order of operations or boundary values. `GCC_KNOWN_DIFFERENCES` (`GccBandwidthEstimator.knownDifferences`) lists known gaps (no REMB, lightweight pacer, float/clock drift, etc.) for reference.
 - Bottleneck simulations are **CI-excluded**: `cd packages/webrtc && npm run test:sim`, and `cd e2e && npm run test:sim` (Chrome). Run them before merging GCC/TWCC changes.
+
+## Forwarding RTP header extensions
+
+**Forwarding a received track to another WebRTC peer needs no setting:**
+
+```ts
+await sender.replaceTrack(receivedTrack);
+```
+
+Two connections usually negotiate different IDs for the same extension, so werift matches the extensions by URI. The IDs of the received packet are those of the m-line it arrived on (without BUNDLE, audio and video may use one ID for different URIs):
+
+| Extension of the received packet | Sent as |
+| --- | --- |
+| MID / RID, TWCC, abs-send-time | the sender's own values, never the received ones |
+| Negotiated by both connections (audio level, video orientation, dependency descriptor, ...) | the same value under the sender's ID |
+| Not negotiated by the sender | dropped |
+| Generic RFC 3550 profile block | dropped |
+
+Packets recovered from RTX and the primary block of audio RED keep their extensions as well. A packet recovered from a redundant RED block has none, because RED does not carry them.
+
+When you call `sendRtp()` yourself, or relay through a local track with `MediaStreamTrack.writeRtp()`, pass the IDs of the connection the packet came from. Without them the packet's IDs are read as the sender's own:
+
+```ts
+receivedTrack.onReceiveRtp.subscribe((rtp, _extensions, info) => {
+  const options = { sourceHeaderExtensions: info?.headerExtensions };
+  sender.sendRtp(rtp, options); // or localTrack.writeRtp(rtp, options)
+});
+```
+
+### Data the SDP does not describe
+
+`rtpHeaderExtensionMode: "passthrough"` (werift extension) is for a receiver of your own that reads such data. Browsers ignore it, so keep the default `"standard"` for them. It can be set for a connection (`PeerConfig`, senders created afterwards), in `RTCRtpSenderOptions`, or on one sender (`sender.rtpHeaderExtensionMode`, from its next packet).
+
+```ts
+const pc = new RTCPeerConnection({ rtpHeaderExtensionMode: "passthrough" });
+```
+
+| Input | `"standard"` (default) | `"passthrough"` |
+| --- | --- | --- |
+| Element not negotiated by the sender | dropped | keeps its ID; dropped if the sender negotiated that ID for another URI |
+| Generic RFC 3550 profile block | dropped; the packet carries werift's extensions | sent unchanged; that packet has no MID / TWCC and the bandwidth estimator does not see it |
+| Element that does not fit one-byte, `a=extmap-allow-mixed` not negotiated | dropped on a one-byte stream | kept; that packet alone uses two-byte |
+
+### What was dropped
+
+```ts
+sender.getDroppedHeaderExtensionStats();
+// { notNegotiated, idCollision, unsupportedForm, genericProfile }
+```
+
+If an extension does not arrive, `notNegotiated` counting up means that it is missing from the `headerExtensions` of this connection (or that the peer did not accept it).
 
 ## NACK retransmission history
 

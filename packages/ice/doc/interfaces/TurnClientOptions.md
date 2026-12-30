@@ -59,14 +59,33 @@ rejects with `TransactionCancelled`, without waiting for
 
 ### transport?
 
-> `optional` **transport?**: `"udp"` \| `"tcp"` \| `"tls"`
+> `optional` **transport?**: `"tcp"` \| `"tls"` \| `"udp"`
 
 ***
 
 ### udpFamily?
 
-> `optional` **udpFamily?**: `4` \| `6`
+> `optional` **udpFamily?**: `6` \| `4`
 
 Preferred IP family of the UDP socket, applied only when the server
 address is a hostname. Ignored for an IP literal server address, whose
 own family always selects the socket. Defaults to 4.
+
+***
+
+### udpRecvBufferSize?
+
+> `optional` **udpRecvBufferSize?**: `number`
+
+Requested OS receive buffer size (`SO_RCVBUF`) of the UDP socket, in
+bytes (an integer from 1 to 2147483647, else a `RangeError`). Applied only
+with `transport: "udp"`. Unset keeps the OS default; the OS may clamp or
+refuse the value (see `UdpTransportOptions.recvBufferSize`).
+
+***
+
+### udpSendBufferSize?
+
+> `optional` **udpSendBufferSize?**: `number`
+
+As `udpRecvBufferSize`, for the send buffer (`SO_SNDBUF`).

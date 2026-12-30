@@ -1,4 +1,6 @@
-import { BitStream, bufferReader, bufferWriter } from "../../../common/src";
+// werift:sans-io — no I/O, scriptc --lib buildable. Keep it so (see AGENTS.md "Sans-I/O modules").
+
+import { BitStream, bufferReader } from "../../../common/src/sansio";
 import type { Extension } from "./rtp";
 
 export const RTP_EXTENSION_URI = {
@@ -121,7 +123,9 @@ export function serializeRepairedRtpStreamId(id: string) {
 }
 
 export function serializeTransportWideCC(transportSequenceNumber: number) {
-  return bufferWriter([2], [transportSequenceNumber]);
+  const buf = Buffer.alloc(2);
+  buf.writeUInt16BE(transportSequenceNumber, 0);
+  return buf;
 }
 
 export function serializeAbsSendTime(ntpTime: bigint) {

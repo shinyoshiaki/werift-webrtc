@@ -51,7 +51,8 @@ RecommendedMinProbeSize and stored on the BitrateProber cluster.
 
 > **requestedAtMs**: `number`
 
-pin `requested_at` — queue age for the 5s queued-cluster timeout.
+pin `requested_at` — queue age for the 5s queued-cluster timeout
+(`milliTime()` clock).
 
 ***
 
