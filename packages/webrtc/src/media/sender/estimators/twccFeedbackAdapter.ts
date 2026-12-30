@@ -58,6 +58,8 @@ export interface TwccFeedbackOrder {
   forward: boolean;
   /** Forward, but reports before it are missing. */
   gap: boolean;
+  /** Packets of this sender that the missing reports cover, in send order. */
+  missing: readonly SentInfo[];
   /**
    * Forward after missing reports, so it may be a correction. The next forward
    * feedback tells ({@link previous}).
@@ -74,6 +76,7 @@ export interface TwccFeedbackOrder {
 const kNotForward: TwccFeedbackOrder = {
   forward: false,
   gap: false,
+  missing: [],
   unconfirmed: false,
   previous: "unknown",
 };
@@ -137,6 +140,13 @@ export class TwccFeedbackAdapter {
   private feedbackMissing = false;
   /** First sequence of the last forward feedback while it is unconfirmed. */
   private unconfirmedSeq: number | undefined;
+  /** Highest reported number, without feedback that may be a correction. */
+  private confirmedSeq: number | undefined;
+  /**
+   * The receiver does not report losses between two feedbacks (werift 0.26 and
+   * older). It does not correct late arrivals either.
+   */
+  private skipsLosses = false;
   private lastOrder = kNotForward;
   /** Monotonic clock: largest `sentAtMs` / `nowMs` seen (see time contract). */
   private clockMs = Number.NEGATIVE_INFINITY;
@@ -351,7 +361,11 @@ export class TwccFeedbackAdapter {
     } else if (!skipped) {
       previous = "regular";
     } else if (step === 1 && !this.feedbackMissing) {
-      previous = "correction";
+      previous = this.skipsLosses ? "regular" : "correction";
+    }
+    if (skipped && step === 1 && !this.feedbackMissing) {
+      // After a confirmed feedback, no report of these numbers can be missing.
+      if (previousSeq === undefined) this.skipsLosses = true;
     }
     // Without a missing count every report arrived, and skipped numbers are not
     // a lost loss report: some receivers leave out losses between two feedbacks.
@@ -359,13 +373,27 @@ export class TwccFeedbackAdapter {
       !reordered &&
       (this.feedbackMissing || (skipped && previous === "correction"));
     this.unconfirmedSeq = unconfirmed ? first : undefined;
+    const reportedSeq = previous === "correction" ? this.confirmedSeq : highest;
+    this.confirmedSeq = unconfirmed ? reportedSeq : last;
+    const gap = unconfirmed || reordered;
     if (!reordered) this.feedbackMissing = false;
     return {
       forward: true,
-      gap: unconfirmed || reordered,
+      gap,
+      missing: gap ? this.sentBetween(reportedSeq, first) : [],
       unconfirmed,
       previous,
     };
+  }
+
+  /** Packets of the history with a number between `after` and `before`. */
+  private sentBetween(after: number | undefined, before: number): SentInfo[] {
+    const sent: SentInfo[] = [];
+    for (let seq = (after ?? before) + 1; seq < before; seq++) {
+      const info = this.history.get(seq);
+      if (info) sent.push(info);
+    }
+    return sent;
   }
 
   reset(): void {
@@ -379,6 +407,8 @@ export class TwccFeedbackAdapter {
     this.lastFeedbackCount = undefined;
     this.feedbackMissing = false;
     this.unconfirmedSeq = undefined;
+    this.confirmedSeq = undefined;
+    this.skipsLosses = false;
     this.lastOrder = kNotForward;
     this.clockMs = Number.NEGATIVE_INFINITY;
   }

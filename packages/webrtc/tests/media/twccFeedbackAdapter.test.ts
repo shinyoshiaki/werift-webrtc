@@ -217,6 +217,64 @@ describe("TwccFeedbackAdapter", () => {
     expect(adapter.order.forward).toBe(false);
   });
 
+  test("報告が欠けた区間の自分の packet を、訂正と分かった分を除いて一度ずつ順に返す", () => {
+    // Arrange: 10 packet のうち 5 番は別の sender のもの。1〜2 番の報告だけが届く
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 10; seq++) {
+      if (seq !== 5) adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const missing = (base: number, length: number, count: number) => {
+      const recvUs = Array.from({ length }, (_, i) => 1_010_000 + i * 1_000);
+      adapter.onFeedback(wireTwccFeedback(base, recvUs, count), 1_100);
+      return adapter.order.missing.map((sent) => sent.wideSeq);
+    };
+    expect(missing(1, 2, 0)).toEqual([]);
+
+    // Act / Assert: 3〜6 番の報告が失われ、4 番の訂正が届く。その手前だけが欠けている
+    expect(missing(4, 1, 2)).toEqual([3]);
+    // Act / Assert: 直前が訂正と分かり、受信済みの 4 番を除く全体が欠けている
+    expect(missing(7, 2, 3)).toEqual([3, 6]);
+    // Act / Assert: 続きの報告の前に欠けているものはない
+    expect(missing(9, 2, 4)).toEqual([]);
+  });
+
+  test("境界の損失を報告しない受信側では、feedback が失われた後も、番号の飛びを訂正と判定しない", () => {
+    // Arrange: count 1 が 3 番を飛ばし、報告しない受信側だと分かっている
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 20; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const receive = (base: number, count: number) => {
+      adapter.onFeedback(
+        wireTwccFeedback(base, [1_010_000, 1_011_000], count),
+        1_100,
+      );
+      const { missing, unconfirmed, previous } = adapter.order;
+      const seqs = missing.map((sent) => sent.wideSeq);
+      return { missing: seqs, unconfirmed, previous };
+    };
+    receive(1, 0);
+    receive(4, 1);
+
+    // Act / Assert: count 2 が失われた後の報告は、まだ確定しない
+    expect(receive(9, 3)).toEqual({
+      missing: [6, 7, 8],
+      unconfirmed: true,
+      previous: "regular",
+    });
+    // Act / Assert: 続く報告が 11 番を飛ばしても、直前は通常の報告で、連鎖もしない
+    for (const [base, count] of [
+      [12, 4],
+      [15, 5],
+    ] as const) {
+      expect(receive(base, count)).toEqual({
+        missing: [],
+        unconfirmed: false,
+        previous: "regular",
+      });
+    }
+  });
+
   test("報告が隙間なく続いたまま fbPktCount が 0 に戻ったら、順序外ではなく数え直しとして扱う", () => {
     // Arrange: 6 packet を送り、count 40 まで報告を受けている
     const adapter = new TwccFeedbackAdapter(10_000);

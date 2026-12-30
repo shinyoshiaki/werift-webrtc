@@ -16,9 +16,9 @@ RTT, process interval) are no-ops so [RTCRtpSender](RTCRtpSender.md) can call th
 unconditionally.
 
 Only packets reported in order count toward the rates: a packet that a later
-feedback corrects to received does not, and the time covered by feedback that
-did not arrive is left out, with the video frames it cuts off (see
-`CumulativeResult`).
+feedback corrects to received does not. When feedback does not arrive, only
+whole video frames count, and the packets it covered as far as the others were
+received (see `CumulativeResult`).
 
 ## See
 

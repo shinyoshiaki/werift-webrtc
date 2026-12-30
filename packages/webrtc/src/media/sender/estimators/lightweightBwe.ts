@@ -33,9 +33,9 @@ const kGapMeasurementTimeoutMs = 3_000;
  * unconditionally.
  *
  * Only packets reported in order count toward the rates: a packet that a later
- * feedback corrects to received does not, and the time covered by feedback that
- * did not arrive is left out, with the video frames it cuts off (see
- * `CumulativeResult`).
+ * feedback corrects to received does not. When feedback does not arrive, only
+ * whole video frames count, and the packets it covered as far as the others were
+ * received (see `CumulativeResult`).
  *
  * @see CumulativeResult
  */
@@ -116,16 +116,18 @@ export class LightweightBandwidthEstimator
     // now: it would stretch the send time back over that interval without the
     // bytes sent in it, and the rate would come out far too low.
     const packets = received.filter((packet) => !packet.late);
-    const { forward, gap, unconfirmed, previous } = this.feedbackAdapter.order;
+    const { forward, missing, unconfirmed, previous } =
+      this.feedbackAdapter.order;
     // The same holds for a correction whose loss report did not arrive, which
     // only the feedback after it reveals.
-    if (forward && previous === "correction")
-      this.cumulativeResult.dropSegment();
-    // Do not count the time of missing reports: their bytes are unknown.
-    if (gap) this.cumulativeResult.closeSegment();
-    if (packets.length === 0) return;
+    if (forward && previous === "correction") this.cumulativeResult.restore();
+    if (packets.length === 0) {
+      if (unconfirmed) this.cumulativeResult.mark();
+      this.cumulativeResult.addMissing(missing);
+      return;
+    }
 
-    const elapsedMs = nowMs - this.cumulativeResult.firstPacketSentAtMs;
+    let elapsedMs = nowMs - this.cumulativeResult.firstPacketSentAtMs;
     // With missing feedback it can take longer until enough time is measured,
     // although the packets arrive: that is no congestion, measure on for a while.
     const { hasGap, addedPackets } = this.cumulativeResult;
@@ -134,7 +136,9 @@ export class LightweightBandwidthEstimator
         ? kGapMeasurementTimeoutMs
         : kMeasurementTimeoutMs;
     if (elapsedMs > timeoutMs) {
-      this.cumulativeResult.reset();
+      this.cumulativeResult.timeout();
+      // The old time must not pass for that of the new measurement.
+      if (hasGap) elapsedMs = 0;
 
       // Congestion may be occurring.
 
@@ -151,20 +155,20 @@ export class LightweightBandwidthEstimator
     }
 
     // An unconfirmed feedback may be such a correction: publish without it.
-    if (unconfirmed) this.publishBitrate(elapsedMs);
-    // A measurement that was reset above starts after the gap, too.
-    if (gap) this.cumulativeResult.closeSegment();
+    if (unconfirmed) {
+      this.publishBitrate(elapsedMs);
+      this.cumulativeResult.mark();
+    }
+    this.cumulativeResult.addMissing(missing);
 
-    for (const packet of packets) {
-      // Timing sample only: lost / ReceivedWithoutDelta carry no recvMs
-      // (recvMs === 0 is a valid time, not falsy).
-      if (packet.recvMs === undefined) continue;
-
-      this.cumulativeResult.addPacket(
-        packet.sent.size,
-        packet.sent.sendingAtMs,
-        packet.recvMs,
-      );
+    for (const { received, recvMs, sent } of packets) {
+      if (!received) {
+        this.cumulativeResult.addLost(sent.size, sent.sendingAtMs);
+      } else if (recvMs !== undefined) {
+        // Timing sample only: ReceivedWithoutDelta carries no recvMs
+        // (recvMs === 0 is a valid time, not falsy).
+        this.cumulativeResult.addPacket(sent.size, sent.sendingAtMs, recvMs);
+      }
     }
 
     if (!unconfirmed) this.publishBitrate(elapsedMs);

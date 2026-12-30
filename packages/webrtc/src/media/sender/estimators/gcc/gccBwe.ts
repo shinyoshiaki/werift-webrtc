@@ -229,6 +229,7 @@ export class GccBandwidthEstimator
    * probe or a growing queue.
    */
   private heldPackets: { packets: TimedPacket[]; nowMs: number } | undefined;
+  private recoveredFromUnderuse = false;
   /** pin `first_packet_sent_` — seeds UpdatePropagationRtt(send, 0). */
   private firstPacketSent = false;
   /**
@@ -618,7 +619,22 @@ export class GccBandwidthEstimator
     const held = this.heldPackets;
     this.heldPackets = undefined;
     if (!held || previous === "correction") return false;
+    this.updateFeedbackRtt(held.packets, held.nowMs);
     return this.detectDelay(held.packets, held.nowMs, previous === "regular");
+  }
+
+  /** Round-trip times from the packets of a feedback that arrived at `nowMs`. */
+  private updateFeedbackRtt(packets: TimedPacket[], nowMs: number) {
+    const rttStats = computeFeedbackRttStats(
+      packets
+        .filter((p) => !p.correction)
+        .map((p) => ({ sendMs: p.sendMs, recvMs: p.recvMs })),
+      nowMs,
+    );
+    if (!rttStats) return;
+    this.lastMaxFeedbackRttMs = rttStats.maxFeedbackRttMs;
+    this.lastPropagationRttMs = rttStats.minPropagationRttMs;
+    this.rttBackoff.updatePropagationRtt(nowMs, rttStats.minPropagationRttMs);
   }
 
   rtpPacketSent(info: SentInfo) {
@@ -691,7 +707,9 @@ export class GccBandwidthEstimator
     // previously reported as received.
     const packets = this.feedbackAdapter.onFeedback(feedback, nowMs);
     const { forward, unconfirmed, previous } = this.feedbackAdapter.order;
-    let recoveredFromUnderuse = forward && this.releaseHeldPackets(previous);
+    if (forward && this.releaseHeldPackets(previous)) {
+      this.recoveredFromUnderuse = true;
+    }
     for (const packet of packets) {
       const seq = packet.extSeq;
       const info = packet.sent;
@@ -790,8 +808,11 @@ export class GccBandwidthEstimator
     if (unconfirmed) {
       this.heldPackets = { packets: timedReceived, nowMs };
     } else if (this.detectDelay(timedReceived, nowMs)) {
-      recoveredFromUnderuse = true;
+      this.recoveredFromUnderuse = true;
     }
+    // A held recovery waits for a feedback that updates the delay estimate.
+    const recoveredFromUnderuse = this.recoveredFromUnderuse;
+    if (delayFeedback) this.recoveredFromUnderuse = false;
 
     const known = received + lost;
     const lossFraction = known > 0 ? lost / known : 0;
@@ -820,15 +841,7 @@ export class GccBandwidthEstimator
     // {@link setRoundTripTime}) — never copy propagation RTT into AIMD.
     // feedback_time = sender clock now (pin report.feedback_time domain).
     // The lateness of a corrected packet is not a round trip of the path.
-    const rttPackets = timedReceived
-      .filter((p) => !p.correction)
-      .map((p) => ({ sendMs: p.sendMs, recvMs: p.recvMs }));
-    const rttStats = computeFeedbackRttStats(rttPackets, nowMs);
-    if (rttStats) {
-      this.lastMaxFeedbackRttMs = rttStats.maxFeedbackRttMs;
-      this.lastPropagationRttMs = rttStats.minPropagationRttMs;
-      this.rttBackoff.updatePropagationRtt(nowMs, rttStats.minPropagationRttMs);
-    }
+    if (!unconfirmed) this.updateFeedbackRtt(timedReceived, nowMs);
 
     // --- Pin order (goog_cc_network_control OnTransportPacketsFeedback) ---
     // 1) Delay path (AIMD) with optional probe SetEstimate
@@ -1032,6 +1045,7 @@ export class GccBandwidthEstimator
     this.lastRttDecreaseMs = Number.NEGATIVE_INFINITY;
     this.firstPacketSent = false;
     this.heldPackets = undefined;
+    this.recoveredFromUnderuse = false;
     this.probingConfigured = false;
     this.hasValidSample = false;
     this.probeClusterSentBytes = 0;

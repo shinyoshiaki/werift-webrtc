@@ -12,6 +12,7 @@ import {
 import {
   disturbFeedback,
   estimateOverPath,
+  LARGE_FRAME_LOSSES,
   largeFramePath,
   type PathFeedback,
   receiveFromLegacyReceiver,
@@ -200,11 +201,34 @@ function rateChangeRun(seed: number, pauseMs: number): Run {
   };
 }
 
+/** Arrange: large frames with a share of the feedback lost over 6 seconds. */
+function largeFrameRun(
+  seed: number,
+  fps: number,
+  perFrame: number,
+  lossRate: number,
+): Run {
+  const rng = seededRandom(seed);
+  const path = largeFramePath(fps, perFrame);
+  return {
+    path,
+    feedbacks: disturbFeedback(receiveOverPath(path), () => ({
+      lost: rng.chance(lossRate),
+    })),
+    realBps: () => fps * perFrame * 8_000,
+    resumesMs: [],
+  };
+}
+
 const each = (run: (seed: number) => Run) =>
   Array.from({ length: seeds }, (_, i) => run(i + 1));
 const GROUPS: [name: string, runs: () => Run[]][] = [
   ["5 fps × 200、報告 380 を損失", () => [lostReportRun(5, 200, 380)]],
   ["10 fps × 100、報告 400 を損失", () => [lostReportRun(10, 100, 400)]],
+  ...LARGE_FRAME_LOSSES.map(([fps, perFrame, loss]): [string, () => Run[]] => [
+    `${fps} fps × ${perFrame}、feedback 損失 ${loss * 100}%`,
+    () => each((s) => largeFrameRun(s, fps, perFrame, loss)).slice(0, 60),
+  ]),
   ["映像 (生成)", () => each((s) => burstRun(s, false, false))],
   ["映像・停止あり (生成)", () => each((s) => burstRun(s, true, false))],
   ["映像・旧受信側 (生成)", () => each((s) => burstRun(s, false, true))],

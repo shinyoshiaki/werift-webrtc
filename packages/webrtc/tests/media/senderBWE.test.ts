@@ -1,3 +1,4 @@
+import { vi } from "vitest";
 import { seededRandom } from "../../../pbt/src";
 import { GccBandwidthEstimator } from "../../src";
 import {
@@ -10,7 +11,9 @@ import { bitrateAt, runGccSimulation } from "./gccSimulation";
 import {
   disturbFeedback,
   estimateOverPath,
+  LARGE_FRAME_LOSSES,
   largeFramePath,
+  publishedOverPath,
   receiveOverPath,
   START_MS,
 } from "./twccReorderSimulation";
@@ -271,31 +274,58 @@ describe("media/sender/senderBWE", () => {
       expect(lostAtMs - START_MS).toBeGreaterThan(4_000);
       expect(lostAtMs - START_MS).toBeLessThan(4_100);
 
-      // Act: 損失後の通知を集める
-      const notified: { atMs: number; bps: number }[] = [];
-      estimateOverPath(
+      // Act: 損失後に公開した値を、同じ値の繰り返しも含めて集める
+      const published = publishedOverPath(
         path,
         disturbFeedback(feedbacks, (n) => ({ lost: n === lost })),
-        (clock) => {
-          const estimator = new LightweightBandwidthEstimator({ clock });
-          estimator.onAvailableBitrate.subscribe((bps) => {
-            if (clock() > lostAtMs) notified.push({ atMs: clock(), bps });
-          });
-          return estimator;
-        },
-      );
+      ).filter(({ atMs }) => atMs > lostAtMs - START_MS);
 
-      // Assert: 欠落をまたいだ計測は実レート (8 Mbps) を通知し、低い値は一度も通知しない
+      // Assert: 欠落をまたいだ計測は実レート (8 Mbps) を公開し、低い値は一度も公開しない
       const realBps = 8_000_000;
-      expect(notified[0]!.bps).toBeGreaterThan(realBps * 0.9);
-      expect(notified[0]!.bps).toBeLessThan(realBps * 1.1);
-      expect(Math.min(...notified.map((n) => n.bps))).toBeGreaterThan(
+      expect(published[0]!.bps).toBeGreaterThan(realBps * 0.9);
+      expect(published[0]!.bps).toBeLessThan(realBps * 1.1);
+      expect(Math.min(...published.map((p) => p.bps))).toBeGreaterThan(
         realBps * 0.9,
       );
-      // Assert: その後も計測が進み、値を通知し続ける
-      expect(notified.length).toBeGreaterThan(1);
-      expect(notified[0]!.atMs - lostAtMs).toBeLessThan(1_000);
+      // Assert: 1 秒以内に公開し、その後も計測が進んで公開し続ける
+      expect(published[0]!.atMs - (lostAtMs - START_MS)).toBeLessThan(1_000);
+      expect(published.length).toBeGreaterThan(3);
     },
+  );
+
+  test.each(LARGE_FRAME_LOSSES)(
+    "%i fps × %i packet で feedback の損失が %f の割合で続いても、実レートの 0.9 倍を下回る値を公開せず、公開も止まらない",
+    (fps, packetsPerFrame, lossRate) => {
+      const realBps = fps * packetsPerFrame * 1_000 * 8;
+      let lostFeedbacks = 0;
+      for (let seed = 1; seed <= 20; seed++) {
+        // Arrange: 大きなフレームを 6 秒送り、feedback を独立に失う
+        const rng = seededRandom(seed);
+        const path = largeFramePath(fps, packetsPerFrame);
+        const feedbacks = disturbFeedback(receiveOverPath(path), () => {
+          const lost = rng.chance(lossRate);
+          if (lost) lostFeedbacks++;
+          return { lost };
+        });
+
+        // Act: feedback を推定器に渡し、公開した値を集める
+        const published = publishedOverPath(path, feedbacks);
+
+        // Assert: どの値も実レートの 0.9 倍以上
+        const message = `seed ${seed}`;
+        expect(
+          Math.min(...published.map((p) => p.bps)),
+          message,
+        ).toBeGreaterThan(realBps * 0.9);
+        // Assert: 送信中 (6 秒) に 1.5 秒を超えて公開が途切れない
+        const times = [0, ...published.map((p) => p.atMs), 6_000];
+        const silences = times.slice(1).map((ms, i) => ms - times[i]!);
+        expect(Math.max(...silences), message).toBeLessThan(1_500);
+      }
+      // Assert: feedback の損失が実際に起きている
+      expect(lostFeedbacks).toBeGreaterThan(0);
+    },
+    30_000,
   );
 
   test("計測した packet をすべて同じ 1ms 内に送った場合は通知せず、時間が進んでから有限の値を通知する", () => {
@@ -413,6 +443,106 @@ describe("media/sender/senderBWE", () => {
     // Assert: probe の結果が反映される
     expect(gcc.availableBitrate).toBeGreaterThan(1_500_000);
   });
+
+  test("GCC は、未受信の報告が失われた大幅な遅着の訂正を RTT に数えない", () => {
+    // Arrange: 10 packet を送り、1〜2 番の報告を 50ms 後に受けている
+    let nowMs = 10_000;
+    const gcc = new GccBandwidthEstimator(300_000, { clock: () => nowMs });
+    const { rttBackoff } = gcc as unknown as {
+      rttBackoff: { updatePropagationRtt(atMs: number, rttMs: number): void };
+    };
+    const rtts: number[] = [];
+    const update = rttBackoff.updatePropagationRtt.bind(rttBackoff);
+    vi.spyOn(rttBackoff, "updatePropagationRtt").mockImplementation(
+      (atMs, rttMs) => {
+        rtts.push(rttMs);
+        update(atMs, rttMs);
+      },
+    );
+    for (let seq = 1; seq <= 6; seq++) {
+      gcc.rtpPacketSent(twccSentInfo(seq, 1_000, nowMs));
+    }
+    const report = (base: number, count: number) =>
+      gcc.receiveTWCC(
+        wireTwccFeedback(
+          base,
+          [(nowMs - 20) * 1_000, (nowMs - 19) * 1_000].slice(
+            0,
+            base === 4 ? 1 : 2,
+          ),
+          count,
+        ),
+      );
+    nowMs = 10_050;
+    report(1, 0);
+    rtts.length = 0;
+
+    // Act: 3〜6 番の報告 (count 1) が失われ、4 番の訂正が 3.5 秒遅れて届く
+    nowMs = 13_500;
+    report(4, 2);
+
+    // Act: 続く番号の報告が届き、直前が訂正だったと分かる
+    for (let seq = 7; seq <= 10; seq++) {
+      gcc.rtpPacketSent(twccSentInfo(seq, 1_000, nowMs));
+    }
+    nowMs = 13_550;
+    report(7, 3);
+    nowMs = 13_560;
+    report(9, 4);
+
+    // Assert: RTT は更新されるが、訂正の 3.5 秒は一度も使われない
+    expect(rtts.length).toBeGreaterThan(0);
+    expect(Math.max(...rtts)).toBeLessThan(100);
+  });
+
+  test.each([
+    { name: "自分の packet がない", second: 100 },
+    { name: "自分の packet が全損失の", second: 7 },
+  ])(
+    "GCC は、保留した feedback で分かった underuse からの回復を、$name feedback の後まで残す",
+    ({ second }) => {
+      // Arrange: count 1 が失われ、count 2 (5〜6 番) が保留されている
+      let nowMs = 10_000;
+      const gcc = new GccBandwidthEstimator(300_000, { clock: () => nowMs });
+      const internals = gcc as unknown as {
+        detectDelay(): boolean;
+        recoveredFromUnderuse: boolean;
+      };
+      for (const seq of [1, 2, 3, 4, 5, 6, second, second + 1, 9, 10]) {
+        // 100 番台は、同じ transport の別の sender が送った packet
+        if (seq < 100) gcc.rtpPacketSent(twccSentInfo(seq, 1_000, nowMs));
+      }
+      const receivedUs = [10_030_000, 10_031_000];
+      nowMs = 10_050;
+      gcc.receiveTWCC(wireTwccFeedback(1, receivedUs, 0));
+      gcc.receiveTWCC(wireTwccFeedback(5, receivedUs, 2));
+      const detectDelay = vi
+        .spyOn(internals, "detectDelay")
+        .mockReturnValueOnce(true)
+        .mockReturnValue(false);
+
+      // Act: 7〜8 番の報告で、保留した feedback から回復が分かる
+      nowMs = 10_100;
+      gcc.receiveTWCC(
+        wireTwccFeedback(
+          7,
+          second === 7 ? [undefined, undefined] : receivedUs,
+          3,
+        ),
+      );
+
+      // Assert: 遅延の推定を更新していないので、回復を残している
+      expect(detectDelay).toHaveBeenCalled();
+      expect(internals.recoveredFromUnderuse).toBe(true);
+
+      // Act: 自分の packet を受信した報告を受ける
+      nowMs = 10_150;
+      gcc.receiveTWCC(wireTwccFeedback(9, [10_130_000, 10_131_000], 4));
+
+      // Assert: 回復は 1 回だけ使われる
+      expect(internals.recoveredFromUnderuse).toBe(false);
+    },
+  );
 
   test.each([{ pauseMs: 600 }, { pauseMs: 2_000 }, { pauseMs: 30_000 }])(
     "feedback が失われた後の計測中に送信が $pauseMs ms 止まっても、停止時間を送信時間に数えない",

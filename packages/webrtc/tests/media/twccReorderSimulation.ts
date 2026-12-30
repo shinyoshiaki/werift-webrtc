@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { BandwidthEstimator, TransportWideCC } from "../../src";
+import { LightweightBandwidthEstimator } from "../../src";
 import { ReceiverTWCC } from "../../src/media/receiver/receiverTwcc";
 import { microTime } from "../../src/utils";
 import {
@@ -162,6 +163,23 @@ export function receiveFromLegacyReceiver(path: TwccPath): PathFeedback[] {
   });
 }
 
+/** fps, packets per frame and feedback loss of large frames. */
+export const LARGE_FRAME_LOSSES: [
+  fps: number,
+  packetsPerFrame: number,
+  lossRate: number,
+][] = [
+  [10, 200, 0.1],
+  [10, 100, 0.2],
+  [10, 200, 0.2],
+  [15, 150, 0.2],
+  [15, 200, 0.2],
+  [10, 200, 0.3],
+  [15, 100, 0.3],
+  [15, 150, 0.3],
+  [15, 200, 0.3],
+];
+
 /**
  * Arrange: 6 seconds of frames of 1,000 byte packets, 0.02ms apart, on the
  * whole-millisecond clock of the sender over a 40 Mbps link.
@@ -270,4 +288,25 @@ export function estimateOverPath<T extends BandwidthEstimator>(
     });
   }
   return { estimator, samples };
+}
+
+/**
+ * Act: every rate the lightweight estimator publishes over the path, by time
+ * from the start. Also repeated values, which `onAvailableBitrate` leaves out.
+ */
+export function publishedOverPath(path: TwccPath, feedbacks: PathFeedback[]) {
+  const published: { atMs: number; bps: number }[] = [];
+  estimateOverPath(path, feedbacks, (clock) => {
+    class Recording extends LightweightBandwidthEstimator {
+      override get availableBitrate() {
+        return super.availableBitrate;
+      }
+      override set availableBitrate(bps: number) {
+        published.push({ atMs: clock() - START_MS, bps });
+        super.availableBitrate = bps;
+      }
+    }
+    return new Recording({ clock });
+  });
+  return published;
 }
