@@ -7,6 +7,7 @@ import {
   RecvDelta,
   RtcpTransportLayerFeedback,
   RunLengthChunk,
+  type SrtpSession,
   type StatusVectorChunk,
   TransportWideCC,
 } from "../../imports/rtp";
@@ -15,6 +16,12 @@ import { microTime } from "../../utils";
 
 const log = debug("werift:packages/webrtc/media/receiver/receiverTwcc");
 
+const DELTA_TICK_US = 250;
+/** A recv delta is an int16 number of ticks on the wire. */
+const MIN_DELTA_TICKS = -0x8000;
+const MAX_DELTA_TICKS = 0x7fff;
+/** Wire reference_time counts 64ms units. */
+const REFERENCE_TIME_UNIT_US = 64_000n;
 const TWCC_SEQ_MOD = 0x10000;
 /** Max packets in one feedback window (below half the sequence space). */
 const MAX_FEEDBACK_SPAN = 0x7fff;
@@ -100,15 +107,23 @@ export function releaseTransportReceiverTWCC(
  * reported in windows of at most {@link MAX_FEEDBACK_SPAN} packets. When the
  * first new packet is that far or further past the cursor, the cursor jumps to
  * it (the gap is not reported), so feedback never stalls after a long loss.
+ * A feedback also ends before a packet whose receive time an int16 delta cannot
+ * reach (about 8.19s); the next one starts there with its own reference time,
+ * as libwebrtc does.
  */
 export class ReceiverTWCC {
   private dtlsTransport: RTCDtlsTransport;
   private rtcpSsrc: number;
   private mediaSourceSsrc: number;
 
+  /**
+   * Packets waiting for a feedback by extended TSN: two far jumps within one
+   * batch can bring the same 16-bit TSN twice.
+   */
   extensionInfo: {
-    [tsn: number]: ExtensionInfo;
+    [ext: number]: ExtensionInfo;
   } = {};
+  private pendingCount = 0;
   /** Periodic 100ms loop runs while true (enabled in constructor). */
   twccRunning = true;
   /** uint8 */
@@ -117,6 +132,8 @@ export class ReceiverTWCC {
   private nextReportExt?: number;
   /** Highest extended TSN received (unwrap reference). */
   private highestRecvExt?: number;
+  /** SRTP session the state belongs to; another one means new keys. */
+  private srtpSession?: SrtpSession;
 
   /**
    * Next transport sequence that should appear in feedback (16-bit).
@@ -151,7 +168,26 @@ export class ReceiverTWCC {
     this.mediaSourceSsrc = mediaSourceSsrc;
   }
 
+  /**
+   * After an SRTP re-key (the peer restarted DTLS) the peer may count from any
+   * TSN: start from its next packet, like a new receiver. Pending packets are
+   * dropped, not reported: the feedback would be protected with the new keys,
+   * and the peer would match the old numbers against packets it sent since.
+   */
+  private followSrtpRekey() {
+    const { srtp } = this.dtlsTransport;
+    if (srtp === this.srtpSession) return;
+    const rekeyed = this.srtpSession !== undefined;
+    this.srtpSession = srtp;
+    if (!rekeyed) return;
+    this.extensionInfo = {};
+    this.pendingCount = 0;
+    this.nextReportExt = undefined;
+    this.highestRecvExt = undefined;
+  }
+
   handleTWCC(transportSequenceNumber: number) {
+    this.followSrtpRekey();
     const tsn = transportSequenceNumber & 0xffff;
     const ext = this.unwrapTsn(tsn);
     this.highestRecvExt = Math.max(this.highestRecvExt ?? ext, ext);
@@ -160,9 +196,10 @@ export class ReceiverTWCC {
       timestamp: microTime(),
       ext,
     };
-    this.extensionInfo[tsn] = info;
+    if (this.extensionInfo[ext] === undefined) this.pendingCount++;
+    this.extensionInfo[ext] = info;
 
-    if (Object.keys(this.extensionInfo).length > 10) {
+    if (this.pendingCount > 10) {
       this.sendTWCC();
     }
   }
@@ -175,8 +212,10 @@ export class ReceiverTWCC {
   }
 
   private sendTWCC() {
+    this.followSrtpRekey();
     const entries = Object.values(this.extensionInfo);
     this.extensionInfo = {};
+    this.pendingCount = 0;
     if (entries.length === 0) return;
 
     const byExt = new Map<number, ExtensionInfo>();
@@ -200,89 +239,70 @@ export class ReceiverTWCC {
         first - this.nextReportExt < MAX_FEEDBACK_SPAN
           ? this.nextReportExt
           : first;
+      // Wire reference_time is floor(ms / 64): the first delta is relative to
+      // the same truncated clock.
+      const referenceTimeUnits =
+        byExt.get(first)!.timestamp / REFERENCE_TIME_UNIT_US;
+      const referenceTimeUs = referenceTimeUnits * REFERENCE_TIME_UNIT_US;
+      const deltaTicks = new Map<number, number>();
+      let reconstructedTicks = 0;
       let last = first;
       while (i < pending.length && pending[i]! - base < MAX_FEEDBACK_SPAN) {
-        last = pending[i]!;
+        const ext = pending[i]!;
+        // Measure from the time the peer reconstructs so rounding errors do
+        // not accumulate.
+        const arrivalUs = Number(byExt.get(ext)!.timestamp - referenceTimeUs);
+        const ticks =
+          Math.round(arrivalUs / DELTA_TICK_US) - reconstructedTicks;
+        if (ticks < MIN_DELTA_TICKS || ticks > MAX_DELTA_TICKS) break;
+        reconstructedTicks += ticks;
+        deltaTicks.set(ext, ticks);
+        last = ext;
         i++;
       }
-      this.sendFeedbackWindow(base, last - base + 1, byExt);
+      this.sendFeedbackWindow(
+        base,
+        last - base + 1,
+        Number(referenceTimeUnits),
+        deltaTicks,
+      );
       this.nextReportExt = last + 1;
     }
   }
 
   /**
-   * Send one feedback for `packetStatusCount` sequences from extended `base`
-   * (at least one of them received).
+   * Send one feedback for `packetStatusCount` sequences from extended `base`.
+   * `deltaTicks` holds the recv delta of each received one.
    */
   private sendFeedbackWindow(
     base: number,
     packetStatusCount: number,
-    byExt: Map<number, ExtensionInfo>,
+    referenceTimeUnits: number,
+    deltaTicks: Map<number, number>,
   ) {
     const baseSequenceNumber = base & 0xffff;
     const packetChunks: (RunLengthChunk | StatusVectorChunk)[] = [];
     const recvDeltas: RecvDelta[] = [];
-
-    type StatusEntry = {
-      received: boolean;
-      status: PacketStatus;
-    };
-    const statuses: StatusEntry[] = [];
-
-    const lookup = (offset: number): ExtensionInfo | undefined =>
-      byExt.get(base + offset);
-
-    let firstRecvTimestamp: bigint | undefined;
-    for (let offset = 0; offset < packetStatusCount; offset++) {
-      const info = lookup(offset);
-      if (info && firstRecvTimestamp === undefined) {
-        firstRecvTimestamp = info.timestamp;
-      }
-    }
-    if (firstRecvTimestamp === undefined) {
-      return;
-    }
-
-    // Wire reference_time is floor(ms / 64). Reconstruct that truncated base so
-    // the first recv delta is relative to the same 64ms-quantized clock.
-    const referenceTimeUnits = Math.floor(
-      Number(firstRecvTimestamp / 1000n / 64n),
-    );
-    const referenceTimeUs =
-      BigInt(referenceTimeUnits) * 64n * 1000n; /* microseconds */
-    let prevRecvUs = referenceTimeUs;
+    const statuses: PacketStatus[] = [];
 
     for (let offset = 0; offset < packetStatusCount; offset++) {
-      const info = lookup(offset);
-      if (!info) {
-        statuses.push({
-          received: false,
-          status: PacketStatus.TypeTCCPacketNotReceived,
-        });
+      const ticks = deltaTicks.get(base + offset);
+      if (ticks === undefined) {
+        statuses.push(PacketStatus.TypeTCCPacketNotReceived);
         continue;
       }
-
-      const deltaUs = Number(info.timestamp - prevRecvUs);
-      prevRecvUs = info.timestamp;
-
-      const recvDelta = new RecvDelta({
-        delta: deltaUs,
-      });
+      const recvDelta = new RecvDelta({ delta: ticks * DELTA_TICK_US });
       recvDelta.parseDelta();
       recvDeltas.push(recvDelta);
-
-      statuses.push({
-        received: true,
-        status: recvDelta.type!,
-      });
+      statuses.push(recvDelta.type!);
     }
 
     // Compress status series into RunLength chunks (split at 13-bit max).
-    let runStatus = statuses[0].status;
+    let runStatus = statuses[0];
     let runStart = 0;
     for (let i = 1; i <= statuses.length; i++) {
       const done = i === statuses.length;
-      const status = done ? undefined : statuses[i].status;
+      const status = done ? undefined : statuses[i];
       if (done || status !== runStatus) {
         pushRunLengthChunks(packetChunks, runStatus, i - runStart);
         if (!done) {

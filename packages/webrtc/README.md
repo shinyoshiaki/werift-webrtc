@@ -704,6 +704,10 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 - [Polyfill guide](../../docs/polyfill/README.md)
 - [Browser API compatibility differences](../../docs/browser-api-compatibility.md) (intentional differences from W3C, such as accepting a modified local offer — SDP munging — as Chrome does)
 
+## TWCC receive timing
+
+The receiver rounds each arrival relative to the time reconstructed from the preceding feedback deltas. This keeps the error within half a 250 µs tick throughout the report, including reordered arrivals. When a receive time is further from the previous one than a delta can express (about 8.19 s), the report ends there and the next one starts with its own reference time.
+
 ## TWCC send-side bandwidth estimation
 
 [TWCC](https://datatracker.ietf.org/doc/html/draft-holmer-rmcat-transport-wide-cc-extensions-01) provides transport-wide feedback; the **estimation algorithm is pluggable**.

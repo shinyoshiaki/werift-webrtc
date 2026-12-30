@@ -52,10 +52,21 @@ export function syntheticTwccFeedback(
   return feedback;
 }
 
+/** Read a sent TWCC feedback back from the wire. */
+export function decodeTwccFeedback(packet: {
+  serialize(): Buffer;
+}): TransportWideCC {
+  const [rtpfb] = RtcpPacketConverter.deSerialize(packet.serialize()) as [
+    RtcpTransportLayerFeedback,
+  ];
+  return rtpfb.feedback as TransportWideCC;
+}
+
 /**
  * Arrange: wire-accurate TWCC feedback for a contiguous 16-bit range.
  * `recvUs[i]` is the receive time (µs) of `base + i`, or `undefined` for lost.
- * Serialized and parsed again so 250µs delta quantization applies.
+ * Serialized and parsed again so 250µs delta quantization applies. Like
+ * `ReceiverTWCC`, each delta is measured from the time the sender reconstructs.
  */
 export function wireTwccFeedback(
   base16: number,
@@ -64,7 +75,7 @@ export function wireTwccFeedback(
 ): TransportWideCC {
   const firstUs = recvUs.find((v) => v !== undefined) ?? 0;
   const referenceTime = Math.floor(firstUs / 1000 / 64);
-  let prevUs = referenceTime * 64 * 1000;
+  let reconstructedTicks = referenceTime * 256; // 64ms / 250us
   const recvDeltas: RecvDelta[] = [];
   const statuses: PacketStatus[] = [];
   for (const us of recvUs) {
@@ -72,11 +83,12 @@ export function wireTwccFeedback(
       statuses.push(PacketStatus.TypeTCCPacketNotReceived);
       continue;
     }
-    const delta = new RecvDelta({ delta: Math.round(us - prevUs) });
+    const ticks = Math.round(us / 250) - reconstructedTicks;
+    const delta = new RecvDelta({ delta: ticks * 250 });
     delta.parseDelta();
+    reconstructedTicks += delta.delta;
     recvDeltas.push(delta);
     statuses.push(delta.type!);
-    prevUs = us;
   }
   const packetChunks: RunLengthChunk[] = [];
   for (let i = 0; i < statuses.length; ) {
@@ -97,11 +109,7 @@ export function wireTwccFeedback(
     recvDeltas,
     packetChunks,
   });
-  const wire = new RtcpTransportLayerFeedback({ feedback }).serialize();
-  const [rtpfb] = RtcpPacketConverter.deSerialize(wire) as [
-    RtcpTransportLayerFeedback,
-  ];
-  return rtpfb.feedback as TransportWideCC;
+  return decodeTwccFeedback(new RtcpTransportLayerFeedback({ feedback }));
 }
 
 /** Internal TWCC adapter of a lightweight / GCC estimator. */
@@ -142,7 +150,7 @@ export { PacketResult };
 /** pin OnNetworkAvailability(true) then first ProcessInterval SetBitrates. */
 export function startGccProbing(gcc: GccBandwidthEstimator, nowMs?: number) {
   gcc.setNetworkAvailable(true);
-  // 合成 clock の GCC では Date.now() を使わない（ALR origin が壁時計になる）。
+  // 合成 clock の GCC では実際の時計を使わない（ALR origin が合成 clock とずれる）。
   gcc.process(nowMs ?? (gcc as unknown as { clock: () => number }).clock());
 }
 
