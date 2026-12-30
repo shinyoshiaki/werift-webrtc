@@ -306,11 +306,15 @@ certificates and fingerprints are verified as without it.
   the committed handshake fails with a client that moved on to another
   one. Answer a repeated first ClientHello with the same cookie where
   possible (e.g. a coarse issue time).
-- A ClientHello without a cookie or with a rejected cookie is dropped: no
-  HelloVerifyRequest, no association state, no address pin, no server
-  flight, and the server is not closed (a forged ClientHello cannot end
-  the association waiting for the genuine one). Dropping a server that
-  never connects (a timeout) is up to the application.
+- Until it accepts one, a ClientHello without a cookie, with a rejected
+  cookie, without a common protocol version or that does not parse is
+  dropped in every [peerIdentityMode](#peeridentitymode), and so is a plaintext alert:
+  no HelloVerifyRequest, no alert, no association state, no address pin,
+  no server flight, and the server is not closed (a forged ClientHello
+  cannot end the association waiting for the genuine one). Dropping a
+  server that never connects (a timeout) is up to the application. An
+  accepted ClientHello that shares no parameter with this server (e.g. no
+  cipher suite) fails as it does without this option.
 - Hand the cookie-bearing ClientHello datagram to the server's transport
   as `transport.onData(data, [address, port])`. Its record number is
   kept: the server's epoch-0 records continue after it.
@@ -324,7 +328,9 @@ server (`[V1_3, V1_2]`) applies it only to a ClientHello that selects
 DTLS 1.2; one that selects DTLS 1.3 is validated by
 [addressValidation](#addressvalidation). The listener must therefore answer only a
 DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a
-HelloVerifyRequest, and pass a DTLS 1.3 one to the server as it is.
+HelloVerifyRequest, and pass a DTLS 1.3 one to the server as it is. Until
+a ClientHello was accepted, one that selects DTLS 1.3 moves the server to
+DTLS 1.3 for good, so give it only datagrams of one source.
 
 #### Parameters
 

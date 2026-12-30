@@ -228,6 +228,7 @@ import {
 
 // issuedAt(4) || HMAC(secret, issuedAt || peerKey || 0x00 || H(normalized ClientHello))[0:28]
 // = 32 bytes (NSS / Firefox rejects a HelloVerifyRequest cookie over 32 bytes).
+// issuedAt is rounded down to 10 seconds, so a retransmitted first ClientHello gets the same cookie.
 const mac = (secret: Buffer, issuedAt: Buffer, peerKey: string, clientHello: Buffer) =>
   createHmac("sha256", secret)
     .update(issuedAt)
@@ -241,7 +242,7 @@ const mac = (secret: Buffer, issuedAt: Buffer, peerKey: string, clientHello: Buf
 // (peerKey "ip:port" of its source, clientHello its body after the 12-byte handshake header).
 const mintCookie = (secret: Buffer, peerKey: string, clientHello: Buffer) => {
   const issuedAt = Buffer.alloc(4);
-  issuedAt.writeUInt32BE(Math.floor(Date.now() / 1000));
+  issuedAt.writeUInt32BE(Math.floor(Date.now() / 10_000) * 10);
   return Buffer.concat([issuedAt, mac(secret, issuedAt, peerKey, clientHello)]);
 };
 
@@ -264,7 +265,7 @@ const server = new DtlsServer({ transport, cert, key, verifyHelloVerifyCookie: v
 transport.onData(datagram, [address, port]); // the cookie-bearing ClientHello datagram, then every later one
 ```
 
-`transport` is a per-source `Transport` of the listener: `send(data, addr)` sends from the listener socket to that source, and the listener calls its `onData` with every datagram from the source. A complete listener (record / handshake parsing, the HelloVerifyRequest echoing the ClientHello's `message_seq` and record number, routing) is `tests/e2e/externalHvrListener.ts`.
+`transport` is a per-source `Transport` of the listener: `send(data, addr)` sends from the listener socket to that source, and the listener calls its `onData` with every datagram from the source. An example listener (record / handshake parsing, the HelloVerifyRequest echoing the ClientHello's `message_seq` and record number, DTLS 1.3 ClientHellos for a dual-stack server, routing, and forgetting a server whose connection ended or that did not connect in time, so the same `ip:port` can connect again) is `tests/e2e/externalHvrListener.ts`. It reads only a ClientHello that arrives whole in one datagram; a listener for clients that fragment it (e.g. with a large DTLS 1.3 key share) has to reassemble it.
 
 The contract (JSDoc of `Options.verifyHelloVerifyCookie`):
 
@@ -273,11 +274,11 @@ The contract (JSDoc of `Options.verifyHelloVerifyCookie`):
 - **Expiry and keys**: the verifier checks an issue time of its own, allowing for the delay between the HelloVerifyRequest and the moment the listener hands the ClientHello over; keep accepting the previous key for a while after rotating it.
 - **Return value**: called synchronously; only `true` accepts. `false`, a throw, a Promise (an `async` function; its rejection is caught) or another truthy value rejects. A ClientHello handed to the same server from inside the verifier is dropped.
 - **Once per association**: the verifier is called for the first ClientHello with a cookie, until it returns `true`. A retransmission of the accepted ClientHello (same `peerKey`, cookie and bytes, e.g. after the server's Flight4 was lost) resends the cached Flight4 (same server random and ECDHE key) without calling it again, so a single-use or short-lived cookie does not stop the handshake. Any other ClientHello after that is dropped without calling it or answering it, whatever version it offers and also when it does not parse.
-- **Same cookie for a repeated first ClientHello**: a ClientHello that differs from the accepted one only in the cookie is dropped too. The handshake hash covers the cookie, so once the server committed, the handshake fails (fatal alert) with a client that moved on to another cookie, and resending Flight4 would not help. This can happen when the listener answers a retransmitted first ClientHello with a different cookie (above: when the second of `issuedAt` changed) and the client follows it; werift's client ignores a HelloVerifyRequest that echoes the record number of an older ClientHello. Returning the same cookie for the same source and ClientHello for a while, e.g. with `issuedAt` rounded down to 10 seconds, avoids it.
-- **What the server does not do**: send a HelloVerifyRequest (a ClientHello without a cookie is dropped); commit, pin or answer a rejected ClientHello; close itself because of one (a forged ClientHello cannot end the server waiting for the genuine one). Dropping a server whose client never completes (a timeout) is up to the application.
+- **Same cookie for a repeated first ClientHello**: a ClientHello that differs from the accepted one only in the cookie is dropped too. The handshake hash covers the cookie, so once the server committed, the handshake fails (fatal alert) with a client that moved on to another cookie, and resending Flight4 would not help. This can happen when the listener answers a retransmitted first ClientHello with a different cookie (e.g. one with the exact second in it) and the client follows it; werift's client ignores a HelloVerifyRequest that echoes the record number of an older ClientHello. Return the same cookie for the same source and ClientHello for a while: rounding `issuedAt` down to 10 seconds, as above, leaves only a retransmission across a 10-second boundary.
+- **What the server does not do**: send a HelloVerifyRequest (a ClientHello without a cookie is dropped); commit, pin or answer (also not with an alert) a ClientHello whose cookie was rejected, that has no common protocol version or that does not parse; close itself because of one or of a plaintext alert before it accepted a ClientHello, in every `peerIdentityMode` (a forged ClientHello cannot end the server waiting for the genuine one). An accepted ClientHello that shares no parameter with the server (e.g. no cipher suite) fails as it does without the option. Dropping a server whose client never completes (a timeout) is up to the application.
 - **Record numbers**: the cookie-bearing ClientHello's record number is kept; the server's epoch-0 records continue after it.
 - **Peer restart** (`acceptPeerRestart`): a ClientHello without a cookie from the connected source is dropped, so the listener answers every ClientHello without a cookie itself, also from a source that has a server; one with a cookie is passed to the verifier once per restart.
-- **Versions**: with `protocolVersions: [DtlsVersion.V1_3]` the constructor throws (a `DtlsClient` only validates the option). A dual-stack server (`[V1_3, V1_2]`) uses the verifier only for a ClientHello that selects DTLS 1.2; one that selects DTLS 1.3 is validated by `addressValidation`. The listener must answer only a DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a HelloVerifyRequest and pass a DTLS 1.3 one to the server as it is.
+- **Versions**: with `protocolVersions: [DtlsVersion.V1_3]` the constructor throws (a `DtlsClient` only validates the option). A dual-stack server (`[V1_3, V1_2]`) uses the verifier only for a ClientHello that selects DTLS 1.2; one that selects DTLS 1.3 is validated by `addressValidation`. The listener must answer only a DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a HelloVerifyRequest and pass a DTLS 1.3 one to the server as it is. Until a ClientHello was accepted, one that selects DTLS 1.3 moves the server to DTLS 1.3 for good, so give a server only the datagrams of one source. Its address is then validated by the DTLS 1.3 cookie inside that server, so the listener keeps state for a source before it is verified: bound the number of such servers.
 
 ## DTLS 1.2 cipher suites
 

@@ -15,10 +15,12 @@ import {
   type Dtls12HelloVerifyCookieContext,
   DtlsClient,
   DtlsServer,
+  DtlsVersion,
   normalizeDtls12ClientHelloForCookie,
   type Options,
 } from "../../src";
 import { HandshakeType } from "../../src/handshake/const";
+import { SupportedVersions } from "../../src/handshake/extensions/supportedVersions";
 import { ClientHello } from "../../src/handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../../src/handshake/message/server/helloVerifyRequest";
 import { ContentType } from "../../src/record/const";
@@ -40,6 +42,9 @@ import { createHandshakeRecord, RecordingTransport } from "../utils";
  * HelloVerifyRequest listener). Every piece of state lives in the objects the
  * factories return (no module state).
  */
+
+/** DTLS 1.3 in supported_versions (RFC 9147 §5.3). */
+const DTLS13_WIRE_VERSION = 0xfefc;
 
 /** Length of the example cookie: issuedAt(4) || mac(28) — within NSS's 32. */
 const COOKIE_LENGTH = 32;
@@ -75,7 +80,8 @@ export const createListenerCookies = ({
   const mint = (
     peerKey: string,
     clientHello: Buffer,
-    issuedAtSec = nowSec(),
+    // Rounded: a retransmitted first ClientHello gets the same cookie.
+    issuedAtSec = Math.floor(nowSec() / 10) * 10,
   ) => {
     const issuedAt = Buffer.alloc(4);
     issuedAt.writeUInt32BE(issuedAtSec >>> 0, 0);
@@ -131,6 +137,21 @@ export const parseClientHelloDatagram = (datagram: Buffer) => {
   }
 };
 
+/** Whether `clientHello` lists DTLS 1.3 in supported_versions. */
+const offersDtls13 = (clientHello: ClientHello) => {
+  const extension = clientHello.extensions.find(
+    (e) => e.type === SupportedVersions.type,
+  );
+  if (!extension) return false;
+  try {
+    return SupportedVersions.fromData(extension.data, false).versions.includes(
+      DTLS13_WIRE_VERSION,
+    );
+  } catch {
+    return false;
+  }
+};
+
 /** Stateless HelloVerifyRequest echoing the ClientHello's message_seq and record number. */
 export const helloVerifyRequestDatagram = (
   cookie: Buffer,
@@ -157,13 +178,18 @@ export type VerifierCall = {
  * A real UDP listener that answers each cookie-less ClientHello with its own
  * HelloVerifyRequest and creates a `DtlsServer({ verifyHelloVerifyCookie })`
  * per source only for a ClientHello whose cookie it verified; every later
- * datagram from that source goes to that server's transport.
+ * datagram from that source goes to that server's transport. A dual-stack
+ * server also gets a ClientHello that offers DTLS 1.3 as it is (it validates
+ * the address with its own DTLS 1.3 cookie). A server whose connection ended,
+ * or that did not connect within `handshakeTimeoutMs`, is forgotten, so its source can connect again. Reads only a ClientHello that
+ * arrives whole in one datagram.
  */
 export const createExternalHvrListener = async ({
   cookies = createListenerCookies(),
   serverOptions = {},
   serverVerifier = cookies.verify,
   dropServerDatagram = () => false,
+  handshakeTimeoutMs = 30_000,
 }: {
   cookies?: ListenerCookies;
   serverOptions?: Partial<Options>;
@@ -171,12 +197,17 @@ export const createExternalHvrListener = async ({
   serverVerifier?: NonNullable<Options["verifyHelloVerifyCookie"]>;
   /** Return true to drop a datagram a server sends (loss injection). */
   dropServerDatagram?: (datagram: Buffer, server: DtlsServer) => boolean;
+  /** How long a server may take to connect before it is dropped. */
+  handshakeTimeoutMs?: number;
 } = {}) => {
   const socket = createSocket("udp4");
   await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
   const address = socket.address() as AddressInfo;
   const servers = new Map<string, DtlsServer>();
   const transports = new Map<string, Transport>();
+  const handshakeTimers = new Set<ReturnType<typeof setTimeout>>();
+  const serverSelects13 =
+    serverOptions.protocolVersions?.includes(DtlsVersion.V1_3) ?? false;
   const seen = {
     /** HelloVerifyRequests the listener sent. */
     helloVerifyRequests: 0,
@@ -206,8 +237,15 @@ export const createExternalHvrListener = async ({
           socket.send(data, port, host, () => resolve()),
         );
       },
+      // The server closes its transport whenever its connection ends (an
+      // error, the peer's close_notify, close()): forget the source.
       close: async () => {
         transport.closed = true;
+        clearTimeout(handshakeTimer);
+        if (transports.get(peerKey) === transport) {
+          servers.delete(peerKey);
+          transports.delete(peerKey);
+        }
       },
     };
     const server = new DtlsServer({
@@ -220,6 +258,12 @@ export const createExternalHvrListener = async ({
     });
     servers.set(peerKey, server);
     transports.set(peerKey, transport);
+    const handshakeTimer = setTimeout(
+      () => void server.close().catch(() => {}),
+      handshakeTimeoutMs,
+    );
+    server.onConnect.subscribe(() => clearTimeout(handshakeTimer));
+    handshakeTimers.add(handshakeTimer);
     return transport;
   };
 
@@ -227,7 +271,9 @@ export const createExternalHvrListener = async ({
     const peer: Address = [rinfo.address, rinfo.port];
     const peerKey = `${rinfo.address}:${rinfo.port}`;
     const hello = parseClientHelloDatagram(data);
-    if (hello && hello.clientHello.cookie.length === 0) {
+    const selects13 =
+      serverSelects13 && !!hello && offersDtls13(hello.clientHello);
+    if (hello && hello.clientHello.cookie.length === 0 && !selects13) {
       // A first ClientHello (also a peer restart): stateless answer.
       seen.helloVerifyRequests++;
       socket.send(
@@ -243,13 +289,14 @@ export const createExternalHvrListener = async ({
     }
     let transport = transports.get(peerKey);
     if (!transport) {
-      // Only a verified cookie creates per-source state.
+      // DTLS 1.2: only a verified cookie creates per-source state.
       if (
         !hello ||
-        !cookies.verify(hello.clientHello.cookie, {
-          peerKey,
-          clientHello: hello.body,
-        })
+        (!selects13 &&
+          !cookies.verify(hello.clientHello.cookie, {
+            peerKey,
+            clientHello: hello.body,
+          }))
       ) {
         return;
       }
@@ -259,6 +306,7 @@ export const createExternalHvrListener = async ({
   });
 
   const close = async () => {
+    for (const timer of handshakeTimers) clearTimeout(timer);
     await Promise.all(
       [...servers.values()].map((s) => s.close().catch(() => {})),
     );
@@ -271,8 +319,10 @@ export const createExternalHvrListener = async ({
 export const createListenerClient = async (
   address: AddressInfo,
   options: Partial<Options> = {},
+  /** Local port (default: any). */
+  port?: number,
 ) => {
-  const transport = await UdpTransport.init("udp4");
+  const transport = await UdpTransport.init("udp4", { port });
   transport.rinfo = { address: address.address, port: address.port };
   const client = new DtlsClient({
     transport,
@@ -383,10 +433,12 @@ export const createCookieClientHello = (
   cookies: ListenerCookies,
   peer: Address,
   opts: Parameters<typeof build12ClientHello>[0] = {},
+  /** Peer key of the server's `peerIdentityMode` (default: the address). */
+  peerKey = peerKeyOf(peer),
 ) => {
   const random = opts.random ?? fixedClientRandom();
   const ch1 = build12ClientHello({ ...opts, random, cookie: Buffer.alloc(0) });
-  const cookie = cookies.mint(peerKeyOf(peer), ch1.serialize());
+  const cookie = cookies.mint(peerKey, ch1.serialize());
   const ch2 = build12ClientHello({ ...opts, random, cookie });
   return { ch1, ch2, cookie };
 };

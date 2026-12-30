@@ -1096,7 +1096,21 @@ export class DtlsServer extends DtlsSocket {
               }
               break;
             }
-            const clientHello = ClientHello.deSerialize(handshake.fragment);
+            let clientHello: ClientHello;
+            try {
+              clientHello = ClientHello.deSerialize(handshake.fragment);
+            } catch (error) {
+              // External cookie mode: nothing proved this source yet, in any
+              // peerIdentityMode, so it must not end the waiting server.
+              // Test: tests/e2e/self12_external_cookie_verifier.test.ts "before the commit $name is dropped and the genuine ClientHello commits ($mode)"
+              if (!verifyCookie) throw error;
+              log(
+                this.dtls.sessionId,
+                "external cookie mode: drop a ClientHello that does not parse",
+                error,
+              );
+              return;
+            }
 
             // Association-layer version negotiation for every 1.2-path
             // ClientHello (1.2-only and dual). RFC 8446 / 9147: when
@@ -1130,6 +1144,14 @@ export class DtlsServer extends DtlsSocket {
               return;
             }
             if (selected === undefined) {
+              if (verifyCookie) {
+                // As above: neither an alert to an unverified source nor fatal.
+                log(
+                  this.dtls.sessionId,
+                  "external cookie mode: drop a ClientHello without a common version",
+                );
+                return;
+              }
               // No overlap (incl. 1.2-only × 1.3-only). Association-fatal
               // only when the peer is authenticated (UDP pin after cookie,
               // or ICE / authenticated-single-peer). Pre-auth UDP must not

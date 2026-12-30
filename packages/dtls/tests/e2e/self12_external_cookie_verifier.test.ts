@@ -8,6 +8,8 @@ import {
 import { HandshakeType } from "../../src/handshake/const";
 import { clientHelloBodyForDtls12Cookie } from "../../src/handshake/extensions/cookie";
 import type { ClientHello } from "../../src/handshake/message/client/hello";
+import { AlertDesc, AlertLevel, ContentType } from "../../src/record/const";
+import { serializePlaintextRecord } from "../../src/record/v1_3/record";
 import {
   build12ClientHello,
   certPem,
@@ -107,6 +109,78 @@ const serverModes: { mode: string; options: Partial<Options> }[] = [
       peerIdentityMode: "unpinned",
     },
   },
+  {
+    // No option added: a DTLS 1.2 only server is "unpinned".
+    mode: "DTLS 1.2 only, default identity mode",
+    options: {
+      protocolVersions: [DtlsVersion.V1_2],
+      peerIdentityMode: undefined,
+    },
+  },
+  {
+    mode: "DTLS 1.2 only, authenticated-single-peer",
+    options: {
+      protocolVersions: [DtlsVersion.V1_2],
+      peerIdentityMode: "authenticated-single-peer",
+    },
+  },
+];
+
+/** The peer key the verifier gets for {@link peerA} from a server with `options`. */
+const cookieKeyOf = (options: Partial<Options>) =>
+  options.peerIdentityMode === "authenticated-single-peer"
+    ? "authenticated-single-peer"
+    : peerKeyOf(peerA);
+
+const plaintextRecord = (type: number, fragment: number[]) =>
+  serializePlaintextRecord(type, 0, 2, Buffer.from(fragment));
+
+/** Datagrams a forger can send to a server still waiting for its ClientHello. */
+const forgedBeforeCommit: { name: string; datagram: () => Buffer }[] = [
+  {
+    name: "a CH without cookie",
+    datagram: () => clientHelloDatagram(build12ClientHello()),
+  },
+  {
+    name: "a CH without cookie and common version",
+    datagram: () =>
+      clientHelloDatagram(
+        build12ClientHello({ supportedVersions: wireVersions.unsupported }),
+      ),
+  },
+  {
+    name: "a CH, forged cookie, no common version",
+    datagram: () =>
+      clientHelloDatagram(
+        build12ClientHello({
+          cookie: Buffer.alloc(32, 7),
+          supportedVersions: wireVersions.unsupported,
+        }),
+      ),
+  },
+  {
+    name: "a truncated CH without cookie",
+    datagram: () => clientHelloDatagram(build12ClientHello(), { truncate: 30 }),
+  },
+  {
+    name: "a truncated CH with a forged cookie",
+    datagram: () =>
+      clientHelloDatagram(build12ClientHello({ cookie: Buffer.alloc(32, 7) }), {
+        truncate: 30,
+      }),
+  },
+  {
+    name: "a plaintext fatal alert",
+    datagram: () => plaintextRecord(ContentType.alert, [2, 40]),
+  },
+  {
+    name: "a plaintext close_notify",
+    datagram: () => plaintextRecord(ContentType.alert, [1, 0]),
+  },
+  {
+    name: "a ChangeCipherSpec",
+    datagram: () => plaintextRecord(ContentType.changeCipherSpec, [1]),
+  },
 ];
 
 /** Handshake message types of the records the server sent (epoch 0). */
@@ -157,6 +231,89 @@ describe("e2e/self12: external HelloVerifyRequest listener (verifyHelloVerifyCoo
 
     await closeAll(client, listener);
   }, 20_000);
+
+  test.each([
+    ["DTLS 1.3 only", [DtlsVersion.V1_3], true],
+    ["dual-stack", [DtlsVersion.V1_3, DtlsVersion.V1_2], true],
+    ["DTLS 1.2 only", [DtlsVersion.V1_2], false],
+  ])(
+    "a dual-stack external listener connects a %s client",
+    async (_, protocolVersions, isDtls13) => {
+      // Arrange: デュアルスタックのサーバーを作る外部リスナーと、指定バージョンのクライアントを用意する
+      const listener = await createExternalHvrListener({
+        serverOptions: {
+          protocolVersions: [DtlsVersion.V1_3, DtlsVersion.V1_2],
+        },
+      });
+      const { client, seen } = await createListenerClient(listener.address, {
+        protocolVersions,
+      });
+
+      // Act: 接続する
+      await client.connect();
+      await waitUntil(() => seen.connected);
+
+      // Assert: DTLS 1.3 を提示すれば HVR も検証器もなしに 1.3 で、しなければ HVR を経て 1.2 で接続する
+      expect(seen.connected).toBe(true);
+      expect(client.isDtls13).toBe(isDtls13);
+      expect(listener.seen.helloVerifyRequests > 0).toBe(!isDtls13);
+      expect(listener.seen.verifierCalls).toHaveLength(isDtls13 ? 0 : 1);
+
+      await closeAll(client, listener);
+    },
+  );
+
+  test("the example listener forgets a closed server, so the same address connects again", async () => {
+    // Arrange: 接続済みのクライアントを用意し、そのポートを控える
+    const listener = await createExternalHvrListener();
+    const first = await createListenerClient(listener.address);
+    await first.client.connect();
+    await waitUntil(
+      () =>
+        first.seen.connected &&
+        [...listener.servers.values()].some((s) => s.connected),
+    );
+    const port = first.transport.address.port;
+
+    // Act: close_notify を送って閉じ、同じポートから新しいクライアントで接続する
+    await first.client.sendAlert(AlertLevel.warning, AlertDesc.CloseNotify);
+    await first.client.close();
+    await waitUntil(() => listener.servers.size === 0);
+    expect(listener.servers.size).toBe(0);
+    const second = await createListenerClient(listener.address, {}, port);
+    await second.client.connect();
+    await waitUntil(() => second.seen.connected);
+
+    // Assert: 新しいサーバーと接続する
+    expect(second.transport.address.port).toBe(port);
+    expect(second.seen.connected).toBe(true);
+    expect(listener.seen.verifierCalls).toHaveLength(2);
+
+    await closeAll(second.client, listener);
+  });
+
+  test("the example listener drops a server that does not connect in time", async () => {
+    // Arrange: サーバーの送信をすべて落とし、接続待ちを 200 ms に縮めたリスナーを用意する
+    const listener = await createExternalHvrListener({
+      dropServerDatagram: () => true,
+      handshakeTimeoutMs: 200,
+    });
+    const { client } = await createListenerClient(listener.address);
+    client.connect().catch(() => {});
+    await waitUntil(() => listener.servers.size === 1);
+    expect(listener.servers.size).toBe(1);
+    const [server] = listener.servers.values();
+
+    // Act: クライアントを止めて待つ
+    await client.close();
+    await waitUntil(() => listener.servers.size === 0);
+
+    // Assert: サーバーは閉じられ、登録も消える
+    expect(listener.servers.size).toBe(0);
+    expect(server.terminated).toBe(true);
+
+    await listener.close();
+  });
 
   test("a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again", async () => {
     // Arrange: 一度だけ受理する検証器と、最初の Flight4 を落とすリスナーを用意する
@@ -598,6 +755,51 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
     await server.close();
   });
 
+  test.each(
+    forgedBeforeCommit.flatMap((c) => serverModes.map((m) => ({ ...c, ...m }))),
+  )(
+    "before the commit $name is dropped and the genuine ClientHello commits ($mode)",
+    async ({ datagram, options }) => {
+      // Arrange: 正規の ClientHello を待つ、未 commit のサーバーを用意する
+      const { server, transport, cookies, calls } = createExternalModeServer({
+        options,
+      });
+      const errors: Error[] = [];
+      server.onError.subscribe((error) => errors.push(error));
+      const { ch2 } = createCookieClientHello(
+        cookies,
+        peerA,
+        {},
+        cookieKeyOf(options),
+      );
+      const before = externalModeState(server);
+
+      // Act: 偽装データグラムを 1 つ渡す
+      transport.onData(datagram(), peerA);
+      await settle();
+
+      // Assert: 検証器を呼ばず、Alert も含め何も送らず、サーバーは終了しない
+      expect(calls).toEqual([]);
+      expect(transport.sent).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(externalModeState(server)).toEqual(before);
+
+      // Act: 正規の cookie 付き ClientHello を渡す
+      transport.onData(clientHelloDatagram(ch2, { recordSequence: 3 }), peerA);
+      await settle();
+
+      // Assert: 検証器が 1 回呼ばれて commit し、Flight4 を送る
+      expect(calls).toHaveLength(1);
+      expect(externalModeState(server)).toMatchObject({
+        clientHelloCommitted: true,
+        tornDown: false,
+      });
+      expect(sentTypes(transport)).toContain(HandshakeType.server_hello_2);
+
+      await server.close();
+    },
+  );
+
   test("a dual-stack server starts DTLS 1.3 for a ClientHello that selects it before the commit, without the verifier", async () => {
     // Arrange: 未 commit のデュアルスタックの外部モードサーバーを用意する
     const { server, transport, calls } = createExternalModeServer({
@@ -631,7 +833,12 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
       const { server, transport, cookies, calls } = createExternalModeServer({
         options,
       });
-      const { ch2, cookie } = createCookieClientHello(cookies, peerA);
+      const { ch2, cookie } = createCookieClientHello(
+        cookies,
+        peerA,
+        {},
+        cookieKeyOf(options),
+      );
       transport.onData(clientHelloDatagram(ch2), peerA);
       await settle();
       const flight4 = sentTypes(transport);
@@ -672,7 +879,12 @@ describe("e2e/self12: verifyHelloVerifyCookie input handling", () => {
     async ({ make, truncate, options }) => {
       // Arrange: 呼ばれると別の ClientHello を同じ受信経路へ同期で渡してから受理する検証器を用意する
       const cookies = createListenerCookies();
-      const { ch2, cookie } = createCookieClientHello(cookies, peerA);
+      const { ch2, cookie } = createCookieClientHello(
+        cookies,
+        peerA,
+        {},
+        cookieKeyOf(options),
+      );
       const { server, transport, calls } = createExternalModeServer({
         cookies,
         options,

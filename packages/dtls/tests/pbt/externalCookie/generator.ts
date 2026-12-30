@@ -1,4 +1,5 @@
 import type { SeededRandom } from "../../../../pbt/src";
+import type { PeerIdentityMode } from "../../../src";
 
 /** One ClientHello the external-mode server receives. */
 export type ClientHelloEvent =
@@ -51,7 +52,7 @@ export type VerifierFault = "false" | "throw" | "promise" | "rejection" | "one";
  * server also offers DTLS 1.3, the ClientHello each verifier call hands back
  * to the server synchronously (undefined: none), and whether a ClientHello
  * that selects DTLS 1.3 may arrive before the commit (it ends the scenario, so
- * only some scenarios have it).
+ * only some scenarios have it), and the server's peerIdentityMode.
  */
 export const drawScenario = (random: SeededRandom, steps: number) => {
   const verifier: VerifierMode = random.pick(["honest", "unreliable"] as const);
@@ -63,7 +64,20 @@ export const drawScenario = (random: SeededRandom, steps: number) => {
     ? random.pick(allEvents)
     : undefined;
   const dtls13BeforeCommit = random.chance(0.15);
-  return { verifier, events, dualStack, nested, dtls13BeforeCommit };
+  const identityMode: PeerIdentityMode | undefined = random.pick([
+    undefined,
+    "datagram-address",
+    "unpinned",
+    "authenticated-single-peer",
+  ] as const);
+  return {
+    verifier,
+    events,
+    dualStack,
+    nested,
+    dtls13BeforeCommit,
+    identityMode,
+  };
 };
 
 /** The unreliable verifier's answer for one call: undefined keeps the honest one. */

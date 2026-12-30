@@ -17,6 +17,7 @@ import {
   externalModeState,
   peerA,
   peerB,
+  peerKeyOf,
   wireVersions,
 } from "../../e2e/externalHvrListener";
 import { build12ClientHello } from "../../fixture";
@@ -45,8 +46,8 @@ import {
  * only a copy of the committed ClientHello sends anything (the cached Flight4,
  * same server random and key pair); (d) any other ClientHello changes nothing
  * and sends nothing, neither starts DTLS 1.3 nor ends the server; only before
- * the commit, one without a common version gets a protocol_version alert and
- * one that selects DTLS 1.3 starts its engine. The genuine ClientHello still
+ * the commit, one that selects DTLS 1.3 starts its engine. This holds in every
+ * `peerIdentityMode`. The genuine ClientHello still
  * gets the cached Flight4 at the end of every committed handshake.
  *
  * CI runs `WERIFT_DTLS_EXTERNAL_COOKIE_SEEDS` (default 100) seeds from
@@ -94,6 +95,7 @@ describe(
             protocolVersions: scenario.dualStack
               ? [DtlsVersion.V1_3, DtlsVersion.V1_2]
               : [DtlsVersion.V1_2],
+            peerIdentityMode: scenario.identityMode,
           },
           verifier: (cookie, context) => {
             if (scenario.nested) deliver(scenario.nested, 1000);
@@ -119,7 +121,12 @@ describe(
             }
           },
         });
-        const genuine = createCookieClientHello(cookies, peerA);
+        const singlePeer =
+          scenario.identityMode === "authenticated-single-peer";
+        const cookieKey = singlePeer
+          ? "authenticated-single-peer"
+          : peerKeyOf(peerA);
+        const genuine = createCookieClientHello(cookies, peerA, {}, cookieKey);
         const genuineRandom = genuine.ch2.random;
         const make = (
           event: ClientHelloEvent,
@@ -150,7 +157,8 @@ describe(
               };
             case "otherValidHandshake":
               return {
-                hello: createCookieClientHello(cookies, peerA).ch2,
+                hello: createCookieClientHello(cookies, peerA, {}, cookieKey)
+                  .ch2,
                 peer: peerA,
               };
             case "dtls13Cookieless":
@@ -233,7 +241,8 @@ describe(
               expect(state, at).toEqual(before.state);
               const copy =
                 event !== "malformed" &&
-                peer === peerA &&
+                // 認証済みの単一ピアではアドレスは識別に使わない
+                (peer === peerA || singlePeer) &&
                 hello.serialize().equals(committedHello);
               expect(sent.length > 0, at).toBe(copy);
               if (copy) {
@@ -259,7 +268,10 @@ describe(
             if (accepted) {
               // Assert: (b) true を返した呼び出しの ClientHello を commit し、送信元に pin して Flight4 を送る
               expect(state.clientHelloCommitted, at).toBe(true);
-              expect(state.pinnedPeer, at).toEqual(peer);
+              if (server.peerIdentityMode === "datagram-address") {
+                expect(state.pinnedPeer, at).toEqual(peer);
+              }
+              covered.add(`mode/${scenario.identityMode}`);
               expect(
                 state.externallyVerifiedClientHello?.clientHello,
                 at,
@@ -282,15 +294,14 @@ describe(
               };
               covered.add(`commit/${event}`);
             } else {
-              // Assert: (d) 受理されない ClientHello は状態変化がなく、共通バージョンなしへの Alert 以外は送信もない（cookie なし・解釈不能は検証器も呼ばない）
+              // Assert: (d) 受理されない ClientHello は状態変化も送信もない（cookie なし・解釈不能は検証器も呼ばない）
               const neverAsked =
                 event === "cookieless" ||
                 event === "dtls13Cookieless" ||
                 event === "noCommonVersion" ||
                 event === "malformed";
               expect(asked, at).toBe(neverAsked ? 0 : 1);
-              expect(sent.length, at).toBe(event === "noCommonVersion" ? 1 : 0);
-              expect(sentHandshakeTypes(sent), at).toEqual([]);
+              expect(sent, at).toEqual([]);
               expect(state, at).toEqual(before.state);
               covered.add(
                 `before commit/${event}/${asked === 0 ? "none" : String(results.at(-1))}`,
@@ -345,6 +356,10 @@ describe(
           "before commit/DTLS 1.3 selected",
           "before commit/noCommonVersion/none",
           "before commit/malformed/none",
+          "mode/undefined",
+          "mode/datagram-address",
+          "mode/unpinned",
+          "mode/authenticated-single-peer",
           "nested/genuine",
           "nested/dtls13Cookieless",
           "nested/dtls13WithCookie",

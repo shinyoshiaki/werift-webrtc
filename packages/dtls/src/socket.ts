@@ -1191,9 +1191,13 @@ export class DtlsSocket {
                 const alert = message.data as DtlsAlert | undefined;
                 if (!alert) break;
                 // Pre-cookie (no pin): any alert is unauthenticated — drop only.
+                // In the external cookie mode in every peerIdentityMode: an
+                // alert before the accepted ClientHello belongs to no handshake.
+                // Test: tests/e2e/self12_external_cookie_verifier.test.ts "before the commit $name is dropped and the genuine ClientHello commits ($mode)"
                 if (
-                  !this.hasAssociationPeerAuth() &&
-                  !(this.connected && recordEpoch > 0)
+                  this.awaitsExternallyVerifiedClientHello() ||
+                  (!this.hasAssociationPeerAuth() &&
+                    !(this.connected && recordEpoch > 0))
                 ) {
                   log(
                     this.dtls.sessionId,
@@ -1227,6 +1231,15 @@ export class DtlsSocket {
         err(this.dtls.sessionId, "catch udpOnMessage error", error);
       }
     }
+  }
+
+  /** A server with `verifyHelloVerifyCookie` that accepted no ClientHello yet. */
+  private awaitsExternallyVerifiedClientHello() {
+    return (
+      this.sessionType === SessionType.SERVER &&
+      this.options.verifyHelloVerifyCookie !== undefined &&
+      !this.dtls.clientHelloCommitted
+    );
   }
 
   /** Resolves once an in-flight alert has been handed to the transport. */
@@ -2685,11 +2698,15 @@ export interface Options {
    *   the committed handshake fails with a client that moved on to another
    *   one. Answer a repeated first ClientHello with the same cookie where
    *   possible (e.g. a coarse issue time).
-   * - A ClientHello without a cookie or with a rejected cookie is dropped: no
-   *   HelloVerifyRequest, no association state, no address pin, no server
-   *   flight, and the server is not closed (a forged ClientHello cannot end
-   *   the association waiting for the genuine one). Dropping a server that
-   *   never connects (a timeout) is up to the application.
+   * - Until it accepts one, a ClientHello without a cookie, with a rejected
+   *   cookie, without a common protocol version or that does not parse is
+   *   dropped in every {@link peerIdentityMode}, and so is a plaintext alert:
+   *   no HelloVerifyRequest, no alert, no association state, no address pin,
+   *   no server flight, and the server is not closed (a forged ClientHello
+   *   cannot end the association waiting for the genuine one). Dropping a
+   *   server that never connects (a timeout) is up to the application. An
+   *   accepted ClientHello that shares no parameter with this server (e.g. no
+   *   cipher suite) fails as it does without this option.
    * - Hand the cookie-bearing ClientHello datagram to the server's transport
    *   as `transport.onData(data, [address, port])`. Its record number is
    *   kept: the server's epoch-0 records continue after it.
@@ -2703,7 +2720,9 @@ export interface Options {
    * DTLS 1.2; one that selects DTLS 1.3 is validated by
    * {@link addressValidation}. The listener must therefore answer only a
    * DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a
-   * HelloVerifyRequest, and pass a DTLS 1.3 one to the server as it is.
+   * HelloVerifyRequest, and pass a DTLS 1.3 one to the server as it is. Until
+   * a ClientHello was accepted, one that selects DTLS 1.3 moves the server to
+   * DTLS 1.3 for good, so give it only datagrams of one source.
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a DtlsClient connects through an external HelloVerifyRequest listener and exchanges application data"
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello the verifier does not accept with true changes nothing (%s)"
    * @see tests/e2e/self12_external_cookie_verifier.test.ts "a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again"
