@@ -2,25 +2,36 @@
 ide:
   viewer: review-document
   version: 1
-  title: "UDP無応答時のTURN TCP fallbackを早期開始するオプション"
+  title: "TURNのTCP fallbackを早く始め、後からUDPへ移る"
   dock: right
   baseCommit: "09e274a6dbc65b53cf7ca1e3894723f21c9428f0"
   lineBase:
-    ".": "a5dd3bf0e53eb83a465e3bd8b5a66829ef138f0b"
+    ".": "e77614065dd2cc2ed065a54142b73fad7b467504"
 ---
-# UDP 無応答時の TURN TCP fallback を早く始めるオプション
+# TURN の TCP fallback を早く始め、後から UDP へ移る
 
 ## 概要
 
-オプション `iceTurnTcpFallbackDelayMs`(`werift-ice` では `turnTcpFallbackDelayMs`)を追加しました。指定すると、`turn:`(UDP)サーバーの TCP 試行を UDP の失敗を待たずに始め、先に成功した方だけを relay 候補にします。既定は無効です。未指定で変わるのは、ICE restart で置き換わった世代が TCP を始めなくなる点だけです。
+UDP が遮断された網で、`turn:` URL だけを設定した利用者が TCP 経由で繋がるまでの時間が、**約6.4秒から約0.5秒**になります。設定は不要です。
 
-実装担当の測定(127.0.0.1、3回)では、UDP 無応答 / TCP 可の最初の relay が未指定で 6380〜6381ms、500ms 指定で 503〜517ms でした。
+- **早く始める:** UDP の応答が500ms なければ、UDP を続けたまま TCP も始めます。
+- **先に繋がった方を使う:** TCP が先なら、すぐ TCP で接続します。
+- **後から UDP へ移る:** UDP も使えると分かれば、ICE restart なしで UDP 中継へ移ります。TCP は予備に残します。
+- **変えられる:** `iceTurnTcpFallbackDelayMs` で時間を変えられ、`false` で以前の動作に戻せます。
 
-対象は Issue #986、比較の基点は `09e274a6d`、対象コミットは `a5dd3bf0e` です。
+次の表は、中継だけで繋ぐ2端末を 127.0.0.1 で測った接続確立までの時間です(各3回)。
+
+| 網の状態 | 以前(`false` 相当) | 今の既定(500ms) | 使う経路 |
+| --- | ---: | ---: | --- |
+| UDP が普通に通る | 43〜71ms | 42ms | UDP(変化なし) |
+| UDP の往復が200ms | 1021〜1042ms | 1010〜1035ms | UDP(変化なし) |
+| UDP が遮断、TCP は通る | 6413〜6414ms | **530ms** | TCP |
+
+対象は Issue #986 です。この文書は、オプトインで先着1つだけを採用していた旧版の説明を、現在の方式に全面的に書き直したものです。
 
 ## 全体マップ
 
-角括弧の数字は章番号です。
+角括弧の数字は章番号です。緑枠は新しい部品か、役割が変わった部品です。
 
 <style>
 .flow{width:100%;max-width:680px}
@@ -33,55 +44,31 @@ ide:
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 680 260" role="img" aria-label="変更の全体マップ">
+<svg class="flow" viewBox="0 0 680 290" role="img" aria-label="変更の全体マップ">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:236" tabindex="0">
-<rect x="10" y="10" width="200" height="46" rx="6"/>
-<text x="20" y="29">[1] PeerConfig</text><text x="20" y="46">peerConfig.ts:236</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:255" tabindex="0">
-<rect x="240" y="10" width="200" height="46" rx="6"/>
-<text x="250" y="29">[1] createTransport</text><text x="250" y="46">secureTransport…:255</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/iceBase.ts:662" tabindex="0">
-<rect x="470" y="10" width="200" height="46" rx="6"/>
-<text x="480" y="29">[1] IceOptions</text><text x="480" y="46">iceBase.ts:662</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:985" tabindex="0">
-<rect x="240" y="100" width="200" height="46" rx="6"/>
-<text x="250" y="119">[1] gatherRelayCandidate</text><text x="250" y="136">candidateGatherer:985</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/ice.ts:716" tabindex="0">
-<rect x="10" y="100" width="200" height="46" rx="6"/>
-<text x="20" y="119">[3] generationEnd</text><text x="20" y="136">ice.ts:716</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1003" tabindex="0">
-<rect x="470" y="100" width="200" height="46" rx="6"/>
-<text x="480" y="119">[5] 指定なしの経路</text><text x="480" y="136">candidateGatherer:1003</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1098" tabindex="0">
-<rect x="240" y="190" width="200" height="46" rx="6"/>
-<text x="250" y="209">[4] allocateWithEarly…</text><text x="250" y="226">candidateGatherer:1098</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:39" tabindex="0">
-<rect x="470" y="190" width="200" height="46" rx="6"/>
-<text x="480" y="209">[2] raceTurnTcpFallback</text><text x="480" y="226">turnTcpFallback.ts:39</text>
-</g>
-<path class="added" d="M210 33H240" marker-end="url(#arrow)"/>
-<path class="added" d="M440 33H470" marker-end="url(#arrow)"/>
-<path class="added" d="M570 56V80H340V100" marker-end="url(#arrow)"/>
-<path class="same" d="M440 123H470" marker-end="url(#arrow)"/>
-<path class="added" d="M340 146V190" marker-end="url(#arrow)"/>
-<path class="added" d="M440 213H470" marker-end="url(#arrow)"/>
-<path class="added" d="M110 146V246H570V236" marker-end="url(#arrow)"/>
-<text x="450" y="171">未指定は右 [5]</text>
-<text x="225" y="171">指定あり</text>
-<text x="120" y="258">中止シグナル</text>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:309" tabindex="0"><rect x="10" y="10" width="170" height="46" rx="6"/><text x="19" y="29">[1] 設定値</text><text x="19" y="46">peerConfig.ts:309</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:14" tabindex="0"><rect x="255" y="10" width="170" height="46" rx="6"/><text x="264" y="29">[1] 待ち時間を決める</text><text x="264" y="46">turnTcpFallback.ts:14</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1385" tabindex="0"><rect x="500" y="10" width="170" height="46" rx="6"/><text x="509" y="29">[6] 併記の確認</text><text x="509" y="46">…Gatherer.ts:1385</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:64" tabindex="0"><rect x="500" y="110" width="170" height="46" rx="6"/><text x="509" y="129">[2] UDP/TCPの競争</text><text x="509" y="146">turnTcpFallback.ts:64</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1322" tabindex="0"><rect x="255" y="110" width="170" height="46" rx="6"/><text x="264" y="129">[3] relay候補の追加</text><text x="264" y="146">…Gatherer.ts:1322</text></g>
+<g class="box" data-review-link="review-file:packages/ice/src/ice.ts:1308" tabindex="0"><rect x="10" y="110" width="170" height="46" rx="6"/><text x="19" y="129">[4] gathering完了</text><text x="19" y="146">ice.ts:1308</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/ice.ts:314" tabindex="0"><rect x="500" y="210" width="170" height="46" rx="6"/><text x="509" y="229">[5] 中止の合図</text><text x="509" y="246">ice.ts:314</text></g>
+<path class="added" d="M180 33H255" marker-end="url(#arrow)"/>
+<path class="added" d="M425 33H500" marker-end="url(#arrow)"/>
+<path class="added" d="M585 56V110" marker-end="url(#arrow)"/>
+<path class="added" d="M500 133H425" marker-end="url(#arrow)"/>
+<path class="same" d="M255 133H180" marker-end="url(#arrow)"/>
+<path class="added" d="M585 210V156" marker-end="url(#arrow)"/>
+<text x="432" y="28">ミリ秒</text>
+<text x="432" y="128">成功</text>
+<g transform="translate(10 260)"><line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text><line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text><line class="added" x1="260" y1="10" x2="284" y2="10"/><text x="290" y="14">足した経路</text></g>
 </svg>
 
-## 第1章 オプションの追加と分岐
+設定値から待ち時間を決め([1])、同じサーバーが TCP でも設定されていないか確かめ([6])、UDP と TCP を競わせます([2])。成功した側を候補に加え([3])、gathering を終えます([4])。restart と close は競争を外から止めます([5])。
 
-数値を指定した UDP サーバーだけが新しい経路に入ります。
+## 第1章 設定なしでも500ms後に TCP を始める
+
+以前は UDP の失敗を必ず待ちました。今は500ms だけ待ちます。
 
 <style>
 .flow{width:100%;max-width:680px}
@@ -94,65 +81,45 @@ ide:
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 680 250" role="img" aria-label="オプションの受け渡しと分岐">
+<svg class="flow" viewBox="0 0 680 200" role="img" aria-label="待ち時間の決まり方">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:236" tabindex="0">
-<rect x="10" y="20" width="190" height="46" rx="6"/>
-<text x="20" y="39">① iceTurnTcpFallback…</text><text x="20" y="56">peerConfig.ts:236</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/webrtc/src/secureTransportManager.ts:255" tabindex="0">
-<rect x="245" y="20" width="190" height="46" rx="6"/>
-<text x="255" y="39">② createTransport</text><text x="255" y="56">secureTransport…:255</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:9" tabindex="0">
-<rect x="480" y="20" width="190" height="46" rx="6"/>
-<text x="490" y="39">③ normalize…Delay</text><text x="490" y="56">turnTcpFallback.ts:9</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:985" tabindex="0">
-<rect x="480" y="120" width="190" height="46" rx="6"/>
-<text x="490" y="139">④ fallbackDelayMs</text><text x="490" y="156">candidateGatherer:985</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:993" tabindex="0">
-<rect x="245" y="120" width="190" height="46" rx="6"/>
-<text x="255" y="139">⑤ 競争(第2章)</text><text x="255" y="156">candidateGatherer:993</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:999" tabindex="0">
-<rect x="10" y="120" width="190" height="46" rx="6"/>
-<text x="20" y="139">⑥ 従来の逐次 fallback</text><text x="20" y="156">candidateGatherer:999</text>
-</g>
-<path class="added" d="M200 43H245" marker-end="url(#arrow)"/>
-<path class="added" d="M435 43H480" marker-end="url(#arrow)"/>
-<path class="added" d="M575 66V120" marker-end="url(#arrow)"/>
-<path class="added" d="M480 143H435" marker-end="url(#arrow)"/>
-<path class="same" d="M575 166V196H105V166" marker-end="url(#arrow)"/>
-<text x="440" y="112">数値</text>
-<text x="230" y="212">undefined(未指定・無効値・udp 以外)</text>
-<g transform="translate(10 230)">
-<line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
-<line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路(指定時)</text>
-<line class="added" x1="330" y1="10" x2="354" y2="10"/><text x="360" y="14">足した経路</text>
-</g>
+<g class="box new" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:309" tabindex="0"><rect x="10" y="20" width="170" height="46" rx="6"/><text x="19" y="39">① 設定値</text><text x="19" y="56">peerConfig.ts:309</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:14" tabindex="0"><rect x="255" y="20" width="170" height="46" rx="6"/><text x="264" y="39">② 待ち時間を決める</text><text x="264" y="56">turnTcpFallback.ts:14</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1247" tabindex="0"><rect x="500" y="20" width="170" height="46" rx="6"/><text x="509" y="39">③ 早めにTCP開始</text><text x="509" y="56">…Gatherer.ts:1247</text></g>
+<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1253" tabindex="0"><rect x="500" y="120" width="170" height="46" rx="6"/><text x="509" y="139">④ UDP失敗後にTCP</text><text x="509" y="156">…Gatherer.ts:1253</text></g>
+<path class="added" d="M180 43H255" marker-end="url(#arrow)"/>
+<path class="added" d="M425 43H500" marker-end="url(#arrow)"/>
+<path class="removed" d="M380 66V130H500" marker-end="url(#arrow)"/>
+<path class="same" d="M300 66V156H500" marker-end="url(#arrow)"/>
+<text x="432" y="38">500ms</text>
+<text x="388" y="105">以前の未指定</text>
+<text x="310" y="174">false / regular で未指定</text>
+<g transform="translate(10 170)"><line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text><line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text><line class="added" x1="260" y1="10" x2="284" y2="10"/><text x="290" y="14">足した経路</text></g>
 </svg>
 
-① 公開 API は [packages/webrtc/src/api/peerConfig.ts:236](review-diff:packages/webrtc/src/api/peerConfig.ts:236) の `PeerConfig.iceTurnTcpFallbackDelayMs` です。既定値は `undefined` です。
+① 公開 API は [packages/webrtc/src/api/peerConfig.ts:309](review-diff:packages/webrtc/src/api/peerConfig.ts:309) です。型は `number | false | undefined` で、[packages/webrtc/src/secureTransportManager.ts:259](review-diff:packages/webrtc/src/secureTransportManager.ts:259) が ICE 側の `turnTcpFallbackDelayMs`([packages/ice/src/iceBase.ts:709](review-diff:packages/ice/src/iceBase.ts:709))へ渡します。
 
-② [packages/webrtc/src/secureTransportManager.ts:255](review-diff:packages/webrtc/src/secureTransportManager.ts:255) が `IceOptions` へ渡します。型と仕様の説明は [packages/ice/src/iceBase.ts:662](review-diff:packages/ice/src/iceBase.ts:662) にあります。`setConfiguration()` での変更は、以後に作る ICE transport にだけ効きます。
+② [packages/ice/src/internal/turnTcpFallback.ts:14](review-diff:packages/ice/src/internal/turnTcpFallback.ts:14) が値を待ち時間に変えます。
 
-③ [packages/ice/src/internal/turnTcpFallback.ts:9](review-diff:packages/ice/src/internal/turnTcpFallback.ts:9) は、負数、非有限値、2147483647 超を `undefined` にします。上限を超える値は `setTimeout` が 1ms 後に実行するためです。
+| 設定値 | 通常 | `iceNomination: "regular"` |
+| --- | --- | --- |
+| 指定なし、または無効な値(負数、`NaN` など) | 500ms 後に始める | 早く始めない |
+| 数値(`0` は同時) | その時間で始める | その時間で始める |
+| `false` | 早く始めない | 早く始めない |
 
-④ [packages/ice/src/candidateGatherer.ts:985](review-diff:packages/ice/src/candidateGatherer.ts:985) は `transport` が `"udp"` のときだけ値を正規化します。`tcp` / `tls` の項目は影響を受けません。
+`"regular"` は、一度選んだ経路を変えない設定です。往復300ms の網で500ms を当てはめると、UDP が使えるのに TCP のままになりました。そのため自動では適用しません。
 
-⑤ 数値なら [packages/ice/src/candidateGatherer.ts:993](review-diff:packages/ice/src/candidateGatherer.ts:993) から第4章の関数を経て、第2章の競争に入ります。
+③ 待ち時間があれば [packages/ice/src/candidateGatherer.ts:1247](review-diff:packages/ice/src/candidateGatherer.ts:1247) から第2章の競争に入ります。
 
-⑥ `undefined` なら [packages/ice/src/candidateGatherer.ts:999](review-diff:packages/ice/src/candidateGatherer.ts:999) の逐次 fallback を通ります。
+④ なければ [packages/ice/src/candidateGatherer.ts:1253](review-diff:packages/ice/src/candidateGatherer.ts:1253) で、以前と同じく UDP の失敗後に TCP を試します。
 
-確認方法は、伝播を [packages/webrtc/tests/transport/ice.test.ts:571](review-diff:packages/webrtc/tests/transport/ice.test.ts:571)、無効値を [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:36](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:36)、`tcp` / `tls` への非影響を [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:406](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:406) で確かめます。
+**確認方法:** 500ms の既定は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:208](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:208)、`false` と `"regular"` は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:54](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:54)、設定値の受け渡しは [packages/webrtc/tests/transport/ice.test.ts:597](review-diff:packages/webrtc/tests/transport/ice.test.ts:597) で確かめます。
 
-差分の読み順は [packages/webrtc/src/api/peerConfig.ts:236](review-diff:packages/webrtc/src/api/peerConfig.ts:236) → [packages/webrtc/src/secureTransportManager.ts:255](review-diff:packages/webrtc/src/secureTransportManager.ts:255) → [packages/ice/src/iceBase.ts:662](review-diff:packages/ice/src/iceBase.ts:662) → [packages/ice/src/internal/turnTcpFallback.ts:9](review-diff:packages/ice/src/internal/turnTcpFallback.ts:9) → [packages/ice/src/candidateGatherer.ts:985](review-diff:packages/ice/src/candidateGatherer.ts:985) です。
+**差分の読み順:** [packages/webrtc/src/api/peerConfig.ts:309](review-diff:packages/webrtc/src/api/peerConfig.ts:309) → [packages/webrtc/src/secureTransportManager.ts:259](review-diff:packages/webrtc/src/secureTransportManager.ts:259) → [packages/ice/src/internal/turnTcpFallback.ts:14](review-diff:packages/ice/src/internal/turnTcpFallback.ts:14) → [packages/ice/src/candidateGatherer.ts:1241](review-diff:packages/ice/src/candidateGatherer.ts:1241) → [packages/ice/src/candidateGatherer.ts:1247](review-diff:packages/ice/src/candidateGatherer.ts:1247)
 
-## 第2章 UDP と TCP の競争
+## 第2章 先に繋がった方で接続し、後から UDP へ移る
 
-先に成功した試行を採用し、もう一方は中止します。成功してしまった分は close します。
+TCP が先に成功しても UDP をやめず、成功したら2つ目の候補として加えます。
 
 <style>
 .flow{width:100%;max-width:680px}
@@ -165,77 +132,75 @@ ide:
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 680 360" role="img" aria-label="UDP と TCP の競争">
+<svg class="flow" viewBox="0 0 680 230" role="img" aria-label="TCP で接続してから UDP へ移る流れ">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:106" tabindex="0">
-<rect x="10" y="20" width="180" height="46" rx="6"/>
-<text x="20" y="39">① UDP Allocate</text><text x="20" y="56">turnTcpFallback.ts:106</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:108" tabindex="0">
-<rect x="10" y="130" width="180" height="46" rx="6"/>
-<text x="20" y="149">② 遅延タイマー</text><text x="20" y="166">turnTcpFallback.ts:108</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:98" tabindex="0">
-<rect x="250" y="130" width="180" height="46" rx="6"/>
-<text x="260" y="149">③ TCP Allocate</text><text x="260" y="166">turnTcpFallback.ts:98</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:62" tabindex="0">
-<rect x="480" y="20" width="190" height="46" rx="6"/>
-<text x="490" y="39">④ 先の成功で確定</text><text x="490" y="56">turnTcpFallback.ts:62</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:66" tabindex="0">
-<rect x="480" y="130" width="190" height="46" rx="6"/>
-<text x="490" y="149">⑤ 負けを中止・解放</text><text x="490" y="166">turnTcpFallback.ts:66</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:90" tabindex="0">
-<rect x="250" y="250" width="180" height="46" rx="6"/>
-<text x="260" y="269">⑥ 両方失敗</text><text x="260" y="286">turnTcpFallback.ts:90</text>
-</g>
-<path class="added" d="M100 66V130" marker-end="url(#arrow)"/>
-<path class="added" d="M190 153H250" marker-end="url(#arrow)"/>
-<path class="same" d="M190 56L250 133" marker-end="url(#arrow)"/>
-<path class="added" d="M190 33H480" marker-end="url(#arrow)"/>
-<path class="added" d="M340 130V100H520V66" marker-end="url(#arrow)"/>
-<path class="added" d="M575 66V130" marker-end="url(#arrow)"/>
-<path class="same" d="M340 176V250" marker-end="url(#arrow)"/>
-<path class="same" d="M40 66V100H20V273H250" marker-end="url(#arrow)"/>
-<text x="198" y="148">満了</text>
-<text x="195" y="100">UDP 失敗</text>
-<text x="300" y="26">UDP 成功</text>
-<text x="350" y="95">TCP 成功</text>
-<text x="30" y="265">UDP も失敗</text>
-<text x="348" y="215">TCP も失敗</text>
-<g transform="translate(10 340)">
-<line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
-<line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路(指定時)</text>
-<line class="added" x1="330" y1="10" x2="354" y2="10"/><text x="360" y="14">足した経路</text>
-</g>
+<g class="box" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:159" tabindex="0"><rect x="10" y="20" width="170" height="46" rx="6"/><text x="19" y="39">① UDP Allocate</text><text x="19" y="56">turnTcpFallback.ts:159</text></g>
+<g class="box" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:151" tabindex="0"><rect x="10" y="140" width="170" height="46" rx="6"/><text x="19" y="159">② TCP Allocate</text><text x="19" y="176">turnTcpFallback.ts:151</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1302" tabindex="0"><rect x="255" y="20" width="170" height="46" rx="6"/><text x="264" y="39">④ UDP relayを追加</text><text x="264" y="56">…Gatherer.ts:1302</text></g>
+<g class="box" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:118" tabindex="0"><rect x="255" y="140" width="170" height="46" rx="6"/><text x="264" y="159">③ TCP relayで接続</text><text x="264" y="176">turnTcpFallback.ts:118</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1449" tabindex="0"><rect x="500" y="20" width="170" height="46" rx="6"/><text x="509" y="39">⑤ UDPへ移る</text><text x="509" y="56">…Gatherer.ts:1449</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:122" tabindex="0"><rect x="500" y="140" width="170" height="46" rx="6"/><text x="509" y="159">⑥ TCPは予備に残る</text><text x="509" y="176">turnTcpFallback.ts:122</text></g>
+<path class="removed" d="M60 66V140" marker-end="url(#arrow)"/>
+<path class="added" d="M110 66V140" marker-end="url(#arrow)"/>
+<path class="added" d="M180 43H255" marker-end="url(#arrow)"/>
+<path class="same" d="M180 163H255" marker-end="url(#arrow)"/>
+<path class="added" d="M425 43H500" marker-end="url(#arrow)"/>
+<path class="added" d="M380 140V103H585V66" marker-end="url(#arrow)"/>
+<path class="added" d="M425 163H500" marker-end="url(#arrow)"/>
+<text x="16" y="108">失敗後</text>
+<text x="118" y="108">500ms 後</text>
+<text x="185" y="37">UDP 成功</text>
+<text x="185" y="157">TCP 成功</text>
+<text x="400" y="97">使う経路が替わる</text>
+<g transform="translate(10 200)"><line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text><line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text><line class="added" x1="260" y1="10" x2="284" y2="10"/><text x="290" y="14">足した経路</text></g>
 </svg>
 
-① [packages/ice/src/internal/turnTcpFallback.ts:106](review-diff:packages/ice/src/internal/turnTcpFallback.ts:106) で UDP を始めます。指定時も UDP は止めません。
+① [packages/ice/src/internal/turnTcpFallback.ts:159](review-diff:packages/ice/src/internal/turnTcpFallback.ts:159) で UDP を始めます。500ms より早く成功すれば、TCP は始めません。
 
-② [packages/ice/src/internal/turnTcpFallback.ts:108](review-diff:packages/ice/src/internal/turnTcpFallback.ts:108) は、`0` なら直ちに TCP を始め、正の値ならタイマーを掛けます。
+② [packages/ice/src/internal/turnTcpFallback.ts:151](review-diff:packages/ice/src/internal/turnTcpFallback.ts:151) が TCP を始めます。きっかけは500ms の経過か UDP の失敗の早い方で、1つのサーバーにつき1回だけです。
 
-③ [packages/ice/src/internal/turnTcpFallback.ts:98](review-diff:packages/ice/src/internal/turnTcpFallback.ts:98) が TCP の開始を1回に制限します。UDP が先に失敗した場合は、遅延を待たずに呼ばれます。
+③ [packages/ice/src/internal/turnTcpFallback.ts:118](review-diff:packages/ice/src/internal/turnTcpFallback.ts:118) は、TCP が先に成功し UDP がまだ動いている場合の分岐です。TCP の候補をすぐ返し、UDP の続きも一緒に渡します。
 
-④ [packages/ice/src/internal/turnTcpFallback.ts:62](review-diff:packages/ice/src/internal/turnTcpFallback.ts:62) は `await` を挟まずに勝敗を確定します。判定と負けた側の中止の間に、別の結果は割り込めません。
+④ [packages/ice/src/candidateGatherer.ts:1302](review-diff:packages/ice/src/candidateGatherer.ts:1302) が続きの UDP を受け取り、成功したら候補を追加します。後から失敗しても、サーバーは TCP で使えているためエラーを通知しません。
 
-⑤ [packages/ice/src/internal/turnTcpFallback.ts:66](review-diff:packages/ice/src/internal/turnTcpFallback.ts:66) で残りの試行を abort します。確定後に届いた成功は [packages/ice/src/internal/turnTcpFallback.ts:77](review-diff:packages/ice/src/internal/turnTcpFallback.ts:77) で release します。release 側は [packages/ice/src/candidateGatherer.ts:1110](review-diff:packages/ice/src/candidateGatherer.ts:1110) で、close の失敗はログに残すだけです。gathering は負けた側の終了を待ちません。
+⑤ 追加した UDP の候補は [packages/ice/src/candidateGatherer.ts:1449](review-diff:packages/ice/src/candidateGatherer.ts:1449) により優先度が高いので、使う経路が UDP へ替わります(第3章)。
 
-⑥ 片方の失敗は、もう片方が動いていれば待ちます。両方失敗したときだけ [packages/ice/src/internal/turnTcpFallback.ts:90](review-diff:packages/ice/src/internal/turnTcpFallback.ts:90) で失敗にします。呼び出し元は完了順ではなく UDP、TCP の順でエラーを記録します([packages/ice/src/candidateGatherer.ts:1122](review-diff:packages/ice/src/candidateGatherer.ts:1122))。701 が2件なら後者が選ばれるため、この順で現行の文言を保ちます。
+⑥ [packages/ice/src/internal/turnTcpFallback.ts:122](review-diff:packages/ice/src/internal/turnTcpFallback.ts:122) で返した TCP の割り当ては閉じません。UDP が途中で切れたら TCP へ戻ります。
 
-確認方法は次のテストです。
+TCP を始めた後に UDP が**先に**成功した場合は、UDP だけを使います。TCP は [packages/ice/src/internal/turnTcpFallback.ts:96](review-diff:packages/ice/src/internal/turnTcpFallback.ts:96) で中止し、行き違いで成功した分は [packages/ice/src/internal/turnTcpFallback.ts:112](review-diff:packages/ice/src/internal/turnTcpFallback.ts:112) で解放します。`"regular"` で数値を指定した場合も、先に成功した1つだけを使います([packages/ice/src/candidateGatherer.ts:1408](review-diff:packages/ice/src/candidateGatherer.ts:1408))。両方失敗したときだけ、エラーを1回通知します。
 
-- 成功の順序: [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:185](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:185)、[packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:204](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:204)、[packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:241](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:241)、[packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:266](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:266)、[packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:298](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:298)
-- 失敗の通知: [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:93](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:93)
-- 複数サーバー、IPv6 と `portRange`: [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:339](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:339)、[packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:377](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:377)
-- 乱数で場面を作るプロパティテスト: [packages/ice/tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts:112](review-diff:packages/ice/tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts:112)
+**確認方法:**
 
-差分の読み順は [packages/ice/src/internal/turnTcpFallback.ts:39](review-diff:packages/ice/src/internal/turnTcpFallback.ts:39) → [packages/ice/src/internal/turnTcpFallback.ts:72](review-diff:packages/ice/src/internal/turnTcpFallback.ts:72) → [packages/ice/src/internal/turnTcpFallback.ts:98](review-diff:packages/ice/src/internal/turnTcpFallback.ts:98) → [packages/ice/src/internal/turnTcpFallback.ts:62](review-diff:packages/ice/src/internal/turnTcpFallback.ts:62) → [packages/ice/src/candidateGatherer.ts:1108](review-diff:packages/ice/src/candidateGatherer.ts:1108) です。
+- 両端が UDP へ移り、前後のデータがすべて届く: [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:65](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:65)
+- 移った後に UDP を遮断すると TCP へ戻る: [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:118](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:118)
+- `"regular"` は先着1つのまま: [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:285](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:285)
+- 同時に成功しても余りが残らない: [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:346](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:346)
+- 成否と時刻を乱数で変えるプロパティテスト: [packages/ice/tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts:142](review-diff:packages/ice/tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts:142)
+- `RTCPeerConnection` を通した確認: [packages/webrtc/tests/integrate/turnTcpThenUdp.test.ts:18](review-diff:packages/webrtc/tests/integrate/turnTcpThenUdp.test.ts:18)
 
-## 第3章 ICE restart と close での中止
+**差分の読み順:** [packages/ice/src/internal/turnTcpFallback.ts:64](review-diff:packages/ice/src/internal/turnTcpFallback.ts:64) → [packages/ice/src/internal/turnTcpFallback.ts:151](review-diff:packages/ice/src/internal/turnTcpFallback.ts:151) → [packages/ice/src/internal/turnTcpFallback.ts:110](review-diff:packages/ice/src/internal/turnTcpFallback.ts:110) → [packages/ice/src/internal/turnTcpFallback.ts:118](review-diff:packages/ice/src/internal/turnTcpFallback.ts:118) → [packages/ice/src/candidateGatherer.ts:1404](review-diff:packages/ice/src/candidateGatherer.ts:1404) → [packages/ice/src/candidateGatherer.ts:1302](review-diff:packages/ice/src/candidateGatherer.ts:1302)
 
-指定時は、世代が終わると UDP と TCP の両方が直ちに止まります。
+## 第3章 中継の優先度を UDP > TCP > TLS にする
+
+第2章で UDP へ移れるのは、中継の候補に優先度の差を付けたからです。以前は、どの方式でサーバーに繋いでも同じ優先度でした。処理の流れは変わらず値だけが変わるため、表で示します。
+
+| サーバーまでの方式 | 以前の local preference | 今の値 | foundation の方式名 |
+| --- | ---: | ---: | --- |
+| UDP | 65535 | 65535 | `udp` |
+| TCP | 65535 | **32767** | `udp/tcp` |
+| TLS | 65535 | **16383** | `udp/tls` |
+
+- 値の定義は [packages/ice/src/candidateGatherer.ts:1449](review-diff:packages/ice/src/candidateGatherer.ts:1449)、候補を加える [packages/ice/src/candidateGatherer.ts:1322](review-diff:packages/ice/src/candidateGatherer.ts:1322) の中の [packages/ice/src/candidateGatherer.ts:1351](review-diff:packages/ice/src/candidateGatherer.ts:1351) で使います。設定値ではなく、実際に繋いだ方式で決めます。
+- 中継どうしの順位だけが変わります。host など他の種類の候補との上下は同じです。
+- `?transport=tcp` や `turns:` を自分で設定した場合にも効きます。`false` でも変わりません。
+
+**確認方法:** 3方式の順位と foundation は [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:548](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:548) で確かめます。
+
+**差分の読み順:** [packages/ice/src/candidateGatherer.ts:1449](review-diff:packages/ice/src/candidateGatherer.ts:1449) → [packages/ice/src/candidateGatherer.ts:1351](review-diff:packages/ice/src/candidateGatherer.ts:1351)
+
+## 第4章 gathering は最初の候補で返る
+
+TCP で繋がった時点で `gatherCandidates()` が返ります。`setLocalDescription()` が待つ時間も同じだけ短くなります。
 
 <style>
 .flow{width:100%;max-width:680px}
@@ -248,57 +213,42 @@ ide:
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 680 250" role="img" aria-label="ICE restart と close の中止">
+<svg class="flow" viewBox="0 0 680 220" role="img" aria-label="gathering が返る時期">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:716" tabindex="0">
-<rect x="10" y="20" width="180" height="46" rx="6"/>
-<text x="20" y="39">① restart()</text><text x="20" y="56">ice.ts:716</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:2455" tabindex="0">
-<rect x="10" y="120" width="180" height="46" rx="6"/>
-<text x="20" y="139">② close()</text><text x="20" y="156">ice.ts:2455</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/ice.ts:320" tabindex="0">
-<rect x="250" y="70" width="180" height="46" rx="6"/>
-<text x="260" y="89">③ generationEnd</text><text x="260" y="106">ice.ts:320</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:70" tabindex="0">
-<rect x="480" y="20" width="190" height="46" rx="6"/>
-<text x="490" y="39">④ 競争を cancelled に</text><text x="490" y="56">turnTcpFallback.ts:70</text>
-</g>
-<g class="box">
-<rect x="480" y="120" width="190" height="46" rx="6"/>
-<text x="490" y="139">⑤ 旧世代の UDP 再送</text><text x="490" y="156">約 6.35 秒継続</text>
-</g>
-<path class="added" d="M190 43L250 83" marker-end="url(#arrow)"/>
-<path class="added" d="M190 143L250 103" marker-end="url(#arrow)"/>
-<path class="added" d="M430 83L480 53" marker-end="url(#arrow)"/>
-<path class="removed" d="M190 30H360V10H450V143H480" marker-end="url(#arrow)"/>
-<text x="270" y="162">restart では止まらなかった(旧)</text>
-<g transform="translate(10 230)">
-<line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
-<line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路(指定時)</text>
-<line class="added" x1="330" y1="10" x2="354" y2="10"/><text x="360" y="14">足した経路</text>
-</g>
+<g class="box" data-review-link="review-file:packages/ice/src/ice.ts:1303" tabindex="0"><rect x="10" y="20" width="170" height="46" rx="6"/><text x="19" y="39">① relayを待つ</text><text x="19" y="56">ice.ts:1303</text></g>
+<g class="box new" data-review-link="review-file:packages/ice/src/ice.ts:1308" tabindex="0"><rect x="255" y="20" width="170" height="46" rx="6"/><text x="264" y="39">② 呼び出し元へ戻る</text><text x="264" y="56">ice.ts:1308</text></g>
+<g class="box new" data-review-link="review-file:packages/ice/src/ice.ts:1314" tabindex="0"><rect x="255" y="130" width="170" height="46" rx="6"/><text x="264" y="149">③ UDPは裏で続ける</text><text x="264" y="166">ice.ts:1314</text></g>
+<g class="box" data-review-link="review-file:packages/ice/src/ice.ts:1319" tabindex="0"><rect x="500" y="130" width="170" height="46" rx="6"/><text x="509" y="149">④ 候補の終わり</text><text x="509" y="166">ice.ts:1319</text></g>
+<path class="added" d="M180 43H255" marker-end="url(#arrow)"/>
+<path class="added" d="M60 66V153H255" marker-end="url(#arrow)"/>
+<path class="added" d="M425 153H500" marker-end="url(#arrow)"/>
+<path class="removed" d="M140 66V103H585V130" marker-end="url(#arrow)"/>
+<text x="185" y="37">TCP 成功</text>
+<text x="70" y="147">UDP は続行中</text>
+<text x="430" y="147">UDP決着</text>
+<text x="200" y="97">以前: 約6.4秒待ってから両方が終わる</text>
+<g transform="translate(10 190)"><line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text><line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text><line class="added" x1="260" y1="10" x2="284" y2="10"/><text x="290" y="14">足した経路</text></g>
 </svg>
 
-① [packages/ice/src/ice.ts:716](review-diff:packages/ice/src/ice.ts:716) が現世代の `AbortController` を abort し、新しいものに差し替えます。
+待つ側の [packages/ice/src/ice.ts:1303](review-file:packages/ice/src/ice.ts:1303) 以降のコードは変えていません。待つ対象から、続行中の UDP を [packages/ice/src/candidateGatherer.ts:1302](review-diff:packages/ice/src/candidateGatherer.ts:1302) で外しました。
 
-② [packages/ice/src/ice.ts:2455](review-diff:packages/ice/src/ice.ts:2455) でも同じものを abort します。
+① [packages/ice/src/ice.ts:1303](review-file:packages/ice/src/ice.ts:1303) が待つのは、サーバーごとに最初の成功か、両方の失敗までです。
 
-③ [packages/ice/src/ice.ts:320](review-diff:packages/ice/src/ice.ts:320) の signal を [packages/ice/src/ice.ts:487](review-diff:packages/ice/src/ice.ts:487) から `GatherHost` 経由で渡します。
+② [packages/ice/src/ice.ts:1308](review-file:packages/ice/src/ice.ts:1308) で、まだ動いている仕事があるかを調べてから戻ります。
 
-④ [packages/ice/src/internal/turnTcpFallback.ts:70](review-diff:packages/ice/src/internal/turnTcpFallback.ts:70) が競争を `cancelled` で確定し、両方の試行を abort します。呼び出し元は `TransactionCancelled` を投げるため、サーバーの失敗として通知しません([packages/ice/src/candidateGatherer.ts:1119](review-diff:packages/ice/src/candidateGatherer.ts:1119))。
+③ 続いている UDP は [packages/ice/src/ice.ts:1314](review-file:packages/ice/src/ice.ts:1314) が裏で待ちます。候補が増えれば `icecandidate` で届きます。
 
-⑤ 旧実装では、restart 後も旧世代の UDP 再送が続きました。未指定の経路ではこの再送は今も続きます(第5章)。
+④ UDP の結果が出てから [packages/ice/src/ice.ts:1319](review-file:packages/ice/src/ice.ts:1319) で「候補の終わり」を1回だけ知らせます。
 
-確認方法は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:457](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:457)(close でソケットとタイマーが残らない)と [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:504](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:504)(restart 後に旧世代が何も送らない)です。どちらも遅延待ちと並走中の2時点で実行します。
+UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState` が `complete` になるのは約6.4秒後です。
 
-差分の読み順は [packages/ice/src/ice.ts:320](review-diff:packages/ice/src/ice.ts:320) → [packages/ice/src/ice.ts:487](review-diff:packages/ice/src/ice.ts:487) → [packages/ice/src/ice.ts:716](review-diff:packages/ice/src/ice.ts:716) → [packages/ice/src/candidateGatherer.ts:1116](review-diff:packages/ice/src/candidateGatherer.ts:1116) → [packages/ice/src/internal/turnTcpFallback.ts:70](review-diff:packages/ice/src/internal/turnTcpFallback.ts:70) です。
+**確認方法:** 終わりの通知が1回で、UDP の失敗後に来ることを [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:212](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:212) で確かめます。
 
-## 第4章 明示した TCP URL との重複回避
+**差分の読み順:** [packages/ice/src/candidateGatherer.ts:1298](review-diff:packages/ice/src/candidateGatherer.ts:1298) → [packages/ice/src/candidateGatherer.ts:1302](review-diff:packages/ice/src/candidateGatherer.ts:1302) → [packages/ice/src/ice.ts:1303](review-file:packages/ice/src/ice.ts:1303) → [packages/ice/src/ice.ts:1314](review-file:packages/ice/src/ice.ts:1314)
 
-指定時、同じサーバーを `transport: "tcp"` でも設定していれば、UDP 項目は TCP を試しません。
+## 第5章 restart と close で両方をすぐ止める
+
+競争中に ICE restart か close があれば、UDP と TCP の両方と、待ち時間のタイマーを直ちに止めます。
 
 <style>
 .flow{width:100%;max-width:680px}
@@ -311,52 +261,39 @@ ide:
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 680 260" role="img" aria-label="明示 TCP がある UDP 項目">
+<svg class="flow" viewBox="0 0 680 210" role="img" aria-label="ICE restart と close での中止">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1098" tabindex="0">
-<rect x="10" y="70" width="190" height="46" rx="6"/>
-<text x="20" y="89">① UDP の項目</text><text x="20" y="106">candidateGatherer:1098</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1115" tabindex="0">
-<rect x="250" y="10" width="190" height="46" rx="6"/>
-<text x="260" y="29">② UDP だけで競争</text><text x="260" y="46">candidateGatherer:1115</text>
-</g>
-<g class="box">
-<rect x="250" y="140" width="190" height="46" rx="6"/>
-<text x="260" y="159">③ 自動 TCP fallback</text><text x="260" y="176">同じサーバーへ 2 本目</text>
-</g>
-<g class="box">
-<rect x="480" y="10" width="190" height="46" rx="6"/>
-<text x="490" y="29">④ TCP の項目</text><text x="490" y="46">turnServers の別要素</text>
-</g>
-<path class="added" d="M105 70V33H250" marker-end="url(#arrow)"/>
-<path class="removed" d="M105 116V163H250" marker-end="url(#arrow)"/>
-<path class="same" d="M575 56V100" marker-end="url(#arrow)"/>
-<text x="110" y="25">同じ address・認証</text>
-<text x="110" y="185">削除(指定時のみ)</text>
-<text x="520" y="118">TCP の relay</text>
-<g transform="translate(10 240)">
-<line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
-<line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路(指定時)</text>
-<line class="added" x1="330" y1="10" x2="354" y2="10"/><text x="360" y="14">足した経路</text>
-</g>
+<g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:753" tabindex="0"><rect x="10" y="20" width="170" height="46" rx="6"/><text x="19" y="39">① restart()</text><text x="19" y="56">ice.ts:753</text></g>
+<g class="box" data-review-link="review-diff:packages/ice/src/ice.ts:2516" tabindex="0"><rect x="10" y="120" width="170" height="46" rx="6"/><text x="19" y="139">② close()</text><text x="19" y="156">ice.ts:2516</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/ice.ts:314" tabindex="0"><rect x="255" y="120" width="170" height="46" rx="6"/><text x="264" y="139">③ generationEnd</text><text x="264" y="156">ice.ts:314</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/internal/turnTcpFallback.ts:107" tabindex="0"><rect x="500" y="120" width="170" height="46" rx="6"/><text x="509" y="139">④ 両方を中止</text><text x="509" y="156">turnTcpFallback.ts:107</text></g>
+<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1253" tabindex="0"><rect x="500" y="20" width="170" height="46" rx="6"/><text x="509" y="39">⑤ 旧世代が続く</text><text x="509" y="56">…Gatherer.ts:1253</text></g>
+<path class="removed" d="M180 43H500" marker-end="url(#arrow)"/>
+<path class="added" d="M95 66V93H340V120" marker-end="url(#arrow)"/>
+<path class="same" d="M180 143H255" marker-end="url(#arrow)"/>
+<path class="added" d="M425 143H500" marker-end="url(#arrow)"/>
+<text x="190" y="37">以前: 約6.4秒 再送が続く</text>
+<text x="150" y="88">世代の終わり</text>
+<g transform="translate(10 180)"><line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text><line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text><line class="added" x1="260" y1="10" x2="284" y2="10"/><text x="290" y="14">足した経路</text></g>
 </svg>
 
-① [packages/ice/src/candidateGatherer.ts:1098](review-diff:packages/ice/src/candidateGatherer.ts:1098) で、アドレス、ポート、username、password がすべて一致する TCP 項目を探します。
+① [packages/ice/src/ice.ts:753](review-diff:packages/ice/src/ice.ts:753) が今の世代の合図を出し、次の世代用に新しい合図を作ります。
 
-② 一致すれば [packages/ice/src/candidateGatherer.ts:1115](review-diff:packages/ice/src/candidateGatherer.ts:1115) で遅延を `undefined` にします。UDP 項目は UDP だけを試します。
+② [packages/ice/src/ice.ts:2516](review-diff:packages/ice/src/ice.ts:2516) も同じ合図を出します。close は以前から試行を止めていました。
 
-③ 従来あった同じサーバーへの2本目の TCP 接続は、指定時には作りません。
+③ 合図の本体は [packages/ice/src/ice.ts:314](review-diff:packages/ice/src/ice.ts:314) の `generationEnd` です。[packages/ice/src/candidateGatherer.ts:1409](review-diff:packages/ice/src/candidateGatherer.ts:1409) で競争に渡します。
 
-④ 明示した TCP 項目の処理は変えていません。
+④ [packages/ice/src/internal/turnTcpFallback.ts:107](review-diff:packages/ice/src/internal/turnTcpFallback.ts:107) が競争を終わらせます。TCP で接続した後に続いている UDP も止まります。
 
-UDP が届かない網では、UDP の URL に 701 が通知されます。また、gathering 完了は UDP の失敗を待ちます。早く完了させたい場合は、TCP の URL を併記せず UDP の URL とこのオプションを使います。
+⑤ 以前は [packages/ice/src/candidateGatherer.ts:1253](review-diff:packages/ice/src/candidateGatherer.ts:1253) の経路で、置き換えられた世代の UDP 再送が続きました。`false` では今も続きますが、結果を捨てるだけの TCP は始めなくなりました([packages/ice/src/candidateGatherer.ts:1261](review-diff:packages/ice/src/candidateGatherer.ts:1261))。
 
-確認方法は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:130](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:130) です。差分の読み順は [packages/ice/src/candidateGatherer.ts:1098](review-diff:packages/ice/src/candidateGatherer.ts:1098) → [packages/ice/src/candidateGatherer.ts:1115](review-diff:packages/ice/src/candidateGatherer.ts:1115) です。
+**確認方法:** close で何も残らないことは [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:513](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:513) と [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:320](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:320)、restart で旧世代が止まることは [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:560](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:560) と [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:367](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:367)、`false` の経路は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:168](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:168) で確かめます。
 
-## 第5章 置き換え済み世代の TCP fallback をやめる(指定なしの経路)
+**差分の読み順:** [packages/ice/src/ice.ts:314](review-diff:packages/ice/src/ice.ts:314) → [packages/ice/src/ice.ts:753](review-diff:packages/ice/src/ice.ts:753) → [packages/ice/src/ice.ts:2516](review-diff:packages/ice/src/ice.ts:2516) → [packages/ice/src/candidateGatherer.ts:1409](review-diff:packages/ice/src/candidateGatherer.ts:1409) → [packages/ice/src/internal/turnTcpFallback.ts:107](review-diff:packages/ice/src/internal/turnTcpFallback.ts:107)
 
-結果が必ず破棄される TCP の試行を始めないようにしました。
+## 第6章 同じサーバーを TCP でも設定していれば重ねない
+
+`turn:host` と `turn:host?transport=tcp` を併記した場合、UDP の項目は自分では TCP を試しません。
 
 <style>
 .flow{width:100%;max-width:680px}
@@ -369,101 +306,101 @@ UDP が届かない網では、UDP の URL に 701 が通知されます。ま�
 .flow [data-review-link]{cursor:pointer}
 .flow [data-review-link]:hover rect,.flow [data-review-link]:focus rect{stroke:var(--review-accent)}
 </style>
-<svg class="flow" viewBox="0 0 680 220" role="img" aria-label="置き換え済み世代の TCP fallback">
+<svg class="flow" viewBox="0 0 680 210" role="img" aria-label="同じサーバーを TCP でも設定した場合">
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:999" tabindex="0">
-<rect x="10" y="60" width="190" height="46" rx="6"/>
-<text x="20" y="79">① UDP 失敗</text><text x="20" y="96">candidateGatherer:999</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1003" tabindex="0">
-<rect x="250" y="60" width="190" height="46" rx="6"/>
-<text x="260" y="79">② stale() の確認</text><text x="260" y="96">candidateGatherer:1003</text>
-</g>
-<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1006" tabindex="0">
-<rect x="480" y="10" width="190" height="46" rx="6"/>
-<text x="490" y="29">③ TCP fallback</text><text x="490" y="46">candidateGatherer:1006</text>
-</g>
-<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1004" tabindex="0">
-<rect x="480" y="110" width="190" height="46" rx="6"/>
-<text x="490" y="129">④ 例外を返して終了</text><text x="490" y="146">candidateGatherer:1004</text>
-</g>
-<path class="same" d="M200 83H250" marker-end="url(#arrow)"/>
-<path class="same" d="M440 75L480 40" marker-end="url(#arrow)"/>
-<path class="removed" d="M440 83H510V60" marker-end="url(#arrow)"/>
-<path class="added" d="M440 95L480 125" marker-end="url(#arrow)"/>
-<text x="380" y="30">現世代</text>
-<text x="515" y="82">旧世代でも(旧)</text>
-<text x="390" y="150">旧世代</text>
-<g transform="translate(10 200)">
-<line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text>
-<line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路(指定時)</text>
-<line class="added" x1="330" y1="10" x2="354" y2="10"/><text x="360" y="14">足した経路</text>
-</g>
+<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1385" tabindex="0"><rect x="10" y="20" width="170" height="46" rx="6"/><text x="19" y="39">① UDP の項目</text><text x="19" y="56">…Gatherer.ts:1385</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1394" tabindex="0"><rect x="255" y="20" width="170" height="46" rx="6"/><text x="264" y="39">② 同じTCP項目を探す</text><text x="264" y="56">…Gatherer.ts:1394</text></g>
+<g class="box new" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1407" tabindex="0"><rect x="500" y="20" width="170" height="46" rx="6"/><text x="509" y="39">③ UDPだけを試す</text><text x="509" y="56">…Gatherer.ts:1407</text></g>
+<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1253" tabindex="0"><rect x="10" y="120" width="170" height="46" rx="6"/><text x="19" y="139">④ TCP の項目</text><text x="19" y="156">…Gatherer.ts:1253</text></g>
+<g class="box" data-review-link="review-diff:packages/ice/src/candidateGatherer.ts:1220" tabindex="0"><rect x="500" y="120" width="170" height="46" rx="6"/><text x="509" y="139">⑤ TCPは1本だけ</text><text x="509" y="156">…Gatherer.ts:1220</text></g>
+<path class="added" d="M180 43H255" marker-end="url(#arrow)"/>
+<path class="added" d="M425 43H500" marker-end="url(#arrow)"/>
+<path class="same" d="M180 143H500" marker-end="url(#arrow)"/>
+<path class="removed" d="M140 66V95H585V120" marker-end="url(#arrow)"/>
+<text x="432" y="37">見つかる</text>
+<text x="190" y="89">以前: 2本目の TCP 接続</text>
+<g transform="translate(10 180)"><line class="same" x1="0" y1="10" x2="24" y2="10"/><text x="30" y="14">変わらない</text><line class="removed" x1="130" y1="10" x2="154" y2="10"/><text x="160" y="14">消えた経路</text><line class="added" x1="260" y1="10" x2="284" y2="10"/><text x="290" y="14">足した経路</text></g>
 </svg>
 
-① UDP の失敗は従来どおり [packages/ice/src/candidateGatherer.ts:999](review-diff:packages/ice/src/candidateGatherer.ts:999) で記録します。
+① UDP の項目は [packages/ice/src/candidateGatherer.ts:1385](review-diff:packages/ice/src/candidateGatherer.ts:1385) に入ります。
 
-② [packages/ice/src/candidateGatherer.ts:1003](review-diff:packages/ice/src/candidateGatherer.ts:1003) の条件に `stale()` を加えました。
+② [packages/ice/src/candidateGatherer.ts:1394](review-diff:packages/ice/src/candidateGatherer.ts:1394) で、アドレス、ポート、username、password がすべて同じ TCP の項目を探します。
 
-③ 現世代の UDP 項目は、従来どおり [packages/ice/src/candidateGatherer.ts:1006](review-diff:packages/ice/src/candidateGatherer.ts:1006) で TCP を試します。
+③ 見つかれば [packages/ice/src/candidateGatherer.ts:1407](review-diff:packages/ice/src/candidateGatherer.ts:1407) で TCP を始めない設定にします。
 
-④ 置き換え済みの世代は [packages/ice/src/candidateGatherer.ts:1004](review-diff:packages/ice/src/candidateGatherer.ts:1004) で UDP の例外を返します。
+④ TCP の項目は [packages/ice/src/candidateGatherer.ts:1253](review-diff:packages/ice/src/candidateGatherer.ts:1253) の経路で、以前と同じに動きます。
 
-確認方法は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:152](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:152) です。差分の読み順は [packages/ice/src/candidateGatherer.ts:999](review-diff:packages/ice/src/candidateGatherer.ts:999) → [packages/ice/src/candidateGatherer.ts:1003](review-diff:packages/ice/src/candidateGatherer.ts:1003) です。
+⑤ 接続は [packages/ice/src/candidateGatherer.ts:1220](review-diff:packages/ice/src/candidateGatherer.ts:1220) から作られ、TCP は1本で済みます。以前は UDP の失敗後に2本目ができました。`false` では今もそうなります。
+
+併記した場合、gathering は UDP の失敗まで待ちます。UDP が遮断された網では、UDP の URL に 701 のエラーが新たに通知されます。
+
+**確認方法:** [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:146](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:146) で確かめます。
+
+**差分の読み順:** [packages/ice/src/candidateGatherer.ts:1385](review-diff:packages/ice/src/candidateGatherer.ts:1385) → [packages/ice/src/candidateGatherer.ts:1394](review-diff:packages/ice/src/candidateGatherer.ts:1394) → [packages/ice/src/candidateGatherer.ts:1407](review-diff:packages/ice/src/candidateGatherer.ts:1407)
 
 ## 具体例の通し追跡
 
-入力は `turn:turn.example.com`(UDP のみ)と `iceTurnTcpFallbackDelayMs: 500` で、UDP が遮断され TCP は通る網とします。
+設定は `turn:turn.example.com` だけ、`iceTurnTcpFallbackDelayMs` は指定なしです。
 
-| 時刻の目安 | 通る場所 | 起きること |
+**例1: UDP が遮断され、TCP は通る網**
+
+| 時刻の目安 | 起きること | 図の場所 |
 | --- | --- | --- |
-| 設定時 | 第1章 ①②④ | 500 が `IceOptions` に入り、新しい経路を選ぶ |
-| 開始時 | 第4章 ① | 明示 TCP の項目はないので、遅延は 500 のまま |
-| 0ms | 第2章 ①② | UDP を送り、タイマーを掛ける |
-| 500ms | 第2章 ③ | TCP を始める |
-| TCP 成功時 | 第2章 ④⑤ | relay 候補を1件追加し、UDP を中止する |
+| 0ms | 待ち時間が500ms に決まり、UDP を送る | 第1章 ②③、第2章 ① |
+| 500ms | 応答がないので TCP も始める | 第2章 ② |
+| 505ms | TCP の候補ができ、gathering が返る | 第2章 ③、第4章 ② |
+| 530ms | TCP で接続が完了する | 第2章 ③ |
+| 約6.35秒 | UDP が失敗する。エラーは出さず、候補の終わりを知らせる | 第4章 ④ |
 
-採用後の `configuredTransport` は設定値の `"udp"` のままです。ICE restart 時の照合に使うためです。
+**例2: UDP が遅いだけの網(往復300ms)**
+
+1. UDP の割り当ては最低2往復、約600ms かかるため、500ms の時点で TCP も始まります。
+2. 585ms で TCP により接続します。以前は1227ms かかりました。
+3. その後 UDP も成功し、2つ目の候補になります。
+4. 優先度の高い UDP へ経路が移り、TCP は予備に残ります。
 
 ## 判断理由
 
 | 判断 | 理由 | 採らなかった案 |
 | --- | --- | --- |
-| 自動 TCP を遅延開始する | 正常な UDP では TCP 接続を増やさずに済む | UDP と TCP の URL 併記(Allocation が2件になり、gathering 完了は UDP の失敗を待つ) |
-| オプトインにする | 未指定の利用者の挙動を保つ | 既定値の変更 |
-| 推奨値を 500ms にする | 認証付き Allocate は最低2往復で、往復 200ms の UDP を維持できた | 250ms(往復 200ms で TCP が選ばれた) |
-| 競争処理を別モジュールにする | 試行関数と signal を引数で受け取り、ソケットなしで検査できる | `candidateGatherer.ts` 内への直接実装 |
-| 判定は Allocate の完了だけを見る | 条件を単純に保つ | 401 などの応答があれば遅延を延ばす(対象外) |
+| 既定で有効にする | 遮断網の利用者が、設定を知らなくても早く繋がる | 自分で指定した人だけ有効にする |
+| 待ち時間を500ms にする | 往復がおよそ240ms までの網では、余分な TCP を作らない | 250ms(往復200ms で TCP が先になった) |
+| 後から UDP へ移す | TCP は1つの損失で後続も待たされ、映像と音声に向かない | 先に成功した1つに固定する(旧版) |
+| `"regular"` には自動で適用しない | 経路を変えない設定なので、TCP に固定される | 全員に500ms を適用する |
+| `false` を用意する | 既定を有効にすると、以前の動作に戻す方法がなくなる | 数値だけにする |
+
+自動で TCP に切り替えること自体は werift 独自の動作で、RFC も libwebrtc も求めていません。比較の詳細はチケットの6章にあります: [docs/tickets/TICKET-ticket-b2466b88-27d1-4443-a8d5-2f7180b26214.md](review-file:docs/tickets/TICKET-ticket-b2466b88-27d1-4443-a8d5-2f7180b26214.md)
 
 ## レビュアーが確認すべき点とリスク
 
-- **公開 API。** `PeerConfig` と `IceOptions` に項目が1つずつ増えます。`Required<PeerConfig>` の既定値にも追加しています。
-- **UDP に戻らない。** TCP を採用した後は、次の ICE restart まで TCP 中継です。往復時間の2倍が遅延より長い網では、UDP が使えても TCP になり得ます。
-- **サーバー側の Allocation が残り得る。** 中止した側は LIFETIME=0 を送りません。往復 200ms・遅延 250ms の測定では、サーバーに2件残りました(期限の要求値は600秒、#978 関連)。
-- **重複判定は文字列一致。** ホスト名と IP で書き分けた同一サーバーは検出しません。
-- **restart 時の挙動は経路で異なる。** 指定時は進行中の試行を即座に中止します。未指定では進行中の試行を続け、TCP fallback だけを始めません。
-- **指定時は両方失敗の完了も早くなる。** 両方無応答の gathering 完了は、未指定の約 12.7 秒に対し、指定時は約 6.4〜6.9 秒でした。
-- **競合。** チケットは、未マージの PR #983 が同じファイルを変更していると記録しています。先にマージされた場合は、UDP の試行へのバッファサイズ指定の引き継ぎが必要です(PR の現状は未確認です)。
+- **既定の動作が変わります。** 設定していない利用者にも効きます。`?transport=udp` を明示した URL も対象です。
+- **サーバーの割り当てが2つになることがあります。** 往復がおよそ250ms 以上の網では、UDP へ移った後も TCP の分が、接続の終了か ICE restart まで残ります。
+- **UDP へ移らないことがあります。** 経路を決める側の相手が選択を変えない場合や、どちらかが ICE-lite の場合は、TCP のまま動きます。
+- **移る時点は両端で少しずれます。** 相手の選択に従う側は、UDP でデータを受けてから移ります。その間も両方の経路で受信します。
+- **`"regular"` の利用者は待ちが残ります。** 指定なしなら、UDP 遮断網で約6.4秒かかります。
+- **中止した UDP の割り当てがサーバーに残り得ます。** 応答を処理する前に中止した場合だけで、期限(要求値600秒)まで残ります。
+- **重複の判定は文字列の一致です。** ホスト名と IP アドレスで書き分けた同じサーバーは見つけられません。
 
 ## 検証結果
 
-このドキュメントの作成では、テストを実行していません。以下は記録の引用です。
+この文書の更新ではテストを実行していません。以下は、500ms を既定にした後のコードでの結果です。
 
-**レビュー担当(`a5dd3bf0e` を承認)**
+| 確認 | 結果 |
+| --- | --- |
+| CI(2026-12-30、コミット `e77614065`)。型検査、`doc:check`、ビルド、全パッケージのテスト、`npm run e2e` | 成功 |
+| ice の全テスト | 4784件成功、19件スキップ |
+| webrtc の全テスト | 7835件成功、217件スキップ |
+| `test:small` に含まれるその他の項目(個別に実行) | 成功 |
+| 型検査、公開型の検査、ice の `pbt:deep` | 成功 |
+| 実サーバーとの接続(coturn、pion) | 成功 |
 
-- ICE と WebRTC の型検査とテスト、ICE の `pbt:deep`、ルートの `type`・`test:small`・`doc:check`、WebRTC のビルド、import-test の `test:types` が成功しました。
-- 追加の develop 相互接続試験は160件成功、1件失敗でした。失敗は `packages/webrtc/tests/interop/develop/peerConnection.interop.test.ts:497`(SPED、ClientHello 損失)で、基点 `09e274a6d` でも再現したため既存の問題と判断しています。
+- 途中で、固定 port を使うテストが1件失敗しました。port を塞ぐと再現したため、空き port を使う形に直しました([packages/ice/tests/ice/turn-tcp-then-udp.test.ts:372](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:372))。製品コードの問題ではありません。
+- 概要の測定値は、既定を変える前に `500` を指定して測ったものです。例2の値は各1回の測定です。
 
-**実装担当**
+**未確認**
 
-- 全パッケージのテスト、型チェック、Sans-I/O チェックが成功したと報告しています。
-- 実装を5通りに壊し、いずれも新しいテストが失敗することを確認したと報告しています。
-- 所要時間、接続数、Allocation 数の表は、チケット末尾の「実装後の測定結果」にあります: [docs/tickets/TICKET-ticket-b2466b88-27d1-4443-a8d5-2f7180b26214.md](review-file:docs/tickets/TICKET-ticket-b2466b88-27d1-4443-a8d5-2f7180b26214.md)
+- Firefox との E2E と、WPT(ブラウザ標準の適合テスト)は、現在の方式での実行記録を確認していません。
+- チケットに記録されたレビュー承認(2026-12-24)は、旧方式の `a5dd3bf0e` に対するものです。現在の方式への承認ではありません。
 
-**未完了・未実施**
+利用者向けの説明は [packages/webrtc/README.md:341](review-diff:packages/webrtc/README.md:341)、[packages/ice/README.md:31](review-diff:packages/ice/README.md:31)、[changelog.md:81](review-diff:changelog.md:81) にあります。
 
-- CI は、この文書の作成時点で `queued`(`pending`)です。
-- 任意の `test:coturn` / `test:pion-turn` は未実施です。
-- PR は未作成です。作成時に測定結果と coturn / pion 未実施の転記が必要です。
-
-利用者向けの説明は [packages/webrtc/README.md:322](review-diff:packages/webrtc/README.md:322)、[packages/ice/README.md:27](review-diff:packages/ice/README.md:27)、[changelog.md:35](review-diff:changelog.md:35) にあります。
