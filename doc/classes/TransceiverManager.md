@@ -228,7 +228,7 @@ remote offer 起因で作る場合の m-line index。確定済み停止位置の
 
 ### commitAnswerCodecs()
 
-> **commitAnswerCodecs**(`transceiver`, `remoteMedia`): `void`
+> **commitAnswerCodecs**(`transceiver`, `remoteMedia`, `answered?`): `void`
 
 Commit an answer's refreshed codec proposal to sender and receiver state.
 
@@ -241,6 +241,12 @@ Commit an answer's refreshed codec proposal to sender and receiver state.
 ##### remoteMedia
 
 [`MediaDescription`](MediaDescription.md)
+
+##### answered?
+
+`"inactive"` \| `"sendonly"` \| `"recvonly"` \| `"sendrecv"`
+
+The direction the local answer carries for this m-line.
 
 #### Returns
 

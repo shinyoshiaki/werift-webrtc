@@ -1210,10 +1210,12 @@ export class TransceiverManager {
   commitAnswerCodecs(
     transceiver: RTCRtpTransceiver,
     remoteMedia: MediaDescription,
+    /** The direction the local answer carries for this m-line. */
+    answered?: MediaDirection,
   ) {
     this.prepareTransceiverSend(transceiver);
     if (
-      ["recvonly", "sendrecv"].includes(transceiver.direction) &&
+      this.receivesAfter(transceiver, answered) &&
       transceiver.codecs.length > 0
     ) {
       const remoteParams = this.getRemoteRtpParams(remoteMedia, transceiver);
@@ -1227,6 +1229,23 @@ export class TransceiverManager {
       this.router.registerRtpReceiverBySsrc(transceiver, remoteParams);
     }
     transceiver.codecPreferencesNeedResolution = false;
+  }
+
+  /**
+   * Whether a description leaves `transceiver` receiving. Once an answer or
+   * pranswer negotiated a direction, that one counts: setting `direction`
+   * changes nothing until the next negotiation (W3C webrtc-pc 5.4, RFC 9429
+   * 4.2.4), so a preference changed while the offer was pending must not drop
+   * the negotiated media. A preference that receives registers its route too.
+   * Test: tests/negotiation/directionPreference.test.ts "a direction set while a negotiation is pending"
+   */
+  private receivesAfter(
+    transceiver: RTCRtpTransceiver,
+    negotiated: MediaDirection | undefined,
+  ) {
+    return [transceiver.direction, negotiated].some(
+      (direction) => direction === "recvonly" || direction === "sendrecv",
+    );
   }
 
   /**
@@ -1420,13 +1439,14 @@ export class TransceiverManager {
       transceiver.sender.setNegotiatedSendCodecs(transceiver.sendCodecs);
     }
 
+    const receives = this.receivesAfter(
+      transceiver,
+      type === "offer" ? undefined : direction,
+    );
+
     // The description applied now decides what waits for the commit.
     transceiver.receiver.deferredRemote = undefined;
-    if (
-      type === "answer" &&
-      transceiver.codecs.length === 0 &&
-      ["recvonly", "sendrecv"].includes(transceiver.direction)
-    ) {
+    if (type === "answer" && transceiver.codecs.length === 0 && receives) {
       // The answer shares no format with the offer: nothing is received on
       // this m-line any more, so the earlier session's decode tables and
       // routes go.
@@ -1436,10 +1456,7 @@ export class TransceiverManager {
       );
       this.router.unregisterReceiverRoutes(transceiver);
     }
-    if (
-      ["recvonly", "sendrecv"].includes(transceiver.direction) &&
-      transceiver.codecs.length > 0
-    ) {
+    if (receives && transceiver.codecs.length > 0) {
       const remotePrams = this.getRemoteRtpParams(remoteMedia, transceiver);
 
       // A pending offer or pranswer may add routes and decode entries, but a

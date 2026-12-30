@@ -1235,8 +1235,8 @@ describe("IceSpedTransport warp.sendBeforeNomination", () => {
     { sendBeforeNomination }: { sendBeforeNomination: boolean },
   ) {
     const ice = createIceStub(1, checkList);
-    // Connection.state stays "new" (or "completed" after gathering) until a pair is selected.
-    ice.state = "completed";
+    // Connection.state stays "new" (also after gathering) until a pair is selected.
+    ice.state = "new";
     const transport = new IceSpedTransport(ice);
     transport.setSendBeforeNomination(sendBeforeNomination);
     transport.markApplicationReady();
