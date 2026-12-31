@@ -415,6 +415,11 @@ header (VP9: P=0, AV1: N=1). It is decided by the first of these that is given:
   detection the key frame must be a shown one. With an out-of-band Sequence
   Header (e.g. only in `av1C`) pass `startsNewCodedVideoSequence: true`. That
   option overrides everything above; `false` keeps N=0 for repeated headers.
+- **AV1, non-shown key frames**: a temporal unit whose first frame has
+  `show_frame=0` gets N=0, as the AV1 definition of a new coded video sequence
+  requires a shown key frame. Some streams start that way (e.g. libaom with
+  `enable-keyframe-filtering=2`), and a receiver then never starts decoding. Pass
+  `frameType: "key"` for those temporal units.
 
 Both functions are exported. They return `undefined` for data they cannot
 recognize and never throw.

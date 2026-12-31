@@ -603,6 +603,43 @@ describe("codec/av1 フレームヘッダーの判定", () => {
     expect(headers).toEqual(realHeaders);
   });
 
+  it("SVT-AV1 の open GOP の非表示 intra-only を区別し、N=1 は先頭の key だけ", () => {
+    // Arrange: 期待値は FFmpeg の trace_headers で確認済み
+    const units = loadPayloadVector("frames_av1_opengop.bin");
+    const miniGop =
+      "show-existing inter show-existing inter/hidden ".repeat(3) +
+      "show-existing inter";
+    const laterGop =
+      "show-existing inter show-existing inter/hidden ".repeat(5) +
+      "show-existing inter";
+    const expected =
+      `key+seq intra-only/hidden ${miniGop} show-existing intra-only/hidden ${laterGop}`.split(
+        " ",
+      );
+    // Act
+    const actual = units.map((unit) => {
+      const header = parseAv1FrameHeader(unit)!;
+      const hidden = header.showFrame ? "" : "/hidden";
+      const seq = header.hasSequenceHeader ? "+seq" : "";
+      return `${header.frameType}${hidden}${seq}`;
+    });
+    const startsSequence = units.map((unit) => nBits(unit)[0]);
+    // Assert: 実フレームの種別が一致し、非表示の intra-only は N=0 のまま
+    expect(actual).toEqual(expected);
+    expect(startsSequence).toEqual(units.map((_, i) => (i === 0 ? 1 : 0)));
+  });
+
+  it("libaom の still picture (reduced still picture header) は表示される key", () => {
+    // Arrange
+    const [unit] = loadPayloadVector("frames_av1_still.bin");
+    // Act
+    const header = parseAv1FrameHeader(unit);
+    const bits = nBits(unit);
+    // Assert: frame header に種別がなくても key と判定し、先頭だけ N=1
+    expect(header).toEqual(K);
+    expect(bits[0]).toBe(1);
+  });
+
   it("Buffer ではない Uint8Array (途中から始まる view) も読める", () => {
     // Arrange
     const padded = new Uint8Array([0xff, ...keyUnit, 0xff]);

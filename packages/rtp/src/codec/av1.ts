@@ -637,7 +637,8 @@ export type Av1PacketizeOptions = {
  * Packs OBU elements (W=1..3) and fragments them across packets with Z/Y bits.
  *
  * Without explicit options, N=1 is sent for a temporal unit that has both a
- * shown key frame and a Sequence Header OBU.
+ * shown key frame and a Sequence Header OBU. A stream whose key frames are not
+ * shown (e.g. libaom `enable-keyframe-filtering=2`) needs `frameType: "key"`.
  */
 export class Av1Packetizer extends PacketizerBase<Av1PacketizeOptions, Buffer> {
   /** undefined: decide from the frame header. */

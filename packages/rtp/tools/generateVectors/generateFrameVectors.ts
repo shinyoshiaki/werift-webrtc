@@ -4,8 +4,11 @@
  *
  *   tests/data/frames_vp9_profile{0..3}.bin  key frame, inter frame
  *   tests/data/frames_av1.bin                key, hidden/shown inter, show-existing
+ *   tests/data/frames_av1_opengop.bin        also hidden intra-only frames
+ *   tests/data/frames_av1_still.bin          reduced still picture header
  *
- * Needs ffmpeg with libvpx-vp9 (built with high bit depth) and libaom-av1.
+ * Needs ffmpeg with libvpx-vp9 (built with high bit depth), libaom-av1 and
+ * libsvtav1.
  */
 import { spawnSync } from "child_process";
 import { writeFileSync } from "fs";
@@ -19,7 +22,7 @@ export const frameVectorSourceDoc = `
 
 \`frames_*.bin\` hold encoder output for the frame header tests, as
 \`[u16be length][frame]\` records. They are not touched by the generators above.
-Regenerate (verified with ffmpeg 6.1.1, libvpx-vp9 and libaom-av1):
+Regenerate (verified with ffmpeg 6.1.1, libvpx-vp9, libaom-av1 and libsvtav1 1.7.0):
 
 \`\`\`bash
 cd packages/rtp
@@ -30,6 +33,8 @@ node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PAC
 | --- | --- |
 | frames_vp9_profile0.bin – frames_vp9_profile3.bin | VP9 key frame + inter frame, 64x64 (yuv420p, yuv444p, yuv420p10le, yuv444p10le) |
 | frames_av1.bin | AV1 temporal units, 64x64, 20 frames, GOP 15, with hidden and show-existing frames |
+| frames_av1_opengop.bin | SVT-AV1 open GOP (irefresh-type=1), 64x64, 40 frames, with hidden intra-only frames |
+| frames_av1_still.bin | libaom still picture (reduced_still_picture_header=1), 64x64 |
 `;
 
 /** Encode testsrc2 and return the frames of the IVF output. */
@@ -88,6 +93,20 @@ function generateFrameVectors() {
     encode(20, [
       ...["-c:v", "libaom-av1", "-pix_fmt", "yuv420p", "-cpu-used", "6"],
       ...["-g", "15", "-lag-in-frames", "19", "-crf", "55", "-b:v", "0"],
+    ]),
+  );
+  write(
+    "frames_av1_opengop.bin",
+    encode(40, [
+      ...["-c:v", "libsvtav1", "-pix_fmt", "yuv420p", "-preset", "8"],
+      ...["-g", "16", "-svtav1-params", "irefresh-type=1"],
+    ]),
+  );
+  write(
+    "frames_av1_still.bin",
+    encode(1, [
+      ...["-c:v", "libaom-av1", "-pix_fmt", "yuv420p", "-cpu-used", "6"],
+      ...["-still-picture", "1", "-crf", "55", "-b:v", "0"],
     ]),
   );
 }

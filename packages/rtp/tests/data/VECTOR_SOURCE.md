@@ -39,7 +39,7 @@ docker run --rm --network host -v "$(pwd)/../..":/workspace -w /workspace/packag
 
 `frames_*.bin` hold encoder output for the frame header tests, as
 `[u16be length][frame]` records. They are not touched by the generators above.
-Regenerate (verified with ffmpeg 6.1.1, libvpx-vp9 and libaom-av1):
+Regenerate (verified with ffmpeg 6.1.1, libvpx-vp9, libaom-av1 and libsvtav1 1.7.0):
 
 ```bash
 cd packages/rtp
@@ -50,3 +50,5 @@ node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PAC
 | ------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | frames_vp9_profile0.bin – frames_vp9_profile3.bin | VP9 key frame + inter frame, 64x64 (yuv420p, yuv444p, yuv420p10le, yuv444p10le)    |
 | frames_av1.bin                                    | AV1 temporal units, 64x64, 20 frames, GOP 15, with hidden and show-existing frames |
+| frames_av1_opengop.bin                            | SVT-AV1 open GOP (irefresh-type=1), 64x64, 40 frames, with hidden intra-only frames|
+| frames_av1_still.bin                              | libaom still picture (reduced_still_picture_header=1), 64x64                       |
