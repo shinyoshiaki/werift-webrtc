@@ -3462,9 +3462,12 @@ export function makeTurnChannelsDue(turn: TurnProtocol) {
  * Arrange: record the TURN requests `turn` makes from now on. `calls` are
  * the operations (requestWithRetry), `attempts` each transaction they sent
  * with its outcome: "success", the ERROR-CODE, or "error" for anything else.
+ * `idle()` waits until no recorded call is running: ICE checks sent beside
+ * the test make requests too, so compare the two only after it.
  */
 export function recordTurnRequests(turn: TurnProtocol) {
   const calls: methods[] = [];
+  const running = new Set<Promise<void>>();
   const attempts: { method: methods; result: "success" | "error" | number }[] =
     [];
   const request = turn.request.bind(turn);
@@ -3490,9 +3493,18 @@ export function recordTurnRequests(turn: TurnProtocol) {
     ...args: Parameters<TurnProtocol["requestWithRetry"]>
   ) => {
     calls.push(args[0].messageMethod);
-    return requestWithRetry(...args);
+    const call = requestWithRetry(...args);
+    const settled = call.then(
+      () => void running.delete(settled),
+      () => void running.delete(settled),
+    );
+    running.add(settled);
+    return call;
   };
   return {
+    idle: async () => {
+      while (running.size > 0) await Promise.all(running);
+    },
     calls: (method: methods) => calls.filter((value) => value === method),
     attempts: (method: methods) =>
       attempts

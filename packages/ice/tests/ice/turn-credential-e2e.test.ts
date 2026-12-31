@@ -110,6 +110,8 @@ describe.each(["udp", "tcp", "tls"] as const)(
           "ERROR-CODE",
         )[0],
       ).toBe(401);
+      // 並行する ICE の check も要求を送るので、進行中の要求が終わってから件数を比べる
+      await requests.idle();
       for (const method of [methods.CHANNEL_BIND, methods.CREATE_PERMISSION]) {
         const attempts = requests.attempts(method);
         expect(attempts.length).toBeGreaterThan(0);

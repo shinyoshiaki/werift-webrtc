@@ -419,8 +419,8 @@ the TCP fallback starts while UDP has not completed. Applies to the
 - `false`: TCP starts only once UDP failed, about 6.4 s where UDP is not
   answered. Also the default with `nomination: "regular"`, which never
   moves from a TCP relay to a slower UDP one while the agent is
-  controlling (while controlled it follows the peer's nominations): a
-  number starts TCP early there too.
+  controlling (while controlled, or with negotiated `renomination`, it
+  may): a number starts TCP early there too.
 
 A negative or non-finite value, or one above 2147483647, counts as
 `undefined`.
@@ -445,10 +445,12 @@ A cancelled attempt that allocated all the same is deleted on the server;
 one cancelled before its Allocate response was processed may stay there
 until its lifetime ends (600 s requested).
 
-A UDP entry gets no fallback while `turnServers` also has a
-`transport: "tcp"` entry of the same address (compared as text),
-username and password: that entry allocates over TCP by itself, and
-gathering waits for both.
+While TCP starts early (a delay applies), a UDP entry gets no fallback
+when `turnServers` also has a `transport: "tcp"` entry of the same
+address (compared as text), username and password: that entry allocates
+over TCP by itself, and gathering waits for both. With `false` (also
+unset with `nomination: "regular"`) the UDP entry still falls back once
+UDP failed, which makes a second TCP allocation.
 
 #### See
 

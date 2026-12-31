@@ -54,8 +54,9 @@ that block UDP do not wait for that failure:
   from the checks sent through it; a werift peer then moves as well.
 - With `nomination: "regular"`, `undefined` means `false`: while the agent is
   controlling it never moves a selection, so a TCP relay selected first would
-  stay (while controlled it follows the peer's nominations, but the role may
-  still change after gathering). With a number the first allocation that
+  stay. (While controlled it follows the peer's nominations, and negotiated
+  `renomination` moves selections too, but neither is certain when gathering
+  starts.) With a number the first allocation that
   succeeds is the only one and the other attempt is cancelled.
 - A TURN server passes only datagrams from IP addresses the agent sent to. A
   controlled agent therefore checks every pair of the new relay that outranks
@@ -68,9 +69,11 @@ that block UDP do not wait for that failure:
   [Releasing the TURN allocation on close](#releasing-the-turn-allocation-on-close)).
   One cancelled before its Allocate response was processed may stay there
   until its lifetime ends (600 seconds requested).
-- A UDP entry gets no fallback while `turnServers` has a `transport: "tcp"`
-  entry with the same address (compared as text), username and password.
-  Gathering then still waits for the UDP entry to fail.
+- While TCP starts early, a UDP entry gets no fallback when `turnServers` has
+  a `transport: "tcp"` entry with the same address (compared as text),
+  username and password. Gathering then still waits for the UDP entry to fail.
+  With `false` (also `undefined` with `nomination: "regular"`) the UDP entry
+  still falls back once UDP failed, which makes a second TCP allocation.
 
 Relay candidates rank by the transport actually used to reach the TURN server,
 UDP above TCP above TLS, with or without this option and also for servers

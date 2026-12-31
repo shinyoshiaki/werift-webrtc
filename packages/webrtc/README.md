@@ -367,8 +367,9 @@ const pc = new RTCPeerConnection({
   selection (regular nomination) or a peer is ICE-lite.
 - With `iceNomination: "regular"` the default is `false`: while werift is
   controlling it never moves a selection, so a TCP relay selected first would
-  stay (while controlled it follows the peer's nominations, but the role is
-  not known when gathering starts). With a number the first allocation that
+  stay. (While controlled it follows the peer's nominations, and negotiated
+  `iceRenomination` moves selections too, but neither is certain when gathering
+  starts.) With a number the first allocation that
   succeeds is the only one.
 - `iceGatheringState` becomes `complete`, and the end-of-candidates `null`
   comes, only once UDP succeeded or failed (about 6.4 seconds where it is
@@ -380,7 +381,8 @@ const pc = new RTCPeerConnection({
   requested).
 - Configuring the same server and credential with both `turn:host` and
   `turn:host?transport=tcp` is no substitute: the TCP relay comes early, but
-  gathering still waits for UDP to fail. Unless the value is `false`, such a UDP URL has
+  gathering still waits for UDP to fail. While TCP starts early (not with `false`, or
+  undefined with `iceNomination: "regular"`), such a UDP URL has
   no fallback of its own (the TCP URL already allocates over TCP), and
   `icecandidateerror` reports 701 for it when UDP is blocked. The two are
   matched by the host as written, so a host name and its IP address count as

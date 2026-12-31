@@ -284,7 +284,7 @@ export interface PeerConfig {
    * (`IceOptions.turnTcpFallbackDelayMs`). Defaults to 500 when undefined;
    * `0`: together with UDP; `false`: only once UDP failed, about 6.4 s where
    * UDP is blocked. With `iceNomination: "regular"`, which moves no selection
-   * while werift is controlling, undefined means `false`.
+   * while werift is controlling (without negotiated renomination), undefined means `false`.
    * A negative or non-finite value, or one above 2147483647, counts as
    * `undefined`.
    *
@@ -301,10 +301,11 @@ export interface PeerConfig {
    * `iceNomination: "regular"` here the first allocation is the only one.
    *
    * The TURN server may keep the allocation of an attempt cancelled before
-   * its Allocate response was processed until its lifetime ends. A UDP URL
-   * gets no fallback while the same server and
-   * credential are also configured with
-   * `?transport=tcp`. `setConfiguration()` changes it for the ICE transports
+   * its Allocate response was processed until its lifetime ends. While TCP
+   * starts early, a UDP URL gets no fallback when the same server and
+   * credential are also configured with `?transport=tcp`; with `false` (also
+   * undefined with `iceNomination: "regular"`) it still falls back once UDP
+   * failed, a second TCP allocation. `setConfiguration()` changes it for the ICE transports
    * created afterwards.
    */
   iceTurnTcpFallbackDelayMs: number | false | undefined;

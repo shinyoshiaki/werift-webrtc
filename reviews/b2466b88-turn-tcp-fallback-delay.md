@@ -29,7 +29,7 @@ UDP が遮断された網で、`turn:` URL だけを設定した利用者が TCP
 | UDP の往復が200ms | 1021〜1042ms | 1010〜1035ms | UDP(変化なし) |
 | UDP が遮断、TCP は通る | 6413〜6414ms | **530ms** | TCP |
 
-対象は Issue #986 です。この文書は、最終承認された `94a696bb8`(コードは `b50363a7d` と同じ。develop との分岐点は `a0573c733`)の内容を説明します。承認を妨げる問題はありません。任意の指摘が2件あります(併記時の説明、close 後の再利用)。「レビュアーが確認すべき点とリスク」にまとめました。
+対象は Issue #986 です。この文書は、最終承認された `94a696bb8`(コードは `b50363a7d` と同じ。develop との分岐点は `a0573c733`)の内容を説明します。承認を妨げる問題はありません。承認時の軽微な指摘(併記時の説明、close 後の再利用など)には、その後のコミット前の変更で対応しました。内容は「検証結果」の最後の節にあります。行番号のリンクは `94a696bb8` のままです。
 
 ## 全体マップ
 
@@ -114,7 +114,7 @@ UDP が遮断された網で、`turn:` URL だけを設定した利用者が TCP
 | 数値(`0` は同時) | その時間で始める | その時間で始める |
 | `false` | 早く始めない | 早く始めない |
 
-`"regular"` は、werift が経路を決める側のとき、一度選んだ経路を変えない設定です。相手が決める側なら、相手の指名に従って移ります。どちらになるかは候補を集め始める時点では決まっていません。往復300ms の網で500ms を当てはめると、UDP が使えるのに TCP のままになりました。そのため自動では適用しません。
+`"regular"` は、werift が経路を決める側のとき、一度選んだ経路を変えない設定です。相手が決める側なら、相手の指名に従って移ります。交渉済みの `iceRenomination` を併用した場合も移れます。どちらも候補を集め始める時点では決まっていません。往復300ms の網で500ms を当てはめると、UDP が使えるのに TCP のままになりました。そのため自動では適用しません。
 
 ③ 待ち時間があれば [packages/ice/src/candidateGatherer.ts:1247](review-diff:packages/ice/src/candidateGatherer.ts:1247) から第2章の競争に入ります。
 
@@ -428,7 +428,7 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 
 ⑤ 以前は [packages/ice/src/candidateGatherer.ts:1253](review-diff:packages/ice/src/candidateGatherer.ts:1253) の経路で、置き換えられた世代の UDP 再送が続きました。`false` では今も続きますが、結果を捨てるだけの TCP は始めなくなりました([packages/ice/src/candidateGatherer.ts:1261](review-diff:packages/ice/src/candidateGatherer.ts:1261))。
 
-**例外が1つあります。** `werift-ice` の `Connection` を `close()` した後に `restart()` と `gatherCandidates()` を呼ぶと、中継が1つ残ります。`restart()` は close 済みでも新しい `generationEnd` を作り([packages/ice/src/ice.ts:764](review-diff:packages/ice/src/ice.ts:764))、早期開始の競争はこの合図だけを見るためです。最終レビューの実測では、300ms 後に残る protocol は比較元が0個、この変更後が1個でした。もう一度 `close()` すれば閉じます。`RTCPeerConnection` からこの順序になる経路は、レビューで確認した範囲では見つかっていません。
+**close 後の再利用も止まります。** `94a696bb8` では、`werift-ice` の `Connection` を `close()` した後に `restart()` と `gatherCandidates()` を呼ぶと、中継が1つ残りました。`restart()` が close 済みでも新しい合図を作っていたためです。その後の修正で、close 済みなら作り直さないようにしました(「検証結果」の「承認後の修正」)。
 
 **確認方法:** close で何も残らないことは [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:513](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:513) と [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:320](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:320)、restart で旧世代が止まることは [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:560](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:560) と [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:367](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:367)、`false` の経路は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:168](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:168) で確かめます。
 
@@ -522,12 +522,11 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 - **予備の TCP が役に立たない相手があります。** Firefox と pion/ice v4.2.2 以前は、UDP が切れても TCP へ戻りません。相手からの通信が止まっても、werift は `connected` のままのことがあります。werift 側の状態だけで ICE restart を判断すると復旧が遅れます。
 - **切り替え後の指名は、TURN を使わない接続でも変わります。** 切れた経路から離れた後は、交渉していない相手にも NOMINATION を送ります。
 - **移る時点は両端で少しずれます。** 相手の選択に従う側は、UDP でデータを受けてから移ります。その間も両方の経路で受信します。
-- **`"regular"` と renomination の併用では説明が合いません。** 交渉済みの `iceRenomination` があれば、werift は `"regular"` でも経路を替えられます。早期開始の判定は `nomination` だけを見るので、指定なしなら以前と同じく UDP の失敗を待ちます。退行ではありませんが、JSDoc と README の理由説明はこの併用に当てはまりません(最終レビューの軽微な指摘)。
+- **`"regular"` でも経路が替わる場合があります。** 交渉済みの `iceRenomination` を併用したときです。早期開始の判定は `nomination` だけを見るので、指定なしなら以前と同じく UDP の失敗を待ちます。
 - **check が増えます。** 後から上位の中継が来ると、相手が経路を決める側の werift は、そのペアへ20ms 間隔で check を送ります。
 - **`"regular"` の利用者は待ちが残ります。** 指定なしなら、UDP 遮断網で約6.4秒かかります。
 - **中止した UDP の割り当てがサーバーに残り得ます。** 応答を処理する前に中止した場合だけで、期限(要求値600秒)まで残ります。
-- **併記時の説明に条件が抜けています。** `turnTcpFallbackDelayMs` と `iceTurnTcpFallbackDelayMs` の JSDoc、`packages/ice/README.md` は、併記すれば UDP の項目が fallback しないと書いています。`changelog.md` は `false` を除外していますが、`"regular"` で指定なしの場合に触れていません。実際にはこれらの場合、TCP の割り当てが2つになります(第8章)。動作はチケットどおりで、説明だけの問題です。
-- **close 済みの `Connection` を再利用すると中継が残ります。** 低レベル API を通常と違う順で呼んだ場合だけです(第7章)。
+- **併記時に TCP の割り当てが2つになる場合があります。** `false` か、`"regular"` で指定なしのときです。UDP の項目も失敗後に TCP を試すためです(第8章)。
 - **重複の判定は文字列の一致です。** ホスト名と IP アドレスで書き分けた同じサーバーは見つけられません。
 
 ## 検証結果
@@ -558,6 +557,15 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 - coturn、pion、Firefox を相手にした接続は、最終レビューでは実行していません。
 - 交渉なしの NOMINATION と中継への追加 check は、pion と Firefox を相手にした自動テストがありません。第3章の相互接続の表と第5章の測定は、使い捨てのスクリプトによる確認です。第4章の修正の後の再確認はしていません。
 - examples の smoke と WPT の実行記録はありません。
+
+### 承認後の修正(2026-12-31、未コミット)
+
+- **close 後の再利用:** `close()` の後に `restart()` と `gatherCandidates()` を呼んでも、中継が残らないようにしました(`packages/ice/src/ice.ts` の `restart()`)。
+- **乱数テストの追加:** `packages/ice/tests/pbt/relayLifetime/` が、gathering、restart、close の順番と、UDP / TCP の成否と時刻を変えて漏れを調べます。上の修正を外すと300件中25件が失敗します。
+- **説明の補足:** 併記時に TCP を省くのは早期開始が有効なときだけであること、`"regular"` と renomination の併用時の動作を、JSDoc、README、changelog に書きました。
+- **不安定なテスト:** `turn-credential-e2e.test.ts` は、進行中の要求が終わるのを待ってから件数を比べます。
+
+この状態で `test:small`(ice は5216件成功、19件スキップ)、`npm run type`、ice の `pbt:deep`、webrtc の build、`test:types` が成功しました。ブラウザの E2E と CI は、この修正の後は実行していません。
 
 概要の測定値は、既定を変える前に `500` を指定して測ったものです。例2の値は各1回の測定です。
 

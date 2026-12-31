@@ -311,7 +311,11 @@ export class Connection implements IceConnection {
   private checkListDone = false;
   /** Aborted by close(): a TURN allocation still running is released. */
   private readonly closing = new AbortController();
-  /** Aborted when restart() replaces the current generation, and by close(). */
+  /**
+   * Aborted when restart() replaces the current generation, and for good by
+   * close().
+   * @see tests/pbt/relayLifetime/relayLifetimeProperty.test.ts "no allocation outlives its generation or the agent"
+   */
   private generationEnd = new AbortController();
   /**
    * Results for connect() of the current generation. A restart replaces the
@@ -762,7 +766,10 @@ export class Connection implements IceConnection {
     this.retainSelectedPairs();
     this.generation++;
     this.generationEnd.abort("restarted");
-    this.generationEnd = new AbortController();
+    // A closed agent allocates nothing more, also when it is restarted.
+    if (!this.closing.signal.aborted) {
+      this.generationEnd = new AbortController();
+    }
     this.abandonInFlightStunTransactions();
     this.remoteGeneration++;
 

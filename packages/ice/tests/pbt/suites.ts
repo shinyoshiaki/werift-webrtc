@@ -84,6 +84,11 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_ICE_LATE_RELAY",
       seeds: 5000,
     },
+    relayLifetime: {
+      file: "tests/pbt/relayLifetime/relayLifetimeProperty.test.ts",
+      prefix: "WERIFT_ICE_RELAY_LIFETIME",
+      seeds: 5000,
+    },
     keyCache: {
       file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
       prefix: "WERIFT_ICE_KEY_CACHE",
