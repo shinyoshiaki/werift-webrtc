@@ -4,14 +4,14 @@ import * as net from "node:net";
 import { binaryData, FifoQueue } from "../src";
 import { UdpTransport, type UdpTransportOptions } from "../src/transport";
 
+export const LOOPBACK = { udp4: "127.0.0.1", udp6: "::1" } as const;
+
 /** loopback に bind 済みの UdpTransport を生成する。 */
 export function createLoopbackUdpTransport(
   options: Omit<UdpTransportOptions, "interfaceAddresses"> = {},
+  type: dgram.SocketType = "udp4",
 ) {
-  return UdpTransport.init("udp4", {
-    ...options,
-    interfaceAddresses: { udp4: "127.0.0.1" },
-  });
+  return UdpTransport.init(type, { ...options, interfaceAddresses: LOOPBACK });
 }
 
 /** 127.0.0.1 のポートを占有する dgram socket を生成する。 */
@@ -27,16 +27,17 @@ export async function occupyUdpPort() {
   };
 }
 
-/** 127.0.0.1 で連続して空いている `count` 個の UDP ポートの範囲を探す。 */
+/** loopback で連続して空いている `count` 個の UDP ポートの範囲を探す。 */
 export async function findLoopbackUdpPortRange(
   count: number,
+  type: dgram.SocketType = "udp4",
 ): Promise<[number, number]> {
   for (let attempt = 0; attempt < 100; attempt++) {
     // ephemeral port より下から選び、他の socket に取られにくくする。
     const min = 12000 + Math.floor(Math.random() * 18000);
     const opened = await Promise.allSettled(
       Array.from({ length: count }, (_, i) =>
-        createLoopbackUdpTransport({ port: min + i }),
+        createLoopbackUdpTransport({ port: min + i }, type),
       ),
     );
     for (const result of opened) {
@@ -230,4 +231,14 @@ export function recordCreatedUdpSockets() {
       diagnosticsChannel.unsubscribe("udp.socket", onSocket);
     },
   };
+}
+
+/**
+ * init 前の UdpTransport と、その private な init() を返す。
+ * 公開 API では init() の完了前の transport に触れられない (探索中の close の検証用)。
+ */
+export function createUninitializedUdpTransport(options: UdpTransportOptions) {
+  const transport: UdpTransport = new (UdpTransport as any)("udp4", options);
+  const init = (): Promise<void> => (transport as any).init();
+  return { transport, init };
 }

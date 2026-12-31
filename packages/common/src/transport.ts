@@ -15,7 +15,6 @@ import { Event } from "./event";
 import { debug } from "./log";
 import {
   type Address,
-  findPort,
   type InterfaceAddresses,
   interfaceAddress,
 } from "./network";
@@ -250,21 +249,41 @@ export class UdpTransport implements Transport {
     const address =
       this.options.bindAddress ??
       interfaceAddress(this.socketType, this.options.interfaceAddresses);
-    const port = this.options.port
-      ? this.options.port
-      : this.options.portRange
-        ? await findPort(
-            this.options.portRange[0],
-            this.options.portRange[1],
-            this.socketType,
-            this.options.interfaceAddresses,
-            address,
-          )
-        : undefined;
-    if (this.closed) {
-      throw new Error("udp transport closed");
+    const { port, portRange } = this.options;
+    if (port || !portRange) {
+      return this.bindSocket(port || undefined, address);
     }
 
+    // The transport's own socket tries the ports. Probing with another socket
+    // and binding afterwards leaves a gap in which a different process (e.g.
+    // another cluster worker) can take the port.
+    // Test: packages/common/tests/cluster.test.ts "workers opening transports at the same time share a range of exactly as many ports"
+    // Port 0 is skipped: the OS would answer with a port outside the range.
+    // Test: packages/common/tests/pbt/udpPortRange/udpPortRangeProperty.test.ts
+    for (let p = Math.max(portRange[0], 1); p <= portRange[1]; p++) {
+      try {
+        return await this.bindSocket(p, address);
+      } catch (error) {
+        if (this.closed) throw error;
+      }
+      // A failed bind never leaves the current event loop turn: let I/O run
+      // while a long run of used ports is skipped.
+      if (p % 128 === 0) await new Promise((r) => setImmediate(r));
+    }
+    throw new Error("port not found");
+  }
+
+  /**
+   * Binds the socket to one port (`undefined`: chosen by the OS). After a
+   * rejected bind the same socket can be bound again.
+   *
+   * `exclusive` matters in a `node:cluster` worker only. Without it the bind
+   * is delegated to the primary, which hands the same handle to every worker:
+   * datagrams reach an arbitrary one of them, and a second ephemeral bind in
+   * one worker throws an uncatchable ERR_INTERNAL_ASSERTION.
+   * Test: packages/common/tests/cluster.test.ts
+   */
+  private async bindSocket(port: number | undefined, address?: string) {
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const settle = (error?: Error) => {
@@ -290,11 +309,7 @@ export class UdpTransport implements Transport {
       this.socket.once("error", onBindError);
       this.socket.once("close", onClose);
       try {
-        if (port === undefined) {
-          this.socket.bind({ address });
-        } else {
-          this.socket.bind({ port, address });
-        }
+        this.socket.bind({ port, address, exclusive: true });
       } catch (error) {
         settle(error as Error);
       }
