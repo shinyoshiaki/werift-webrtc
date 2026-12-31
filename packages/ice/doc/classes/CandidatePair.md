@@ -94,8 +94,9 @@
 
 > **nomination**: `number` = `0`
 
-The NOMINATION value this agent (controlling, renomination) sent for the
-pair and the peer answered; 0 when it did not renominate the pair.
+The NOMINATION value of the pair (this agent controlling, with
+renomination or after a failover): sent and answered, or carried by the
+consent checks of the selection; 0 when it has none.
 
 ***
 
