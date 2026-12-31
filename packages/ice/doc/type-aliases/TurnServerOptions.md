@@ -28,7 +28,8 @@ A TURN server and the credential and transport used for it.
 
 > `optional` **transport?**: `"udp"` \| `"tcp"` \| `"tls"`
 
-Defaults to "udp" (with a TCP fallback when the UDP allocation fails).
+Defaults to "udp" (with a TCP fallback when the UDP allocation fails or
+takes longer than [IceOptions.turnTcpFallbackDelayMs](../interfaces/IceOptions.md#turntcpfallbackdelayms)).
 
 ***
 

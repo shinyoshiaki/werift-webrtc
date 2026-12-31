@@ -217,7 +217,9 @@ local description then carries every TURN relay and the server-reflexive
 candidates of the representative sockets (`iceGatheringCompletion:
 "blocking"`, werift's own behavior). A slow or unreachable STUN / TURN
 server therefore delays it by up to `iceStunGatherTimeout` /
-`iceTurnConnectTimeout` (or a UDP TURN transaction timeout). With
+`iceTurnConnectTimeout` (or a UDP TURN transaction timeout, about 6.4 s; see
+[below](#networks-that-block-udp-the-turn-tcp-fallback) to
+shorten it where UDP is blocked). With
 `iceGatheringCompletion: "standard"` it behaves as W3C webrtc-pc and Trickle
 ICE (RFC 8838) define and browsers do: it resolves as soon as the
 description is applied and gathering started, without waiting for any
@@ -331,6 +333,65 @@ before its `setRemoteDescription(offer)` resolves and adds them then, as
 `examples/ice/trickle/answer.html` does. A candidate it drops instead (one
 `onmessage` for the offer, another for the candidates set up later) may be
 the server-reflexive or relay candidate a NAT needs.
+
+### Networks that block UDP: the TURN TCP fallback
+
+A `turn:` URL without `?transport=tcp` allocates over UDP and falls back to
+TCP on the same server. Where UDP is dropped without an answer it fails only
+after about 6.4 seconds, so TCP starts while UDP is still running, 500 ms
+after it. `iceTurnTcpFallbackDelayMs` changes that delay:
+
+```ts
+const pc = new RTCPeerConnection({
+  iceServers: [{ urls: "turn:turn.example.com", username, credential }],
+  iceTurnTcpFallbackDelayMs: 1000, // default: 500; false: only after UDP failed
+});
+```
+
+- The value is the time in milliseconds from the start of the UDP allocation;
+  `0` starts both at once, and UDP failing earlier starts TCP at once.
+- UDP succeeding first gives the server's only relay candidate. When TCP
+  succeeds first, its candidate is used at once and UDP goes on: a UDP relay
+  that succeeds later is trickled with a higher priority, and the connection
+  moves to it without an ICE restart.
+- An authenticated allocation takes at least two round trips, so a delay below
+  twice the round-trip time to the server makes a TCP allocation although UDP
+  works; the default avoids it up to a round trip of about 240 ms. Raise the
+  value for slower networks.
+- `false` starts TCP only once UDP failed. Gathering (with
+  `iceGatheringCompletion: "blocking"` also `setLocalDescription()`) then
+  waits for that failure.
+- After such a move the TURN server holds two allocations for the URL until the
+  connection closes or restarts ICE. The TCP one stays as a failover backup.
+- The connection stays on TCP when the controlling peer does not replace its
+  selection (regular nomination) or a peer is ICE-lite.
+- With `iceNomination: "regular"` the default is `false`: while werift is
+  controlling it never moves a selection, so a TCP relay selected first would
+  stay. (While controlled it follows the peer's nominations, and negotiated
+  `iceRenomination` moves selections too, but neither is certain when gathering
+  starts.) With a number the first allocation that
+  succeeds is the only one.
+- `iceGatheringState` becomes `complete`, and the end-of-candidates `null`
+  comes, only once UDP succeeded or failed (about 6.4 seconds where it is
+  blocked). `setLocalDescription()` with `iceGatheringCompletion: "blocking"`
+  returns with the first relay and does not wait for that. An application that
+  waits for `complete` before it sends its description still waits.
+- The TURN server may keep the allocation of an attempt cancelled before its
+  Allocate response was processed until its lifetime ends (600 seconds
+  requested).
+- Configuring the same server and credential with both `turn:host` and
+  `turn:host?transport=tcp` is no substitute: the TCP relay comes early, but
+  gathering still waits for UDP to fail. While TCP starts early (not with `false`, or
+  undefined with `iceNomination: "regular"`), such a UDP URL has
+  no fallback of its own (the TCP URL already allocates over TCP), and
+  `icecandidateerror` reports 701 for it when UDP is blocked. The two are
+  matched by the host as written, so a host name and its IP address count as
+  different servers.
+- `setConfiguration()` changes it for ICE transports created afterwards.
+
+Relay candidates rank by the transport actually used to reach the TURN server,
+UDP above TCP above TLS, whatever this option says (`?transport=tcp` and
+`turns:` URLs).
 
 ## Diagnosing STUN / TURN failures
 
@@ -648,7 +709,7 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 
 - [Website](https://shinyoshiaki.github.io/werift-webrtc/website/build/)
 - [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api)
-- [Examples](../../examples)
+- [Examples](https://github.com/shinyoshiaki/werift-webrtc/tree/develop/examples)
 - [Polyfill guide](../../docs/polyfill/README.md)
 - [Browser API compatibility differences](../../docs/browser-api-compatibility.md) (intentional differences from W3C, such as accepting a modified local offer — SDP munging — as Chrome does)
 
