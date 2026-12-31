@@ -65,6 +65,16 @@ export class DtlsContext {
    */
   clientHelloCommitted = false;
   /**
+   * @internal The ClientHello committed after `Options.verifyHelloVerifyCookie`
+   * accepted it (peer key, cookie and received body): only an identical copy
+   * is a retransmission that resends the cached Flight4.
+   */
+  externallyVerifiedClientHello?: {
+    peerKey: string;
+    cookie: Buffer;
+    clientHello: Buffer;
+  };
+  /**
    * Incremented on every HelloVerifyRequest processed by the client (Flight3).
    * Older Flight3 retransmit loops observe a mismatch and stop (stale cookie).
    */

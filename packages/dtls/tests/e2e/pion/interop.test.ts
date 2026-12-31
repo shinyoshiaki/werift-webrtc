@@ -5,7 +5,11 @@ import { describe, expect, test } from "vitest";
 import { UdpTransport } from "../../../../common/src";
 import { DtlsClient, DtlsVersion } from "../../../src";
 import { certPem, keyPem } from "../../fixture";
-import { sentHelloShapeSequence, sentHelloShapes } from "../../utils";
+import {
+  sentHelloShapeSequence,
+  sentHelloShapes,
+  waitUntil,
+} from "../../utils";
 
 /**
  * werift's dual-stack client [1.3, 1.2] on raw UDP (datagram-address) against
@@ -113,7 +117,12 @@ describePion(
           expect(sentHelloShapes(sent)).toEqual(["0:false", "1:true"]);
           expect(client.isDtls13).toBe(false);
           expect(reply).toBe("pion:hello-werift");
-          expect(server.events.some((e) => e.event === "connected")).toBe(true);
+          // echo（UDP）はサーバーの stdout のイベントより先に届くことがある
+          expect(
+            await waitUntil(() =>
+              server.events.some((e) => e.event === "connected"),
+            ),
+          ).toBe(true);
           expect(errors).toEqual([]);
         } finally {
           client.close();

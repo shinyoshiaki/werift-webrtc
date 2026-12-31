@@ -11,6 +11,7 @@ import {
   HashAlgorithm,
   NamedCurveAlgorithm,
   SignatureAlgorithm,
+  type SignatureHash,
 } from "../src/cipher/const";
 import { generateKeyPair } from "../src/cipher/namedCurve";
 import { SessionType } from "../src/cipher/suites/abstract";
@@ -22,6 +23,7 @@ import { KeyShare } from "../src/handshake/extensions/keyShare";
 import { Signature } from "../src/handshake/extensions/signature";
 import { SignatureAlgorithms } from "../src/handshake/extensions/signatureAlgorithms";
 import { SupportedVersions } from "../src/handshake/extensions/supportedVersions";
+import { UseSRTP } from "../src/handshake/extensions/useSrtp";
 import { ClientHello } from "../src/handshake/message/client/hello";
 import { ServerHelloVerifyRequest } from "../src/handshake/message/server/helloVerifyRequest";
 import { DtlsRandom } from "../src/handshake/random";
@@ -762,19 +764,28 @@ export function build12ClientHello(opts?: {
   only13Cipher?: boolean;
   /** ECDSA-only signature / suite, so an RSA server fails cipher negotiation. */
   ecdsaOnly?: boolean;
+  /** Named curves (default secp256r1, x25519). */
+  curves?: number[];
+  /** Signature algorithm offered with SHA-256 (default rsa_1, or ecdsa_3 with {@link ecdsaOnly}). */
+  signature?: number;
+  /** Append a use_srtp extension with these profiles. */
+  srtpProfiles?: number[];
   /** Append the extended_master_secret extension. */
   ems?: boolean;
   /** Wire versions for supported_versions (RFC 8446). Absent = legacy 1.2. */
   supportedVersions?: number[];
 }): ClientHello {
-  const curves = new EllipticCurves({ data: [23, 29] }); // secp256r1, x25519
+  const curves = new EllipticCurves({
+    data: opts?.curves ?? [23, 29], // secp256r1, x25519
+  });
   const signature = new Signature({
     data: [
       {
         hash: HashAlgorithm.sha256_4,
-        signature: opts?.ecdsaOnly
-          ? SignatureAlgorithm.ecdsa_3
-          : SignatureAlgorithm.rsa_1,
+        signature: (opts?.signature ??
+          (opts?.ecdsaOnly
+            ? SignatureAlgorithm.ecdsa_3
+            : SignatureAlgorithm.rsa_1)) as SignatureHash["signature"],
       },
     ],
   });
@@ -786,6 +797,9 @@ export function build12ClientHello(opts?: {
   }
   if (opts?.ems) {
     extensions.push({ type: ExtendedMasterSecret.type, data: Buffer.alloc(0) });
+  }
+  if (opts?.srtpProfiles) {
+    extensions.push(UseSRTP.create(opts.srtpProfiles).extension);
   }
   const defaultCiphers = opts?.only13Cipher
     ? [0x1301]
