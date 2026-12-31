@@ -208,7 +208,8 @@ describe("iceTransport", () => {
 
       // Assert: 指定値だけが ICE agent の options に渡る。
       expect(
-        firstIceTransport(configured).connection.options.connectivityCheckTiming,
+        firstIceTransport(configured).connection.options
+          .connectivityCheckTiming,
       ).toEqual(timing);
       expect(
         firstIceTransport(unset).connection.options.connectivityCheckTiming,
