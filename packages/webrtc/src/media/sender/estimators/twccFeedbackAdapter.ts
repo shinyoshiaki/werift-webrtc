@@ -33,7 +33,53 @@ export interface TwccPacketFeedback {
    * unwrapped). `undefined` when lost or reported without a receive delta.
    */
   recvMs?: number;
+  /** True when an earlier feedback already reported up to or past this packet. */
+  late: boolean;
+  /**
+   * True when this entry repeats or corrects an earlier report of the packet:
+   * it was reported as not received, or it is {@link late} in a feedback that
+   * was not itself reordered (then the earlier report did not arrive).
+   */
+  correction: boolean;
 }
+
+/**
+ * How the last feedback continues the previous ones. Covers every feedback of
+ * the transport, also one without packets of this sender.
+ *
+ * A receiver reports contiguous ranges and corrects a late arrival in a
+ * feedback of its own. When the report of the loss does not arrive, the
+ * correction looks like the next regular feedback, until the next one: that
+ * skips packets although no feedback is missing in between.
+ * @internal
+ */
+export interface TwccFeedbackOrder {
+  /** Reports packets past every earlier feedback. */
+  forward: boolean;
+  /** Forward, but reports before it are missing. */
+  gap: boolean;
+  /** Packets of this sender that the missing reports cover, in send order. */
+  missing: readonly SentInfo[];
+  /**
+   * Forward after missing reports, so it may be a correction. The next forward
+   * feedback tells ({@link previous}).
+   */
+  unconfirmed: boolean;
+  /**
+   * What this feedback tells about the previous forward one if that was
+   * unconfirmed: a regular one (this one continues it), a correction, or
+   * unknown (reports are missing in between again).
+   */
+  previous: "regular" | "correction" | "unknown";
+}
+
+const kNotForward: TwccFeedbackOrder = {
+  forward: false,
+  gap: false,
+  missing: [],
+  unconfirmed: false,
+  previous: "unknown",
+};
 
 /**
  * Normalizes TWCC feedback before any estimator sees it
@@ -46,7 +92,8 @@ export interface TwccPacketFeedback {
  *   packet is reported as received **at most once**. Later re-reports
  *   (duplicate or corrective feedback) are ignored.
  * - A packet reported as not received stays in history; a later feedback may
- *   still report it as received.
+ *   still report it as received. Such an entry is marked
+ *   {@link TwccPacketFeedback.correction}.
  *
  * Time contract. Three times are involved, all on the caller's clock (ms):
  * - `SentInfo.sendingAtMs`: right before the packet is handed to ICE.
@@ -80,9 +127,27 @@ export class TwccFeedbackAdapter {
    * each of them individually instead of relying on the early stop.
    */
   private readonly outOfOrderKeys = new Set<number>();
+  /** Keys in history that a feedback has reported as not received. */
+  private readonly reportedLostKeys = new Set<number>();
   private readonly sentUnwrapper = new TransportWideSeqUnwrapper();
   private readonly refTimeUnwrapper = new TwccReferenceTimeUnwrapper();
   private lastFeedbackSeq: number | undefined;
+  /** Highest extended sequence any feedback reported on. */
+  private highestReportedSeq: number | undefined;
+  /** Latest `fbPktCount` (8 bit), ignoring reordered feedback. */
+  private lastFeedbackCount: number | undefined;
+  /** A feedback is missing since the last forward one. */
+  private feedbackMissing = false;
+  /** First sequence of the last forward feedback while it is unconfirmed. */
+  private unconfirmedSeq: number | undefined;
+  /** Highest reported number, without feedback that may be a correction. */
+  private confirmedSeq: number | undefined;
+  /**
+   * The receiver does not report losses between two feedbacks (werift 0.26 and
+   * older). It does not correct late arrivals either.
+   */
+  private skipsLosses = false;
+  private lastOrder = kNotForward;
   /** Monotonic clock: largest `sentAtMs` / `nowMs` seen (see time contract). */
   private clockMs = Number.NEGATIVE_INFINITY;
 
@@ -97,6 +162,14 @@ export class TwccFeedbackAdapter {
   /** Number of packets still waiting for a received report. */
   get size(): number {
     return this.history.size;
+  }
+
+  /**
+   * Order of the last {@link onFeedback}.
+   * @internal
+   */
+  get order(): TwccFeedbackOrder {
+    return this.lastOrder;
   }
 
   /** Latest extended sequence recorded by {@link onSent}. */
@@ -143,7 +216,7 @@ export class TwccFeedbackAdapter {
     for (const [extSeq, info] of this.history) {
       if (this.outOfOrderKeys.has(extSeq)) continue;
       if (!this.isOutOfRange(extSeq, info)) break;
-      this.history.delete(extSeq);
+      this.forget(extSeq);
     }
     for (const extSeq of this.outOfOrderKeys) {
       const info = this.history.get(extSeq);
@@ -164,6 +237,7 @@ export class TwccFeedbackAdapter {
   private forget(extSeq: number) {
     this.history.delete(extSeq);
     this.outOfOrderKeys.delete(extSeq);
+    this.reportedLostKeys.delete(extSeq);
   }
 
   /**
@@ -195,16 +269,26 @@ export class TwccFeedbackAdapter {
       }
     }
     const out: TwccPacketFeedback[] = [];
+    const highestBefore = this.highestReportedSeq;
+    let reordered = this.isReorderedFeedback(feedback.fbPktCount);
+    let first = Number.POSITIVE_INFINITY;
+    let last = Number.NEGATIVE_INFINITY;
     for (const result of results) {
       const extSeq = this.unwrapFeedbackSeq(result.sequenceNumber);
+      first = Math.min(first, extSeq);
+      last = Math.max(last, extSeq);
       const sent = this.history.get(extSeq);
       if (!sent) continue;
       if (this.isOutOfRange(extSeq, sent)) {
         this.forget(extSeq);
         continue;
       }
+      const late = highestBefore !== undefined && extSeq <= highestBefore;
+      const correction =
+        this.reportedLostKeys.has(extSeq) || (late && !reordered);
       if (!result.received) {
-        out.push({ extSeq, sent, received: false });
+        this.reportedLostKeys.add(extSeq);
+        out.push({ extSeq, sent, received: false, late, correction });
         continue;
       }
       this.forget(extSeq);
@@ -213,19 +297,119 @@ export class TwccFeedbackAdapter {
         sent,
         received: true,
         recvMs: hasTwccReceiveTiming(result) ? result.receivedAtMs : undefined,
+        late,
+        correction,
       });
     }
+    if (
+      reordered &&
+      highestBefore !== undefined &&
+      first === highestBefore + 1
+    ) {
+      // Continues the reports with an older count: the receiver restarted it.
+      this.lastFeedbackCount = (feedback.fbPktCount - 1) & 0xff;
+      reordered = false;
+    }
+    this.lastOrder = this.advanceOrder(
+      feedback.fbPktCount,
+      reordered,
+      first,
+      last,
+    );
     this.pruneHistory();
     // Real feedback is already ordered; keep synthetic input deterministic.
     return out.sort((a, b) => a.extSeq - b.extSeq);
   }
 
+  /** `fbPktCount` is behind the latest one: sent earlier, arrived later. */
+  private isReorderedFeedback(count: number) {
+    return (
+      this.lastFeedbackCount !== undefined &&
+      ((count - this.lastFeedbackCount) & 0xff) >= 0x80
+    );
+  }
+
+  /** Track the order over a feedback for the sequences `first`..`last`. */
+  private advanceOrder(
+    count: number,
+    reordered: boolean,
+    first: number,
+    last: number,
+  ): TwccFeedbackOrder {
+    // A receiver counts from 0: starting at another count, reports are missing.
+    const step =
+      this.lastFeedbackCount === undefined
+        ? (count & 0xff) + 1
+        : (count - this.lastFeedbackCount) & 0xff;
+    if (!reordered) {
+      if (step > 1) this.feedbackMissing = true;
+      this.lastFeedbackCount = count & 0xff;
+    }
+    const highest = this.highestReportedSeq;
+    if (last === Number.NEGATIVE_INFINITY) return kNotForward;
+    if (highest !== undefined && last <= highest) return kNotForward;
+    this.highestReportedSeq = last;
+
+    const skipped = highest !== undefined && first > highest + 1;
+    const previousSeq = this.unconfirmedSeq;
+    let previous: TwccFeedbackOrder["previous"] = "unknown";
+    if (previousSeq === undefined) {
+      previous = "regular";
+    } else if (reordered) {
+      // The missing report itself, which covers the corrected packet.
+      if (first <= previousSeq) previous = "correction";
+    } else if (!skipped) {
+      previous = "regular";
+    } else if (step === 1 && !this.feedbackMissing) {
+      previous = this.skipsLosses ? "regular" : "correction";
+    }
+    if (skipped && step === 1 && !this.feedbackMissing) {
+      // After a confirmed feedback, no report of these numbers can be missing.
+      if (previousSeq === undefined) this.skipsLosses = true;
+    }
+    // Without a missing count every report arrived, and skipped numbers are not
+    // a lost loss report: some receivers leave out losses between two feedbacks.
+    const unconfirmed =
+      !reordered &&
+      (this.feedbackMissing || (skipped && previous === "correction"));
+    this.unconfirmedSeq = unconfirmed ? first : undefined;
+    const reportedSeq = previous === "correction" ? this.confirmedSeq : highest;
+    this.confirmedSeq = unconfirmed ? reportedSeq : last;
+    const gap = unconfirmed || reordered;
+    if (!reordered) this.feedbackMissing = false;
+    return {
+      forward: true,
+      gap,
+      missing: gap ? this.sentBetween(reportedSeq, first) : [],
+      unconfirmed,
+      previous,
+    };
+  }
+
+  /** Packets of the history with a number between `after` and `before`. */
+  private sentBetween(after: number | undefined, before: number): SentInfo[] {
+    const sent: SentInfo[] = [];
+    for (let seq = (after ?? before) + 1; seq < before; seq++) {
+      const info = this.history.get(seq);
+      if (info) sent.push(info);
+    }
+    return sent;
+  }
+
   reset(): void {
     this.history.clear();
     this.outOfOrderKeys.clear();
+    this.reportedLostKeys.clear();
     this.sentUnwrapper.reset();
     this.refTimeUnwrapper.reset();
     this.lastFeedbackSeq = undefined;
+    this.highestReportedSeq = undefined;
+    this.lastFeedbackCount = undefined;
+    this.feedbackMissing = false;
+    this.unconfirmedSeq = undefined;
+    this.confirmedSeq = undefined;
+    this.skipsLosses = false;
+    this.lastOrder = kNotForward;
     this.clockMs = Number.NEGATIVE_INFINITY;
   }
 
