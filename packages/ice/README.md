@@ -24,6 +24,63 @@ reference TURN server over UDP, TCP, and TLS (`turns:`) control transports.
   one unless the Allocate was redirected, see below); the resolved endpoint
   is `TurnProtocol.serverEndpoint`.
 
+## TURN TCP fallback
+
+A `transport: "udp"` TURN server whose UDP allocation fails is tried over TCP
+on the same address. Without an answer UDP fails after about 6.4 seconds.
+`IceOptions.turnTcpFallbackDelayMs` (`PeerConfig.iceTurnTcpFallbackDelayMs` in
+`werift`) sets when TCP starts while UDP is still running, so that networks
+that block UDP do not wait for that failure:
+
+- `undefined` (default): 500 milliseconds after UDP. A negative or non-finite
+  value, or one above 2147483647, counts as `undefined`.
+- A number: that many milliseconds after UDP, or at once when UDP fails
+  earlier; `0` starts both together. An authenticated allocation takes at
+  least two round trips, so a delay below twice the round-trip time makes a
+  TCP allocation on a working but slow UDP path.
+- `false`: TCP starts only after the UDP failure.
+- UDP succeeding first gives the server's only relay candidate, and TCP is
+  cancelled.
+- TCP succeeding first gives a relay candidate at once, and UDP goes on. When
+  UDP succeeds too, it adds a second relay candidate that outranks the TCP one
+  (see below), and the selected pair moves to it. Both allocations are kept
+  until `close()` or `restart()`; the TCP one is a failover backup.
+- `gatherCandidates()` returns with the first success. End-of-candidates
+  (`localCandidatesEnd`, `waitForLocalCandidatesEnd()`) follows the end of the
+  UDP attempt, about 6.4 seconds after its start without an answer.
+- The connection stays on TCP when the controlling agent does not replace its
+  selection (regular nomination) or an agent is ICE-lite. A peer that was
+  never told the UDP candidate (no trickle ICE) learns it as peer-reflexive
+  from the checks sent through it; a werift peer then moves as well.
+- With `nomination: "regular"`, `undefined` means `false`: while the agent is
+  controlling it never moves a selection, so a TCP relay selected first would
+  stay. (While controlled it follows the peer's nominations, and negotiated
+  `renomination` moves selections too, but neither is certain when gathering
+  starts.) With a number the first allocation that
+  succeeds is the only one and the other attempt is cancelled.
+- A TURN server passes only datagrams from IP addresses the agent sent to. A
+  controlled agent therefore checks every pair of the new relay that outranks
+  the selection once, 20 ms apart, so that the controlling peer's checks
+  arrive whatever unreachable candidates it also signalled.
+- Both failing is reported once (`onIceCandidateError`); UDP failing after TCP
+  succeeded is not reported. `close()` and `restart()` cancel every running
+  attempt at once.
+- A cancelled attempt that allocated all the same is deleted on the server (see
+  [Releasing the TURN allocation on close](#releasing-the-turn-allocation-on-close)).
+  One cancelled before its Allocate response was processed may stay there
+  until its lifetime ends (600 seconds requested).
+- While TCP starts early, a UDP entry gets no fallback when `turnServers` has
+  a `transport: "tcp"` entry with the same address (compared as text),
+  username and password. Gathering then still waits for the UDP entry to fail.
+  With `false` (also `undefined` with `nomination: "regular"`) the UDP entry
+  still falls back once UDP failed, which makes a second TCP allocation.
+
+Relay candidates rank by the transport actually used to reach the TURN server,
+UDP above TCP above TLS, with or without this option and also for servers
+configured with `transport: "tcp"` / `"tls"`. The candidate's own `transport`
+is `"udp"` in every case. Relays stay below host, server-reflexive and
+peer-reflexive candidates.
+
 ## UDP socket buffer sizes
 
 `udpRecvBufferSize` / `udpSendBufferSize` of `IceOptions` (in bytes) request the OS
@@ -264,14 +321,30 @@ a path broken in one direction).
   A controlling agent with a receiving backup usually moves before that, by
   the receiving state (see "Choosing the selected pair" below).
 - Controlling agent: it then nominates the best writable backup (one that is
-  not weak first) with `USE-CANDIDATE` (semi-aggressive) or the next
-  `NOMINATION` value (renomination); the selection, consent and application
+  not weak first) with the next `NOMINATION` value, next to `USE-CANDIDATE`
+  unless renomination was negotiated; the selection, consent and application
   data move to it when the peer answers. The old pair stays a backup of its
   socket, and the selection moves back to that socket only after it answered
   3 checks in a row. This also holds when the old pair answers again while
   the failover nomination is in flight: the nomination is not withdrawn (the
   peer may already have taken it), and when it succeeds the selection moves
   and the old socket waits for its 3 responses.
+- Peers that follow the move: a controlled agent has to move with the
+  nomination, or it keeps sending on the dead path. Some follow
+  `USE-CANDIDATE` only to a higher-priority pair, and a backup usually has a
+  lower one. So from its first failover on, across ICE restarts, a
+  controlling agent sends `NOMINATION` (0xC001) with increasing values next to
+  `USE-CANDIDATE` even when `renomination` was not negotiated (beyond
+  draft-thatcher-ice-renomination, which negotiates it first). The attribute is
+  comprehension-optional: a peer that does not know it ignores it. From then on
+  a separate check nominates, as with negotiated renomination, so a selection
+  (also the first one after an ICE restart) takes one more round trip. Before
+  a failover nothing changes. In tests, Chrome, werift and pion/ice v4.2.3 and
+  later moved to the backup. Firefox and earlier pion/ice versions stayed on
+  the old path: the peer's data stops until that path works again or an ICE
+  restart, and werift may stay `connected` meanwhile, because the peer still
+  answers its checks on the backup. Detect the silence in the application if
+  you need to restart ICE sooner.
 - Stopped receiving (libwebrtc's `receiving` and `receiving_switching_delay`):
   the controlling agent does not wait for the unwritable rule once the
   selected pair has not been receiving for 1 s (from the later of 2.5 s of
@@ -434,7 +507,8 @@ check or backup check is answered or goes unanswered:
    `getStats()`'s `currentRoundTripTime` stays the last sample.
 
 Each move nominates the new pair (`USE-CANDIDATE` with semi-aggressive
-nomination, the next `NOMINATION` value with renomination). A controlled
+nomination, the next `NOMINATION` value with renomination, both after a
+failover without negotiated renomination). A controlled
 agent never switches by itself: it follows the peer's nominations and, between
 equal ones, the pair the peer sends data on. The network cost libwebrtc also
 compares (Wi-Fi / cellular) is not known in Node.js and is not used, and the
