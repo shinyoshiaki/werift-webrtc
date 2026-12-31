@@ -31,6 +31,22 @@ UDP が遮断された網で、`turn:` URL だけを設定した利用者が TCP
 
 対象は Issue #986 です。この文書は、最終承認された `94a696bb8`(コードは `b50363a7d` と同じ。develop との分岐点は `a0573c733`)の内容を説明します。承認を妨げる問題はありません。承認時の軽微な指摘(併記時の説明、close 後の再利用など)には、その後のコミット前の変更で対応しました。内容は「検証結果」の最後の節にあります。行番号のリンクは `94a696bb8` のままです。
 
+### 受け入れテスト（ここだけ見れば目的の達成を確認できます）
+
+[turnTcpFallback.acceptance.test.ts](review-file:packages/webrtc/tests/transport/turnTcpFallback.acceptance.test.ts:1) は、実際の `RTCPeerConnection` 2つを実 TURN サーバーの中継で繋ぎ、UDP だけを止めたり通したりします。
+
+| テスト（モード） | 確認すること |
+| --- | --- |
+| 既定、offer 側 / answer 側 / `0` を指定 | UDP が無応答でも、約6.4秒を待たずに TCP で接続する。UDP が通ると、再交渉なしで両端が UDP へ移り、データは欠けない |
+| 5章C（UDP へ移った後の遮断） | 予備の TCP へ戻り、データは欠けない |
+| `false` / `iceNomination: "regular"` で未指定 | 早期開始をせず、UDP の失敗後に TCP で接続する |
+
+answer 側の件では、相手の候補に届かないアドレスを3件混ぜます。
+
+実行: `cd packages/webrtc && npx vitest run tests/transport/turnTcpFallback.acceptance.test.ts`（約12〜14秒、10回連続で成功）。
+
+既定値、指定値、`false`、regular の例外、設定の受け渡し、UDP の継続、優先度、追加の check、failover の9か所を1つずつ壊すと、どれも該当するテストが失敗します。変更前のコードでは、早期接続と UDP への移行に関わる4件が失敗します。詳細はチケットの「受け入れテスト」章にあります。
+
 ## 全体マップ
 
 角括弧の数字は章番号です。緑枠は新しい部品か、役割が変わった部品です。
