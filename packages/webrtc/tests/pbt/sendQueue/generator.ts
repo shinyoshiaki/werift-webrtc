@@ -11,17 +11,21 @@ export type LoadStep = {
   packets: number[];
   /** New estimate (bps), 0 = none. */
   estimateBps?: number;
+  /** No write finishes for this long from the start of the step (a stuck TCP path). */
+  stallMs?: number;
 };
 
 /**
  * An application whose bitrate is `loadShare` of the estimate, with large
- * frames at times and an estimate that changes.
+ * frames at times, an estimate that changes and, in some runs, writes that
+ * do not finish for a while.
  */
 export function randomLoad(rng: SeededRandom, length: number) {
   const kind = rng.pick(["video", "video", "audio"] as const);
   const startBps = rng.int(50_000, 3_000_000);
   const loadShare = rng.pick([0.5, 0.9, 1.2, 3]);
   const maxQueueTimeMs = rng.pick([undefined, undefined, 100, 700, 5000]);
+  const stalls = rng.chance(0.4);
   const steps: LoadStep[] = [];
   let estimateBps = startBps;
   for (let i = 0; i < length; i++) {
@@ -38,6 +42,7 @@ export function randomLoad(rng: SeededRandom, length: number) {
       estimateBps = rng.chance(0.1) ? 0 : rng.int(50_000, 3_000_000);
       step.estimateBps = estimateBps;
     }
+    if (stalls && rng.chance(0.03)) step.stallMs = rng.int(50, 3000);
     steps.push(step);
   }
   return { kind, startBps, maxQueueTimeMs, steps };

@@ -396,6 +396,8 @@ export class RTCRtpSender {
   private readonly queueTarget = new SendQueueTarget();
   /** The last value {@link onTargetBitrate} fired; 0 again without an estimate. */
   private notifiedTargetBps = 0;
+  /** When the write of the packet that left {@link outgoing} began; undefined = none runs. */
+  private writeStartedAtMs?: number;
   /** A refresh of {@link queueTarget} is due at the end of this turn. */
   private queueTargetScheduled = false;
   /**
@@ -716,6 +718,9 @@ export class RTCRtpSender {
       this.bwe.estimator.availableBitrate,
       this.outgoing.queuedBytes,
       this.pacingBitrateBps,
+      this.writeStartedAtMs === undefined
+        ? 0
+        : performance.now() - this.writeStartedAtMs,
     );
     if (this.queueTarget.bitrateBps === 0) this.notifiedTargetBps = 0;
   }
@@ -1517,7 +1522,12 @@ export class RTCRtpSender {
     if (budget !== true && !(await budget)) return;
     const writing = this.writeOutgoing(out);
     if (!writing) return;
-    this.recordWritten(out, await writing);
+    if (out.paced) this.writeStartedAtMs = performance.now();
+    try {
+      this.recordWritten(out, await writing);
+    } finally {
+      this.writeStartedAtMs = undefined;
+    }
 
     if (
       opts.injectProbePadding &&

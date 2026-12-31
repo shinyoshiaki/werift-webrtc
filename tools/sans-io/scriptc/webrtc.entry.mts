@@ -385,7 +385,7 @@ export function sendQueueTargetBps(
   queuedBytes: number,
 ): number {
   const target = new SendQueueTarget();
-  return target.update(estimateBps, queuedBytes, estimateBps * 1.1)
+  return target.update(estimateBps, queuedBytes, estimateBps * 1.1, 0)
     ? target.bitrateBps
     : 0;
 }

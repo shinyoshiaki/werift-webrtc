@@ -19,10 +19,14 @@ vi.mock("../../../src/utils", async (original) => ({
  * Send queue property test: any load (also three times the estimate, large
  * frames, a changing or missing estimate) goes through an `OutgoingQueue`
  * written at `max(pacing, drainRateBps)`, and `SendQueueTarget` follows it.
- * - no packet is dropped, and the average wait stays within the limit;
+ * - no packet is dropped, and the average wait stays within the limit (until
+ *   writes get stuck: from there to an empty queue only the memory guard
+ *   drops);
  * - the queue exceeds the pacing rate only when that would not keep the limit;
  * - the target is the estimate below 100 ms of queue, never above it, never
  *   below half of it, and at most 90 % of it above 300 ms;
+ * - it is 10 % while packets wait behind a write of more than 300 ms, and
+ *   stays so until less than 100 ms is queued;
  * - under one estimate a lowered target only falls, by at least 10 % at a
  *   time, until it returns.
  *
@@ -44,6 +48,8 @@ const coverage = {
   recovered: 0,
   heldBetween: 0,
   noEstimate: 0,
+  stalled: 0,
+  heldAfterStall: 0,
 };
 
 describe("send queue property", propertyOptions(), () => {
@@ -55,7 +61,7 @@ describe("send queue property", propertyOptions(), () => {
 
   test.each(cases)(
     title(
-      "どんな負荷でも捨てずに平均の待ちを上限内に保ち、目標ビットレートは滞留に応じて推定値の 50〜100% を動く",
+      "どんな負荷でも捨てずに平均の待ちを上限内に保ち、目標ビットレートは滞留に応じて推定値の 50〜100% を、書き込みが止まれば 10% を取る",
     ),
     async ({ seed }) => {
       // Arrange
@@ -77,6 +83,13 @@ describe("send queue property", propertyOptions(), () => {
       let queued = 0;
       let sent = 0;
       let dropped = 0;
+      /** 書き込みが止まっている残り時間と、止まってからの時間。 */
+      let stallLeftMs = 0;
+      let writingMs = 0;
+      /** 書き込みの停止で下げた目標が、まだ戻っていない。 */
+      let loweredByStall = false;
+      /** 止まった間にたまった分が残り、待ちの上限を約束できない。 */
+      let behind = false;
 
       const followTarget = () => {
         const before = target.bitrateBps;
@@ -85,14 +98,26 @@ describe("send queue property", propertyOptions(), () => {
           estimateBps,
           queue.queuedBytes,
           pacingBps,
+          writingMs,
         );
         const now = target.bitrateBps;
+        const stuck = writingMs > 300 && queue.queuedBytes > 0;
+        if (estimateBps === 0 || (drainMs < 100 && !stuck)) {
+          loweredByStall = false;
+        } else if (stuck) loweredByStall = true;
         expect(changed).toBe(now !== before);
         // Assert: 推定値の 50〜100%。推定値がなければ 0
         expect(now).toBeLessThanOrEqual(estimateBps);
-        expect(now).toBeGreaterThanOrEqual(estimateBps * 0.5 - 1e-6);
+        if (!loweredByStall) {
+          expect(now).toBeGreaterThanOrEqual(estimateBps * 0.5 - 1e-6);
+        }
         if (estimateBps === 0) {
           coverage.noEstimate++;
+        } else if (loweredByStall) {
+          // Assert: 書き込みが止まったら、流れ切るまで推定値の 10%
+          expect(now).toBeCloseTo(estimateBps * 0.1, 6);
+          if (stuck) coverage.stalled++;
+          else coverage.heldAfterStall++;
         } else if (drainMs < 100) {
           // Assert: 滞留がなければ推定値そのもの
           expect(now).toBe(estimateBps);
@@ -136,8 +161,16 @@ describe("send queue property", propertyOptions(), () => {
 
         // Act: 1 ms ごとに、そのときのレートで書き込む
         let credit = 0;
+        if (step.stallMs) stallLeftMs = step.stallMs;
         for (let ms = 0; ms < step.ms; ms++) {
           virtual.advance(1);
+          if (stallLeftMs > 0) {
+            stallLeftMs--;
+            writingMs = running && stallLeftMs > 0 ? writingMs + 1 : 0;
+            behind = true;
+            continue;
+          }
+          if (queue.queuedBytes === 0) behind = false;
           const needed = queue.drainRateBps();
           const { packets, bytes } = queue.getStats(pacingBps);
           if (needed > pacingBps) coverage.accelerated++;
@@ -153,7 +186,7 @@ describe("send queue property", propertyOptions(), () => {
           // 書き込み待ちがなければ、余りは持ち越さない
           if (!running) credit = 0;
           // Assert: 平均の待ちは上限を超えない (1 個を書く間と時計の刻みの分だけ遅れる)
-          if (bytes > 0) {
+          if (bytes > 0 && !behind) {
             const averageMs = limitMs - (bytes * 8000) / needed;
             expect(averageMs).toBeLessThanOrEqual(limitMs + 1);
             expect(averageMs).toBeLessThan(limitMs);
@@ -169,8 +202,16 @@ describe("send queue property", propertyOptions(), () => {
         done();
         await flush();
       }
-      // Assert: 1 個も捨てていない
-      expect({ sent, dropped }).toEqual({ sent: queued, dropped: 0 });
+      // Assert: 書き込みが止まってメモリ保護の上限に達した分のほかは、1 個も捨てていない
+      const { overflowPackets, overflowBytes } = queue.getStats(pacingBps);
+      expect({ sent, dropped }).toEqual({
+        sent: queued - overflowPackets,
+        dropped: overflowPackets,
+      });
+      if (overflowPackets > 0) {
+        expect(load.steps.some(({ stallMs }) => stallMs)).toBe(true);
+        expect(overflowBytes).toBeGreaterThan(1024 * 1024);
+      }
     },
   );
 

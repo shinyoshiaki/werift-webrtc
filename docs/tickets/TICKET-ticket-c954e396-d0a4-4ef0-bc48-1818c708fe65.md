@@ -531,6 +531,7 @@ GCC の送信キューだけが対象。lightweight / disabled にはキュー�
 3. **エンコーダに先に知らせる。** `sender.onTargetBitrate` / `sender.targetBitrate` は、ふだんは推定値と同じ。
    - 流し切るのに 300 ms を超える量がたまったら、同じターンのうちに 1 回通知して下げる。値は「推定値 − 300 ms を超えた分を 1 秒で流すレート」、下限は推定値の 50%。
    - 下げるのは 10% 以上動くときだけ。100 ms 未満になったら推定値に戻す。その間に推定値が動いたら、同じ割合で追従する。
+   - 後ろにパケットが待っているのに 1 回の書き込みが 300 ms を超えて終わらないときは、推定値の 10% に下げ、滞留が 100 ms 未満になるまで保つ (ICE-TCP / TURN over TCP の接続が止まった場合。7.7)。
    - `onAvailableBitrate`、ペーシング、再送予算は下げない。レイヤー選択の振動と、キューが流れにくくなることを避けるため。
 4. **待機中の再送を重ねない。** 同じパケットの再送がキューで待っている間の NACK は `suppressed` に数える。
 5. **メモリ保護の上限。** 映像 16 MiB、音声 1 MiB を超えたら、待機中のものをすべて捨てて `sender.onSendQueueOverflow` で 1 回通知する。
@@ -552,6 +553,7 @@ GCC の送信キューだけが対象。lightweight / disabled にはキュー�
 
 - 推定値を超えて送り続けるアプリは、パケットを失う代わりに**送出遅延が増える** (7.5 の固定 330 kbps で p50 約 0.5 → 0.9 秒)。
 - 速く送る間は推定値を超えるので、回線を混雑させうる。`onTargetBitrate` に従えば短く済むが、入力を下げられないアプリ (転送する SFU など) では、超過した入力が続く間続く。
+- ICE-TCP / TURN over TCP の接続が数秒止まると、変更前はその間の映像を捨てていたが、今は遅れて届く。`onTargetBitrate` に従えば遅れの回復は変更前に近く、従わないと長引く (7.7)。
 - エンコーダが `onAvailableBitrate` に従うままだと、容量が急減したときに 1 秒以内に復号できるフレームが変更前より減る (7.5)。`onTargetBitrate` への切り替えか、`maxQueueTimeMs` の短縮を README と変更履歴で案内する。
 
 ### 7.4 完了条件
@@ -560,6 +562,7 @@ GCC の送信キューだけが対象。lightweight / disabled にはキュー�
 - [x] ペースに収まらない量でも捨てず、平均の待ちが `maxQueueTimeMs` 以内に収まる。
 - [x] 滞留すると同じターンに 1 回だけ `onTargetBitrate` が下がり、流れたら推定値に戻る。`onAvailableBitrate` は発火しない。
 - [x] `onAvailableBitrate` のリスナーが読む `targetBitrate` は更新済みの値で、リスナーが例外を投げても `onTargetBitrate` は出る。停止した sender の `targetBitrate` は 0。
+- [x] 書き込みが 300 ms を超えて止まると `onTargetBitrate` が推定値の 10% に下がり、流れ切ると戻る。その間もメディアを捨てない (メモリ保護の上限を除く)。
 - [x] 待機中の再送は NACK が繰り返されても 1 個だけで、書いた後の NACK には再び応じる。
 - [x] メモリ保護の上限を超えると 1 回通知し、その後の送信と再送は続く。
 - [x] lightweight では再送の数もキューの統計も変わらず、`targetBitrate` は推定値と同じ。
@@ -603,8 +606,32 @@ werift どうし、遅延 片道 40 ms、1% ランダム損失、シード 1..12
 
 ### 7.6 検証の状況
 
+- 書き込みの停止への対応 (7.7) の後: `npm run type`、`sans-io:check`、`sans-io:scriptc`、`packages/webrtc` の全テスト、`pbt:deep` (sendQueue)、`simulations/send-queue` が成功。追加したテストは、変更前の実装では失敗する。
+
 - 実施済み (すべて成功): `npm run type`、`packages/webrtc` のテスト (全体の実行で旧動作を固定していた 1 件が失敗し、期待値を新動作に直して `tests/media` を再実行)、`sans-io:check`、`test:sans-io`、`native:check`、`sans-io:scriptc`、`test:interop-develop`、`test:types --workspace import-test`、`pbt:deep` (sender, bwe, twcc, simulcastRtx, retransmissionHistory, retransmissionBudget, outgoingQueue, sendQueue)、`simulations/` の GCC の条件。
 - 再交渉・rollback で待機中の再送をすぐ外す変更と、`onAvailableBitrate` より先に `targetBitrate` を更新する変更の後: `npm run type`、`sans-io:check`、`packages/webrtc` の全テスト、`pbt:deep` (sender, retransmissionHistory, retransmissionBudget, outgoingQueue, sendQueue) が成功。追加したテストは、変更前の `rtpSender.ts` では失敗する。
 - `pbt:deep` の `leak` は 300 シード中 10 個 (20, 44, 57, 88, 113, 175, 266, 270, 287, 291) が `assertNoOrphanTransports` で失敗する。分岐元の `develop` (`a0573c733`) でも同じ 10 個が同じ場所で失敗するため、このチケットの変更によるものではない。
 - 未実施: ブラウザ E2E (`e2e` の Chrome シミュレーションはレビューで実行し、成功)、`packages/webrtc` 以外のパッケージの単体テスト (`src` の変更なし)、lightweight の再送予算シミュレーションの測り直し (経路の変更なし)。
 - `doc:check` は未コミットの差分があると失敗するため、生成し直しても文書が変わらないことで代えた。
+
+### 7.7 TCP 経路 (TURN over TCP) の測定と対応
+
+TCP でも送信キューと通知は無効にしない。werift は TCP への書き込みが終わるまで次を書かないので、経路の詰まりがキューの長さに表れ、通知の根拠になる。lightweight / disabled にはキューがなく、影響はない。
+
+**条件**: Docker コンテナの中で、実際のカーネル TCP を使う TURN over TCP (送信側だけ relay) を張り、TURN サーバー行きを `tc` の htb (下の容量) + netem (片道 20 ms) で絞った。GCC、4 秒の助走後に 14 秒計測 (8 秒停止は 20 秒)、各 6 回の平均。停止は容量を 8 kbps にして再現し、それ以外は 2 Mbps。旧 = 分岐元の `develop` (`2f9b61268`)。「推定」「目標」はエンコーダが従う値。「古い映像の時間」は、受信側に届いた最も新しい映像が 1 秒以上前のものだった時間の合計。
+
+| 条件 | 指標 | 旧・推定 | 新・推定 | 新・目標 (対応前、4 回) | 新・目標 (対応後) |
+| --- | --- | --- | --- | --- | --- |
+| 1.2 Mbps を送信中に 3 秒停止 | 古い映像の時間 | 2.7 秒 | 6.5 秒 | 5.6 秒 | **3.7 秒** |
+| | 500 ms 以内に届いた割合 | 76.8% | 43.1% | 53.2% | **86.2%** |
+| | 届かなかったパケット | 410 | 0 | 0 | 0 |
+| 同 8 秒停止 | 古い映像の時間 | 8.1 秒 | 18 秒以上 | 18 秒以上 | **9.7 秒** |
+| | 500 ms 以内に届いた割合 | 56.5% | 5.0% | 5.6% | **71.7%** |
+| | 届かなかったパケット | 1220 | 0 | 0 | 0 |
+| 1.5 Mbps → 400 kbps に急減 | 古い映像の時間 | 8.8 秒 | 8.8 秒 | 9.1 秒 | 9.1 秒 |
+
+- 接続が止まると、ペーシングのレートではキューが流れないため、「下限 50%」では止まっている間に大量にたまった。書き込みが 300 ms を超えて終わらないことを検知し、10% まで下げるようにした (7.2 の 3)。
+- 旧の「届かなかった」分は、履歴にも入らず再送できない。続くフレームは次のキーフレームまで復号できないが、上の「古い映像の時間」には含めていない。
+- 300 kbps に 30 kB キーフレーム、300 kbps に固定 330 kbps の条件では、1 秒以上古い映像はほぼなく (平均 25 ms 以下)、対応の前後で変わらない。
+- 帯域の急減で約 3.5 秒遅れるのは、OS の送信バッファにたまるためで、旧でも同じ。このチケットでは変えない。
+- 未確認: TURN over TLS、ICE-TCP、実回線、実エンコーダ。

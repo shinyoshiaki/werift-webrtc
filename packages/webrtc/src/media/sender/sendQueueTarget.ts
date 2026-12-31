@@ -10,6 +10,10 @@ const RECOVERY_MS = 1000;
 const MIN_SHARE = 0.5;
 /** While the queue is long, the target falls in steps of at least this share. */
 const FALL_STEP = 0.1;
+/** A single write that takes longer than this means that the path is stuck. */
+const STALLED_WRITE_MS = 300;
+/** Share of the estimate while the path is stuck: little may pile up. */
+const STALLED_SHARE = 0.1;
 
 /**
  * Bitrate an encoder should produce: the bandwidth estimate, lowered while the
@@ -20,6 +24,11 @@ const FALL_STEP = 0.1;
  * It falls when the queue needs more than 300 ms to drain at the pacing rate
  * (by at least 10 % at a time, to at least half of the estimate), and returns
  * to the estimate below 100 ms. In between it keeps its share of the estimate.
+ *
+ * It falls to 10 % while packets wait behind a write that takes longer than
+ * 300 ms (a TCP connection to a TURN server that stopped moving): the pacing
+ * rate then says nothing about how fast the queue drains, and all that is
+ * produced meanwhile delays what follows.
  * @see tests/pbt/sendQueue/sendQueueProperty.test.ts
  */
 export class SendQueueTarget {
@@ -36,9 +45,15 @@ export class SendQueueTarget {
    * @param estimateBps Bandwidth estimate, 0 = none.
    * @param queuedBytes Media and retransmissions waiting to be sent.
    * @param pacingBps Rate the queue normally drains at, 0 = not paced.
+   * @param writingMs How long the current write has not finished, 0 = none.
    * @returns Whether the target changed.
    */
-  update(estimateBps: number, queuedBytes: number, pacingBps: number): boolean {
+  update(
+    estimateBps: number,
+    queuedBytes: number,
+    pacingBps: number,
+    writingMs = 0,
+  ): boolean {
     const previous = this.target;
     const drainMs = pacingBps > 0 ? (queuedBytes * 8000) / pacingBps : 0;
     if (!(estimateBps > 0)) {
@@ -46,7 +61,9 @@ export class SendQueueTarget {
       this.target = 0;
       return this.target !== previous;
     }
-    if (drainMs < RECOVERED_DRAIN_MS) {
+    if (queuedBytes > 0 && writingMs > STALLED_WRITE_MS) {
+      this.share = STALLED_SHARE;
+    } else if (drainMs < RECOVERED_DRAIN_MS) {
       this.share = 1;
     } else if (drainMs > TOLERATED_DRAIN_MS) {
       const excessBps =

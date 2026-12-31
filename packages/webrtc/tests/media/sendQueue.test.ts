@@ -106,6 +106,29 @@ describe("SendQueueTarget", () => {
   });
 });
 
+describe("SendQueueTarget: 書き込みが終わらないとき", () => {
+  test("後ろに待つものがあれば 300 ms 超で推定値の 10% に下げ、再開後も滞留が 100 ms 未満になるまで保つ", () => {
+    // Arrange: 推定 300 kbps、ペース 330 kbps (1 ms = 41.25 B)
+    const target = new SendQueueTarget();
+    const at = (drainMs: number, writingMs: number) => {
+      target.update(300_000, drainMs * 41.25, 330_000, writingMs);
+      return Math.round(target.bitrateBps);
+    };
+
+    // Act / Assert: 300 ms までは滞留の量だけで決まる
+    expect(at(50, 300)).toBe(300_000);
+    // Act / Assert: 後ろに何も待っていなければ下げない
+    expect(at(0, 5000)).toBe(300_000);
+    // Act / Assert: 超えたら、滞留が少なくても多くても 10%
+    expect(at(50, 301)).toBe(30_000);
+    expect(at(5000, 2000)).toBe(30_000);
+    // Act / Assert: 書き込みが進んでも、たまった分が流れるまでは上げない
+    expect(at(5000, 0)).toBe(30_000);
+    expect(at(150, 0)).toBe(30_000);
+    expect(at(99, 0)).toBe(300_000);
+  });
+});
+
 describe("RTCRtpSender の送信キュー", () => {
   const cleanups: (() => void)[] = [];
   afterEach(() => {
@@ -340,6 +363,32 @@ describe("RTCRtpSender の送信キュー", () => {
     expect(seen).toEqual([200_000]);
     expect(targets).toEqual([200_000]);
     expect(sender.targetBitrate).toBe(200_000);
+  });
+
+  test("書き込みが 300 ms を超えて終わらないと目標を推定値の 10% に下げ、再開して流れ切ると戻し、1 個も捨てない", async () => {
+    // Arrange: 最初の書き込みを止める (TURN over TCP の接続が進まない状態)
+    const { sender, dtls, sentPackets } = await arrange();
+    const targets = recordTargets(sender);
+    const { release } = holdFirstWrite(dtls);
+    const sending = [sendFrame(sender, 0, 2)];
+
+    // Act: 止まってから 350 ms 後に、次のフレームを送る
+    await setTimeout(350);
+    sending.push(sendFrame(sender, 2, 2));
+    await setTimeout(0);
+
+    // Assert: 滞留は 100 ms 分もないが、下げている。推定値の通知は出ていない
+    expect(targets).toEqual([30_000]);
+    expect(sender.targetBitrate).toBe(30_000);
+
+    // Act: 書き込みが進む
+    release();
+    await Promise.all(sending);
+    await setTimeout(0);
+
+    // Assert: 推定値に戻り、全部が届いている
+    expect(targets).toEqual([30_000, 300_000]);
+    expect(sentPackets).toHaveLength(4);
   });
 
   test("停止した後は、待っていた分が消えても目標を通知しない", async () => {
