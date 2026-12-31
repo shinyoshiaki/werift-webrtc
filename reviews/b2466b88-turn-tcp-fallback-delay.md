@@ -6,7 +6,7 @@ ide:
   dock: right
   baseCommit: "a0573c73377dcabb0a7392d1dbf4929941946a03"
   lineBase:
-    ".": "b50363a7da5ca24fe033e3f37ca83903b0b059f7"
+    ".": "94a696bb8c6f70492018e44b006db889e050f0e6"
 ---
 # TURN の TCP fallback を早く始め、後から UDP へ移る
 
@@ -29,7 +29,7 @@ UDP が遮断された網で、`turn:` URL だけを設定した利用者が TCP
 | UDP の往復が200ms | 1021〜1042ms | 1010〜1035ms | UDP(変化なし) |
 | UDP が遮断、TCP は通る | 6413〜6414ms | **530ms** | TCP |
 
-対象は Issue #986 です。この文書は、最終承認されたコミット `b50363a7d`(develop との分岐点 `a0573c733`)の内容を説明します。
+対象は Issue #986 です。この文書は、最終承認された `94a696bb8`(コードは `b50363a7d` と同じ。develop との分岐点は `a0573c733`)の内容を説明します。承認を妨げる問題はありません。任意の指摘が2件あります(併記時の説明、close 後の再利用)。「レビュアーが確認すべき点とリスク」にまとめました。
 
 ## 全体マップ
 
@@ -428,13 +428,15 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 
 ⑤ 以前は [packages/ice/src/candidateGatherer.ts:1253](review-diff:packages/ice/src/candidateGatherer.ts:1253) の経路で、置き換えられた世代の UDP 再送が続きました。`false` では今も続きますが、結果を捨てるだけの TCP は始めなくなりました([packages/ice/src/candidateGatherer.ts:1261](review-diff:packages/ice/src/candidateGatherer.ts:1261))。
 
+**例外が1つあります。** `werift-ice` の `Connection` を `close()` した後に `restart()` と `gatherCandidates()` を呼ぶと、中継が1つ残ります。`restart()` は close 済みでも新しい `generationEnd` を作り([packages/ice/src/ice.ts:764](review-diff:packages/ice/src/ice.ts:764))、早期開始の競争はこの合図だけを見るためです。最終レビューの実測では、300ms 後に残る protocol は比較元が0個、この変更後が1個でした。もう一度 `close()` すれば閉じます。`RTCPeerConnection` からこの順序になる経路は、レビューで確認した範囲では見つかっていません。
+
 **確認方法:** close で何も残らないことは [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:513](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:513) と [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:320](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:320)、restart で旧世代が止まることは [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:560](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:560) と [packages/ice/tests/ice/turn-tcp-then-udp.test.ts:367](review-diff:packages/ice/tests/ice/turn-tcp-then-udp.test.ts:367)、`false` の経路は [packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:168](review-diff:packages/ice/tests/ice/turn-tcp-fallback-delay.test.ts:168) で確かめます。
 
 **差分の読み順:** [packages/ice/src/ice.ts:314](review-diff:packages/ice/src/ice.ts:315) → [packages/ice/src/ice.ts:753](review-diff:packages/ice/src/ice.ts:764) → [packages/ice/src/ice.ts:2516](review-diff:packages/ice/src/ice.ts:2521) → [packages/ice/src/candidateGatherer.ts:1409](review-diff:packages/ice/src/candidateGatherer.ts:1409) → [packages/ice/src/internal/turnTcpFallback.ts:107](review-diff:packages/ice/src/internal/turnTcpFallback.ts:107)
 
 ## 第8章 同じサーバーを TCP でも設定していれば重ねない
 
-`turn:host` と `turn:host?transport=tcp` を併記した場合、UDP の項目は自分では TCP を試しません。
+`turn:host` と `turn:host?transport=tcp` を併記した場合、早期開始が有効なら、UDP の項目は自分では TCP を試しません。`false`、または `"regular"` で指定なしなら、以前と同じく UDP の失敗後に TCP を試します。
 
 <style>
 .flow{width:100%;max-width:680px}
@@ -471,7 +473,7 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 
 ④ TCP の項目は [packages/ice/src/candidateGatherer.ts:1253](review-diff:packages/ice/src/candidateGatherer.ts:1253) の経路で、以前と同じに動きます。
 
-⑤ 接続は [packages/ice/src/candidateGatherer.ts:1220](review-diff:packages/ice/src/candidateGatherer.ts:1220) から作られ、TCP は1本で済みます。以前は UDP の失敗後に2本目ができました。`false` では今もそうなります。
+⑤ 接続は [packages/ice/src/candidateGatherer.ts:1220](review-diff:packages/ice/src/candidateGatherer.ts:1220) から作られ、TCP は1本で済みます。以前は UDP の失敗後に2本目ができました。早期開始が無効な場合(`false`、または `"regular"` で指定なし)は、今もそうなります。
 
 併記した場合、gathering は UDP の失敗まで待ちます。UDP が遮断された網では、UDP の URL に 701 のエラーが新たに通知されます。
 
@@ -524,29 +526,38 @@ UDP が遮断された網では、接続は約0.5秒でも、`iceGatheringState`
 - **check が増えます。** 後から上位の中継が来ると、相手が経路を決める側の werift は、そのペアへ20ms 間隔で check を送ります。
 - **`"regular"` の利用者は待ちが残ります。** 指定なしなら、UDP 遮断網で約6.4秒かかります。
 - **中止した UDP の割り当てがサーバーに残り得ます。** 応答を処理する前に中止した場合だけで、期限(要求値600秒)まで残ります。
+- **併記時の説明に条件が抜けています。** `turnTcpFallbackDelayMs` と `iceTurnTcpFallbackDelayMs` の JSDoc、`packages/ice/README.md` は、併記すれば UDP の項目が fallback しないと書いています。`changelog.md` は `false` を除外していますが、`"regular"` で指定なしの場合に触れていません。実際にはこれらの場合、TCP の割り当てが2つになります(第8章)。動作はチケットどおりで、説明だけの問題です。
+- **close 済みの `Connection` を再利用すると中継が残ります。** 低レベル API を通常と違う順で呼んだ場合だけです(第7章)。
 - **重複の判定は文字列の一致です。** ホスト名と IP アドレスで書き分けた同じサーバーは見つけられません。
 
 ## 検証結果
 
-最終レビュー(2026-12-31、`b50363a7d`)は承認でした。レビュー担当が次を実行し、すべて成功と記録しています。この文書の作成では、テストを再実行していません。
+最終レビュー(2026-12-31、`94a696bb8`)は承認でした。次はレビュー担当が記録した結果です。この文書の作成では、テストを再実行していません。
 
 | 確認 | 結果 |
 | --- | --- |
-| `packages/ice` の型検査、全体の `npm run type` | 成功 |
-| `npm run test:small`(ice と webrtc の全テストを含む) | 成功 |
-| ice の `pbt:deep` | 成功 |
-| `doc:check`、webrtc の build、公開型の検査(`test:types`) | 成功 |
-| `sans-io:scriptc` | 成功 |
-| `npm run e2e`(Chrome) | 成功 |
+| `npm run type` | 成功 |
+| `npm run test:small` | **1件失敗**、他は成功(ice は4914件成功、1件失敗、19件スキップ) |
+| 追加・関連テスト(ice 4ファイル、webrtc 2ファイル、`--retry=0`) | 成功 |
+| webrtc の build と公開型の検査(`test:types`) | 成功 |
+| `npm run doc:check`、`npm run sans-io:scriptc` | 成功 |
+| Chrome E2E(33ファイル94件) | 成功 |
+| `pbt:deep`(`lateRelay`、`turnTcpFallback`、failover 系2種、選択系3種) | 失敗0 |
+
+**`test:small` の失敗1件:** `turn-credential-e2e.test.ts` の、認証情報を取り消した後の ChannelBind と CreatePermission を確かめるテスト(TLS)です。この変更が原因ではないと判定されています。
+
+- HEAD の単独実行では8回中1回失敗しました。ファイル全体を繰り返すと、比較元481回、HEAD 477回のどちらも失敗0でした。
+- このテストの間、今回加えた中継への check は1件も送られていません。TURN クライアントのコードも変えていません。
+- 比較元でも、`send()` と同時に ICE の check を1つ送ると同じ内容で失敗しました。既存のテストの不備で、CI でまれに失敗する可能性があります。
 
 チケットの CI 記録で最後に成功したのは `9cd6de473`(2026-12-30)です。その後の NOMINATION と第4章の修正を含むコードでは、CI を実行した成功記録がありません。
 
 **未確認**
 
-- Firefox E2E と examples の smoke は実行していません。Firefox E2E は PR の CI で実行されるので、結果を確認してください。
-- coturn と pion を相手にした接続は、最終レビューでは実行していません。
-- 第4章の修正の後、pion と Firefox を相手にした再確認はしていません。第3章の相互接続の表と第5章の測定は、使い捨てのスクリプトによる確認です。
-- WPT の実行記録は確認していません。
+- `npm run ci` の一括実行、DTLS / SPED 用の E2E、Firefox E2E は実行していません。Firefox E2E は PR の CI で実行されるので、結果を確認してください。
+- coturn、pion、Firefox を相手にした接続は、最終レビューでは実行していません。
+- 交渉なしの NOMINATION と中継への追加 check は、pion と Firefox を相手にした自動テストがありません。第3章の相互接続の表と第5章の測定は、使い捨てのスクリプトによる確認です。第4章の修正の後の再確認はしていません。
+- examples の smoke と WPT の実行記録はありません。
 
 概要の測定値は、既定を変える前に `500` を指定して測ったものです。例2の値は各1回の測定です。
 
