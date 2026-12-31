@@ -65,6 +65,18 @@ export type CheckRequestParams = {
   tieBreaker: bigint;
 };
 
+/**
+ * The local preference of a relay candidate, read from its priority: it
+ * depends on the transport to the TURN server (`RELAY_PREFERENCES`), and
+ * RFC 8445 §7.1.1 gives the PRIORITY of a check the local preference of its
+ * candidate. A peer that knows two relays only from their checks then ranks
+ * them as the candidates do. Undefined for other candidates.
+ */
+const relayLocalPreference = (localCandidate?: Candidate) =>
+  localCandidate?.type === "relay"
+    ? (localCandidate.priority >>> 8) & 0xffff
+    : undefined;
+
 /** A connectivity check (RFC 8445 §7.2.2): a Binding request of the agent. */
 export const buildCheckRequest = ({
   nominate,
@@ -82,6 +94,7 @@ export const buildCheckRequest = ({
     candidatePriority("prflx", {
       transport: localCandidate?.transport,
       tcptype: localCandidate?.tcptype,
+      localPreference: relayLocalPreference(localCandidate),
     }),
   );
   if (iceControlling) {

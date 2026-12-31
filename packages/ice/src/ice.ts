@@ -244,6 +244,7 @@ export class Connection implements IceConnection {
     remoteGeneration: () => this.remoteGeneration,
     usesRenomination: () => this.usesRenomination(),
     usesSemiAggressiveNomination: () => this.usesSemiAggressiveNomination(),
+    outbidsUnanswered: () => !this.negotiatedRenomination(),
     replacesSelection: () => this.replacesSelection(),
     replacesWith: (pair) => this.replacesWith(pair),
     outranks: (pair, other) => this.outranks(pair, other),
@@ -301,13 +302,21 @@ export class Connection implements IceConnection {
    * - `serverReflexiveCandidate` (gathering): `protocol.close()`; otherwise
    *   it ends by its retransmission timeout, and `stale()` drops the
    *   candidate (or the failure) of an ended gather.
-   * - TURN client requests: the `closing` signal and `TurnProtocol.close()`.
+   * - TURN client requests: the `closing` signal and `TurnProtocol.close()`;
+   *   unless `turnTcpFallbackDelayMs` is off a UDP server's allocations end by
+   *   `generationEnd`, which `restart()` aborts too.
    * Regression tests: `tests/ice/check-cancel.test.ts`.
    */
   private remoteChecks = new AbortController();
   private checkListDone = false;
   /** Aborted by close(): a TURN allocation still running is released. */
   private readonly closing = new AbortController();
+  /**
+   * Aborted when restart() replaces the current generation, and for good by
+   * close().
+   * @see tests/pbt/relayLifetime/relayLifetimeProperty.test.ts "no allocation outlives its generation or the agent"
+   */
+  private generationEnd = new AbortController();
   /**
    * Results for connect() of the current generation. A restart replaces the
    * queue; a connect() of the replaced generation keeps the old one and
@@ -437,6 +446,15 @@ export class Connection implements IceConnection {
     reason: "failover" | "receiving" | "rtt";
   };
   /**
+   * The agent failed over without negotiated renomination and nominates with
+   * NOMINATION values from then on (see `renominateForFailover`). Kept across
+   * ICE restarts: the values the peer took only grow.
+   */
+  private renominatesAfterFailover = false;
+  /** The pairs `probeRelayPairs` has still to check, and the timer of the next. */
+  private readonly relayProbes = new Set<CandidatePair>();
+  private relayProbeTimer?: ReturnType<typeof setTimeout>;
+  /**
    * The controlling agent's choice among the selection and the monitored
    * backups by receiving state and RTT (libwebrtc's ICE controller).
    */
@@ -463,6 +481,7 @@ export class Connection implements IceConnection {
         this.iceControlling,
       ),
     switchTo: (pair, reason) => {
+      if (reason === "receiving") this.renominateForFailover();
       this.switchNomination = { pair, reason };
       this.selection.nominate(pair);
     },
@@ -497,6 +516,7 @@ export class Connection implements IceConnection {
         : undefined,
     isGathering: (generation) => this.isGathering(generation),
     closing: () => this.closing.signal,
+    generationEnd: () => this.generationEnd.signal,
     remoteCandidates: () => this.remoteCandidates,
     selecting: () => !this.nominated && !this.checkListDone,
     ensureProtocol: (protocol) => this.ensureProtocol(protocol),
@@ -745,6 +765,11 @@ export class Connection implements IceConnection {
   async restart() {
     this.retainSelectedPairs();
     this.generation++;
+    this.generationEnd.abort("restarted");
+    // A closed agent allocates nothing more, also when it is restarted.
+    if (!this.closing.signal.aborted) {
+      this.generationEnd = new AbortController();
+    }
     this.abandonInFlightStunTransactions();
     this.remoteGeneration++;
 
@@ -980,6 +1005,7 @@ export class Connection implements IceConnection {
     this.selection.clearRetries();
     this.failover.reset();
     this.switching.stop();
+    this.clearRelayProbes();
     this.clearConsentExpiredGrace();
   }
 
@@ -2430,7 +2456,7 @@ export class Connection implements IceConnection {
   }
 
   /**
-   * Renomination: the NOMINATION value consent checks of the selected pair
+   * `usesRenomination`: the NOMINATION value consent checks of the selected pair
    * carry, so the peer keeps (or learns) the selection. A pair selected
    * without a renomination of this agent (the peer nominated it while this
    * agent was controlled) takes the next value.
@@ -2499,6 +2525,7 @@ export class Connection implements IceConnection {
     this.onGatheringError.complete();
     this.onIceServerReached.complete();
     this.closing.abort("closed");
+    this.generationEnd.abort("closed");
     this.releaseGenerationWaits();
     this.cancelChecks();
     this.provisionalChecklist.reset();
@@ -2936,7 +2963,10 @@ export class Connection implements IceConnection {
     for (const pair of this.checkList) {
       pair.iceControlling = iceControlling;
     }
-    if (roleChanged) this.failover.refresh();
+    if (roleChanged) {
+      this.failover.refresh();
+      this.probeRelayPairs(this.checkList);
+    }
     if (becameControlling) this.confirmSelections();
   }
 
@@ -3145,6 +3175,7 @@ export class Connection implements IceConnection {
             if (this.failoverEnabled()) this.failover.prunedWithoutCheck(p);
           }
         }
+        this.probeRelayPairs(this.checkList);
         this.updateLinkState();
         // SPED cannot ride a relay / TURN selection: with support undecided
         // nothing would carry the handshake, so send it directly.
@@ -3596,17 +3627,47 @@ export class Connection implements IceConnection {
     return this.iceControlling && !this.remoteIsLite && !this.iceLite;
   }
 
+  /** Both agents advertised renomination (`IceOptions.renomination`). */
+  private negotiatedRenomination() {
+    return !!this.options.renomination && this.remoteRenomination;
+  }
+
   /**
-   * Both agents advertised renomination (`IceOptions.renomination`): the
-   * controlling agent nominates with NOMINATION values instead of
-   * USE-CANDIDATE, whatever `IceOptions.nomination` says.
+   * The controlling agent nominates with NOMINATION values, whatever
+   * `IceOptions.nomination` says: renomination was negotiated (instead of
+   * USE-CANDIDATE), or the agent failed over (together with USE-CANDIDATE,
+   * see `renominateForFailover`).
    */
   private usesRenomination() {
     return (
       this.nominatesFullPeer() &&
-      !!this.options.renomination &&
-      this.remoteRenomination
+      (this.negotiatedRenomination() ||
+        (this.renominatesAfterFailover &&
+          this.options.nomination !== "regular"))
     );
+  }
+
+  /**
+   * The selection is about to leave a pair that stopped answering or
+   * receiving, usually for one of lower priority. USE-CANDIDATE alone does
+   * not move every controlled agent there: Pion follows it only to a
+   * higher-priority pair and would keep sending on the dead one. A larger
+   * NOMINATION value moves it (pion/ice v4.2.3 and later), negotiated or not. The
+   * attribute is comprehension-optional (RFC 8489 §14), so a peer that does
+   * not know it ignores it and still reads the USE-CANDIDATE sent with it
+   * (`buildRequest`).
+   *
+   * The pair being left takes the value USE-CANDIDATE counts as (1), so a
+   * consent check of it sent during the switch never outbids the new pair.
+   * @see tests/ice/failover-renomination.test.ts "a controlled peer that follows USE-CANDIDATE only to a higher-priority pair (Pion) moves to the backup and back with the agent (the selection $cause)"
+   * @see tests/ice/failover-renomination.test.ts "consent checks of the old pair sent while the failover nomination is in flight carry a smaller NOMINATION value"
+   */
+  private renominateForFailover() {
+    if (this.usesRenomination()) return;
+    this.renominatesAfterFailover = true;
+    if (this.nominated) {
+      this.nominated.nomination = this.selection.nextNominationValue();
+    }
   }
 
   /**
@@ -3883,6 +3944,7 @@ export class Connection implements IceConnection {
     this.checkList.push(pair);
     this.sortCheckList();
     this.wakeIncomingCheckWaits();
+    this.probeRelayPairs([pair]);
     this.nomination.pairAdded(pair, best);
     // A pair that may replace the selection is checked after it too.
     const selected = this.nominated;
@@ -4207,7 +4269,7 @@ export class Connection implements IceConnection {
     if (this.iceLite || this.remoteIsLite || this.state === "closed") {
       return false;
     }
-    if (this.options.renomination && this.remoteRenomination) return true;
+    if (this.negotiatedRenomination()) return true;
     return this.options.nomination !== "regular";
   }
 
@@ -4290,11 +4352,7 @@ export class Connection implements IceConnection {
       thresholds: () => this.failoverThresholds,
       movesSelectionUp: () => this.iceControlling && this.replacesSelection(),
       ping: (pair, signal) => this.pingBackup(pair, signal),
-      validated: (pair) => {
-        pair.updateState(CandidatePairState.SUCCEEDED);
-        if (pair.remoteNominated && !this.iceControlling) pair.nominated = true;
-        this.checkComplete(pair);
-      },
+      validated: (pair) => this.validateBackup(pair),
       dropped: (pair) => {
         if (pair !== this.nominated) {
           pair.updateState(CandidatePairState.FAILED);
@@ -4315,8 +4373,8 @@ export class Connection implements IceConnection {
 
   /**
    * Failover (controlling): the selected pair stopped answering, so nominate
-   * the best writable backup (`FailoverMonitor.target`), with USE-CANDIDATE
-   * (semi-aggressive) or the next NOMINATION value (renomination). Its
+   * the best writable backup (`FailoverMonitor.target`) with the next
+   * NOMINATION value (see `renominateForFailover`). Its
    * success moves the selection (`replacesSelectedPair`). A controlled agent
    * only follows the peer's nominations.
    *
@@ -4361,6 +4419,7 @@ export class Connection implements IceConnection {
       selected: this.nominated?.toJSON(),
       reason: "unwritable",
     });
+    this.renominateForFailover();
     this.switchNomination = { pair: target, reason: "failover" };
     this.selection.nominate(target);
   }
@@ -4500,7 +4559,18 @@ export class Connection implements IceConnection {
    * selection moves to it), a single transmission with the consent response
    * timeout. Resolves true when it was answered from the pair's address.
    */
-  private async pingBackup(pair: CandidatePair, signal: AbortSignal) {
+  private async pingBackup(
+    pair: CandidatePair,
+    signal: AbortSignal,
+    options: TransactionRequestOptions = {
+      retransmissions: 0,
+      responseTimeout:
+        pair.rtt === undefined
+          ? BACKUP_UNKNOWN_RTT_RESPONSE_TIMEOUT
+          : consentResponseTimeoutMs(pair.rtt),
+      integrityAlgorithm: this.options.messageIntegrity,
+    },
+  ) {
     const { iceControlling } = this;
     const request = this.buildRequest({
       nominate: false,
@@ -4510,19 +4580,15 @@ export class Connection implements IceConnection {
       localCandidate: pair.localCandidate,
     });
     pair.requestsSent++;
+    const { retransmissionsSent } = pair;
     const startedAt = performance.now();
     try {
       const [, addr] = await pair.protocol.request(
         request,
         pair.remoteAddr,
         ...this.integrityRequestArgs(this.remotePassword, {
-          retransmissions: 0,
-          responseTimeout:
-            pair.rtt === undefined
-              ? BACKUP_UNKNOWN_RTT_RESPONSE_TIMEOUT
-              : consentResponseTimeoutMs(pair.rtt),
+          ...options,
           signal: AbortSignal.any([this.remoteChecks.signal, signal]),
-          integrityAlgorithm: this.options.messageIntegrity,
         }),
       );
       if (
@@ -4533,8 +4599,10 @@ export class Connection implements IceConnection {
         return false;
       }
       pair.responsesReceived++;
-      const rtt = (performance.now() - startedAt) / 1000;
-      pair.recordRoundTrip(rtt);
+      // The answer to a request sent again does not tell which copy it answers.
+      if (pair.retransmissionsSent === retransmissionsSent) {
+        pair.recordRoundTrip((performance.now() - startedAt) / 1000);
+      }
       return true;
     } catch (error) {
       // 487: repair the role conflict as a check does (RFC 8445 §7.2.5.1).
@@ -4547,6 +4615,90 @@ export class Connection implements IceConnection {
       }
       return false;
     }
+  }
+
+  /** A pair checked outside the checklist answered: it is valid now. */
+  private validateBackup(pair: CandidatePair) {
+    pair.updateState(CandidatePairState.SUCCEEDED);
+    if (pair.remoteNominated && !this.iceControlling) pair.nominated = true;
+    this.checkComplete(pair);
+  }
+
+  /**
+   * Controlled agent, after the selection: check once each of `pairs` that is
+   * on a TURN relay, outranks the selection and was never checked (one
+   * transaction, resent as an ordinary check), paced by Ta. The controlling
+   * peer moves the selection, but its checks pass a relay only from an address the agent sent to (a TURN
+   * permission, RFC 8656 §9), and a peer that was not told the candidate
+   * learns the relay only from a check. The backup checks (`FailoverMonitor`)
+   * try one pair per socket at a time, so the peer's unreachable host
+   * candidates, which rank first, would keep both agents off a late relay.
+   * Test: tests/ice/turn-late-relay.test.ts "$role, $dead unreachable host candidates of the peer: both agents move to the UDP relay"
+   * @see tests/pbt/lateRelay/lateRelayProperty.test.ts "both agents move to a late UDP relay whatever unreachable candidates the peer signals"
+   */
+  private probeRelayPairs(pairs: readonly CandidatePair[]) {
+    if (this.iceControlling || this.iceLite || !this.nominated) return;
+    for (const pair of pairs) {
+      if (this.awaitsProbe(pair)) this.relayProbes.add(pair);
+    }
+    // Not at once: a pair added for a check of the peer gets a triggered check.
+    if (this.relayProbes.size > 0) {
+      this.relayProbeTimer ??= setTimeout(() => this.sendRelayProbe(), 0);
+    }
+  }
+
+  /** See `probeRelayPairs`. */
+  private awaitsProbe(pair: CandidatePair) {
+    return (
+      pair.localCandidate.type === "relay" &&
+      pair.requestsSent === 0 &&
+      !!this.nominated &&
+      this.outranks(pair, this.nominated) &&
+      this.replacesWith(pair) &&
+      this.checkList.includes(pair)
+    );
+  }
+
+  private sendRelayProbe() {
+    this.relayProbeTimer = undefined;
+    if (this.iceControlling || !this.nominated) {
+      this.relayProbes.clear();
+      return;
+    }
+    for (const pair of this.relayProbes) {
+      this.relayProbes.delete(pair);
+      // Checked meanwhile (a backup check, a triggered check).
+      if (!this.awaitsProbe(pair)) continue;
+      this.relayProbeTimer = setTimeout(
+        () => this.sendRelayProbe(),
+        RELAY_PROBE_INTERVAL_MS,
+      );
+      void this.probeRelayPair(pair);
+      return;
+    }
+  }
+
+  private async probeRelayPair(pair: CandidatePair) {
+    const answered = await this.pingBackup(
+      pair,
+      this.remoteChecks.signal,
+      this.nominationRequestOptions(pair),
+    );
+    if (
+      answered &&
+      !this.iceControlling &&
+      this.checkList.includes(pair) &&
+      pair.state !== CandidatePairState.SUCCEEDED
+    ) {
+      this.validateBackup(pair);
+    }
+  }
+
+  /** Drop the checks `probeRelayPairs` has not sent yet (a restart, close). */
+  private clearRelayProbes() {
+    if (this.relayProbeTimer !== undefined) clearTimeout(this.relayProbeTimer);
+    this.relayProbeTimer = undefined;
+    this.relayProbes.clear();
   }
 
   /**
@@ -4590,7 +4742,14 @@ export class Connection implements IceConnection {
 
   /** A connectivity check from this agent (`buildCheckRequest`). */
   private buildRequest(params: Omit<CheckRequestParams, "tieBreaker">) {
-    return buildCheckRequest({ ...params, tieBreaker: this.tieBreaker });
+    return buildCheckRequest({
+      ...params,
+      // Without negotiated renomination the peer may not know NOMINATION.
+      nominate:
+        params.nominate ||
+        (params.nomination !== undefined && !this.negotiatedRenomination()),
+      tieBreaker: this.tieBreaker,
+    });
   }
 
   private pruneTcpConnections(selectedPair: CandidatePair) {
@@ -4640,6 +4799,9 @@ export class Connection implements IceConnection {
     });
   }
 }
+
+/** Ta (ms): the spacing of the checks of `probeRelayPairs`. */
+const RELAY_PROBE_INTERVAL_MS = 20;
 
 /** Replaced remote ufrags remembered to recognise their late checks. */
 const RETIRED_REMOTE_USERNAMES_MAX = 4;
