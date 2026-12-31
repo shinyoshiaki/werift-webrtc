@@ -4,7 +4,7 @@ import { createHmac } from "crypto";
 
 import { CipherAesCtr } from "../cipher/ctr";
 import { CipherAesGcm } from "../cipher/gcm";
-import type { SrtpAesProvider } from "../cipher/provider";
+import type { SrtpAesProvider, SrtpKeyHandle } from "../cipher/provider";
 import {
   ProtectionProfileAeadAes128Gcm,
   ProtectionProfileAes128CmHmacSha1_80,
@@ -21,11 +21,23 @@ export class Context {
   srtpSessionKey: Buffer;
   srtpSessionSalt: Buffer;
   srtpSessionAuthTag: Buffer;
+  /**
+   * An HMAC-SHA1 object keyed with `srtpSessionAuthTag`, created with the
+   * context. Kept for compatibility; authentication tags no longer use it.
+   * @deprecated Use {@link Context.generateSrtpAuthTag}.
+   */
   srtpSessionAuth: ReturnType<typeof createHmac>;
+  private srtpAuthKeySource?: Buffer;
+  private srtpAuthKeyHandle?: SrtpKeyHandle;
   srtcpSSRCStates: { [ssrc: number]: SrtcpSSRCState } = {};
   srtcpSessionKey: Buffer;
   srtcpSessionSalt: Buffer;
   srtcpSessionAuthTag: Buffer;
+  /**
+   * An HMAC-SHA1 object keyed with `srtcpSessionAuthTag`, created with the
+   * context. Kept for compatibility; authentication tags no longer use it.
+   * @deprecated SRTCP authentication tags are computed by the cipher.
+   */
   srtcpSessionAuth: ReturnType<typeof createHmac>;
 
   cipher: CipherAesCtr | CipherAesGcm;
@@ -214,8 +226,14 @@ export class Context {
 
   /**
    * Advances the highest accepted index (ROC, s_l) only when the packet is
-   * newer than it. Older packets, duplicates and packets whose ROC was clamped
-   * leave the state unchanged.
+   * newer than it. Older packets and duplicates leave the state unchanged.
+   *
+   * A packet whose ROC was clamped to 0 is newer: no cycle precedes ROC=0, so
+   * it is more than half a cycle ahead in the first one (on receive, the
+   * authentication covers the ROC and proves it). Without advancing, the next
+   * wrap would be estimated as ROC=0 again: a receiver would reject everything
+   * from there on, and a sender would use the same indexes (IVs) twice.
+   * libsrtp advances here too.
    */
   commitPacketIndex(
     sequenceNumber: number,
@@ -231,8 +249,7 @@ export class Context {
     const delta =
       packetIndex(rolloverCounter, sequenceNumber) -
       packetIndex(s.rolloverCounter, s.lastSequenceNumber);
-    // A newer packet is at most half a cycle ahead of the highest index.
-    if (delta > 0 && delta <= HalfSequenceNumberCycle) {
+    if (delta > 0) {
       s.rolloverCounter = rolloverCounter;
       s.lastSequenceNumber = sequenceNumber;
     }
@@ -250,15 +267,19 @@ export class Context {
   }
 
   generateSrtpAuthTag(buf: Buffer, roc: number) {
-    this.srtpSessionAuth = createHmac("sha1", this.srtpSessionAuthTag);
+    if (
+      this.srtpAuthKeyHandle === undefined ||
+      this.srtpAuthKeySource !== this.srtpSessionAuthTag
+    ) {
+      // Import first: if importKey throws, the cache still describes the
+      // previous key and the next call retries the new one.
+      const handle = this.aes.importKey(this.srtpSessionAuthTag);
+      this.srtpAuthKeySource = this.srtpSessionAuthTag;
+      this.srtpAuthKeyHandle = handle;
+    }
     const rocRaw = Buffer.alloc(4);
     rocRaw.writeUInt32BE(roc);
-
-    return this.srtpSessionAuth
-      .update(buf)
-      .update(rocRaw)
-      .digest()
-      .slice(0, 10);
+    return this.aes.hmacSha1(this.srtpAuthKeyHandle, buf, rocRaw).slice(0, 10);
   }
 
   index(ssrc: number) {

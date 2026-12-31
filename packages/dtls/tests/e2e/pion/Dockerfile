@@ -1,7 +1,8 @@
 # pion/dtls DTLS 1.2 server interop for werift's dual-stack client (raw UDP).
 # Build context: repository root (see run-docker.sh). The pion/dtls versions
 # are pinned in server/go.mod / go.sum.
-FROM golang:1.24-bookworm AS pion
+# The Go version must satisfy the `go` directive of server/go.mod.
+FROM golang:1.25-bookworm AS pion
 
 ENV GOFLAGS=-mod=readonly
 WORKDIR /src

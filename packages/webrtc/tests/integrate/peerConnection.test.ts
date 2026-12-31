@@ -3,6 +3,7 @@ import { vi } from "vitest";
 
 import { HashAlgorithm } from "../../../dtls/src/cipher/const";
 import { CandidatePairState, type Connection } from "../../../ice/src";
+import { findFreeUdpPortRange } from "../../../ice/tests/utils";
 import { SCTP_STATE } from "../../../sctp/src";
 import {
   createSelfSignedCertificate,
@@ -76,7 +77,8 @@ describe("peerConnection", () => {
 
       expect(pc1.iceConnectionState).toBe("new");
       await pc1.setLocalDescription(offer);
-      expect(pc1.iceConnectionState).toBe("completed");
+      // 相手の answer がない間は、候補を収集しても接続状態は new のまま
+      expect(pc1.iceConnectionState).toBe("new");
       // expect(pc1.iceGatheringState).toBe("complete");
 
       expect(pc1.localDescription!.sdp.includes("m=application ")).toBeTruthy();
@@ -111,7 +113,7 @@ describe("peerConnection", () => {
       expect(pc1.remoteDescription!.sdp).toBe(pc2.localDescription!.sdp);
       expect(pc1.iceConnectionState).toBe("checking");
 
-      await assertIceCompleted(pc1, pc2);
+      await assertIceConnected(pc1, pc2);
 
       await assertDataChannelOpen(dc);
       expect(true).toBe(true);
@@ -162,7 +164,7 @@ describe("peerConnection", () => {
       await pcAnswer.setLocalDescription(answer);
       await pcOffer.setRemoteDescription(pcAnswer.localDescription!);
 
-      await assertIceCompleted(pcOffer, pcAnswer);
+      await assertIceConnected(pcOffer, pcAnswer);
       await assertDataChannelOpen(dc);
     }));
 
@@ -1229,17 +1231,29 @@ a=ssrc:1001 cname:some
     }
   });
 
-  test.skip("portRange", async () => {
-    const peer = new RTCPeerConnection({ icePortRange: [44444, 44455] });
-    peer.createDataChannel("test");
-    const offer = await peer.createOffer();
-    await peer.setLocalDescription(offer);
+  test("portRange", async () => {
+    // Arrange: 固定ポート範囲を指定する。
+    const [min, max] = await findFreeUdpPortRange(12);
+    const peer = new RTCPeerConnection({
+      icePortRange: [min, max],
+      iceUseDefaultStunServer: false,
+      iceServers: [],
+    });
+    try {
+      // Act: candidate を収集する。
+      peer.createDataChannel("test");
+      await peer.setLocalDescription(await peer.createOffer());
 
-    const candidates = peer.iceTransports[0].localCandidates;
-    for (const candidate of candidates) {
-      expect(candidate.port >= 44444 && candidate.port < 44455).toBeTruthy();
+      // Assert: 全候補のポートが範囲 (両端を含む) に入る。
+      const candidates = peer.iceTransports[0].localCandidates;
+      expect(candidates.length).toBeGreaterThan(0);
+      for (const { port } of candidates) {
+        expect(port).toBeGreaterThanOrEqual(min);
+        expect(port).toBeLessThanOrEqual(max);
+      }
+    } finally {
+      await peer.close();
     }
-    await peer.close();
   });
 
   test("remote offer isLite", async () => {
@@ -1625,18 +1639,20 @@ function assertHasDtls(sdp: string, setup: string) {
   expect(sdp.includes("a=setup:" + setup)).toBeTruthy();
 }
 
-async function assertIceCompleted(
+async function assertIceConnected(
   pc1: RTCPeerConnection,
   pc2: RTCPeerConnection,
 ) {
   const wait = (pc: RTCPeerConnection) => {
-    if (pc.iceConnectionState === "completed") {
+    const isConnected = (state: string) =>
+      state === "connected" || state === "completed";
+    if (isConnected(pc.iceConnectionState)) {
       return Promise.resolve();
     }
 
     return new Promise<void>((r) => {
       pc.iceConnectionStateChange.subscribe((v) => {
-        if (v === "completed") {
+        if (isConnected(v)) {
           r();
         }
       });

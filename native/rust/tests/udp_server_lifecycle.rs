@@ -3,39 +3,31 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
-
 use common::UdpClient;
 use werift::{UdpTurnServer, UdpTurnServerAddresses};
-
-/// Waits for the number of threads: one that was joined stays listed until the
-/// kernel has removed it.
-fn wait_for_threads(expected: usize) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while entries("/proc/self/task") != expected && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(entries("/proc/self/task"), expected);
-}
 
 fn entries(dir: &str) -> usize {
     std::fs::read_dir(dir).unwrap().count()
 }
 
 #[test]
-fn repeated_start_and_stop_leave_no_thread_or_socket() {
+fn repeated_start_and_stop_leave_one_worker_and_no_socket() {
     // Arrange
     let addresses = UdpTurnServerAddresses {
         listen: "127.0.0.1:0".parse().unwrap(),
         relay_ip: "127.0.0.1".parse().unwrap(),
         external_relay_ip: None,
     };
+    // Arrange: 1 回目で作られるワーカーは残るので、その後の数を基準にする
+    let before = entries("/proc/self/task");
+    drop(UdpTurnServer::start(&common::config(), addresses, None).unwrap());
     let threads = entries("/proc/self/task");
     let descriptors = entries("/proc/self/fd");
+    assert_eq!(threads, before + 1);
     for round in 0..100 {
         // Act: relay が開いたまま、または通信の途中で止める
         let server = UdpTurnServer::start(&common::config(), addresses, None).unwrap();
-        wait_for_threads(threads + 1);
+        assert_eq!(entries("/proc/self/task"), threads);
         let client = UdpClient::new(server.local_address());
         if round % 2 == 0 {
             client.allocate();
@@ -53,7 +45,7 @@ fn repeated_start_and_stop_leave_no_thread_or_socket() {
         drop(server);
         std::net::UdpSocket::bind(address).unwrap();
     }
-    // Assert: thread と descriptor の数が元に戻る
-    wait_for_threads(threads);
+    // Assert: thread と descriptor の数は、1 回目の後から増えない
+    assert_eq!(entries("/proc/self/task"), threads);
     assert_eq!(entries("/proc/self/fd"), descriptors);
 }

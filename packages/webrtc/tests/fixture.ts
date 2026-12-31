@@ -426,8 +426,8 @@ export const preparedIceTransportPair = async () => {
 
   gatherer2.localCandidates.forEach(transport1.addRemoteCandidate);
   gatherer1.localCandidates.forEach(transport2.addRemoteCandidate);
-  expect(transport1.state).toBe("completed");
-  expect(transport2.state).toBe("completed");
+  expect(transport1.state).toBe("new");
+  expect(transport2.state).toBe("new");
 
   transport1.setRemoteParams(gatherer2.localParameters);
   transport2.setRemoteParams(gatherer1.localParameters);
@@ -892,11 +892,12 @@ export function recordCloseOrder(pc: RTCPeerConnection) {
   const dtls = pc.sctp!.transport;
   const { order: dtlsOrder } = recordSentDtlsAlerts(dtls);
   const order: ("sctp-abort" | "alert" | "ice-close")[] = [];
-  const sctp = pc.sctp!.sctp;
-  const abort = sctp.abort.bind(sctp);
-  sctp.abort = async () => {
+  // stop() has the association queue the ABORT, which is sent at once.
+  const { association } = pc.sctp!.sctp as any;
+  const abort = association.abort.bind(association);
+  association.abort = () => {
     order.push("sctp-abort");
-    return abort();
+    abort();
   };
   const push = dtlsOrder.push.bind(dtlsOrder);
   dtlsOrder.push = (...items) => {

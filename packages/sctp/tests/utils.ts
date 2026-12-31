@@ -5,9 +5,15 @@ import { expect, type Mock, vi } from "vitest";
 
 import { runInNewContext } from "vm";
 
-import { SCTP, SCTP_STATE, SCTPSendPermissionRevokedError } from "../src";
+import {
+  SCTP,
+  SCTP_STATE,
+  SCTPSendPermissionRevokedError,
+  type SctpSendResult,
+} from "../src";
 import {
   type Chunk,
+  CookieAckChunk,
   CookieEchoChunk,
   DataChunk,
   ForwardTsnChunk,
@@ -19,12 +25,21 @@ import {
   serializePacket,
 } from "../src/chunk";
 import { FifoQueue } from "../src/imports/common";
+import { crc32c } from "../src/imports/commonSansIo";
 import {
   OutgoingSSNResetRequestParam,
   ReconfigResponseParam,
   reconfigResult,
 } from "../src/param";
+import {
+  type SctpEvent as AssociationEvent,
+  SctpAssociation,
+  SctpPacketKind,
+} from "../src/sctp";
 import type { Transport } from "../src/transport";
+import { internalsOf } from "./internals";
+
+export { internalsOf };
 
 export function load(name: string) {
   return readFileSync("./tests/data/" + name);
@@ -77,6 +92,74 @@ export function createControlledTransport() {
 }
 
 /**
+ * Arrange: transport that records every packet (and shows it to `onPacket`
+ * at the moment it is handed over) and can hold the sends made while
+ * `hold()` is on until `release()`, so a test can interleave SACK, T3,
+ * lifetime expiry and close with a pending lower-layer send.
+ */
+export function createHoldableTransport(onPacket?: (packet: Buffer) => void) {
+  const sent: Buffer[] = [];
+  let holding = false;
+  let held: (() => void)[] = [];
+  const transport: Transport = {
+    send: (data: Buffer) => {
+      sent.push(data);
+      onPacket?.(data);
+      if (!holding) return Promise.resolve();
+      return new Promise<void>((resolve) => held.push(resolve));
+    },
+    close: () => {},
+  };
+  return {
+    transport,
+    sent,
+    /** Keep the sends made from now on pending until `release()`. */
+    hold: () => {
+      holding = true;
+    },
+    /** Complete every held send and stop holding. */
+    release: () => {
+      holding = false;
+      const pending = held;
+      held = [];
+      for (const resolve of pending) resolve();
+    },
+    /** Number of sends currently held. */
+    heldCount: () => held.length,
+  };
+}
+
+/**
+ * Arrange: a copy of `data` in an ArrayBuffer of its own (as a DTLS record
+ * decrypted by `decipher.update` is), so it can be transferred; Node's
+ * pooled small Buffers cannot.
+ */
+export function inDedicatedArrayBuffer(data: Buffer): Buffer {
+  const own = Buffer.from(new ArrayBuffer(data.length));
+  data.copy(own);
+  return own;
+}
+
+/**
+ * Act: transfers (detaches) the ArrayBuffer under `data`, with
+ * structuredClone or the given `transfer` (e.g. MessagePort.postMessage).
+ * Returns whether it was transferred; a Buffer from Node's pool is refused.
+ */
+export function detachArrayBuffer(
+  data: Buffer,
+  transfer: (buffer: ArrayBuffer) => void = (buffer) => {
+    structuredClone(buffer, { transfer: [buffer] });
+  },
+): boolean {
+  try {
+    transfer(data.buffer as ArrayBuffer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Arrange: deliver an INIT_ACK (with state cookie) to an initiator in
  * COOKIE_WAIT. `params` are added to it (e.g. the PR-SCTP announcement).
  */
@@ -95,18 +178,11 @@ export async function receiveInitAck(
   const packet = serializePacket(
     5001,
     5000,
-    (sctp as unknown as { localVerificationTag: number }).localVerificationTag,
+    internalsOf(sctp).localVerificationTag,
     ack,
   );
-  await (
-    sctp as unknown as { handleData: (data: Buffer) => Promise<void> }
-  ).handleData(packet);
+  await internalsOf(sctp).handleData(packet);
 }
-
-type SctpInternals = {
-  localVerificationTag: number;
-  handleData: (data: Buffer) => Promise<void>;
-};
 
 /**
  * Arrange: drive a responder through INIT so it issues a state cookie.
@@ -122,9 +198,7 @@ export async function receiveInitAndTakeCookie(
   init.outboundStreams = 65535;
   init.inboundStreams = 65535;
   init.initialTsn = 1;
-  await (sctp as unknown as SctpInternals).handleData(
-    serializePacket(5001, 5000, 0, init),
-  );
+  await internalsOf(sctp).handleData(serializePacket(5001, 5000, 0, init));
   const initAck = parsePacket(sent[sent.length - 1])[3][0] as InitAckChunk;
   return initAck.params.find(([type]) => type === 0x0007)![1];
 }
@@ -154,14 +228,24 @@ export async function receiveInitTagged(
   init.inboundStreams = 65535;
   init.initialTsn = initialTsn;
   init.params.push(...params);
-  await (sctp as unknown as SctpInternals).handleData(
-    serializePacket(5001, 5000, tag, init),
+  await internalsOf(sctp).handleData(serializePacket(5001, 5000, tag, init));
+}
+
+/** Act: the initiator in COOKIE_ECHOED receives the peer's COOKIE ACK. */
+export async function receiveCookieAck(sctp: SCTP) {
+  await internalsOf(sctp).handleData(
+    serializePacket(
+      5001,
+      5000,
+      internalsOf(sctp).localVerificationTag,
+      new CookieAckChunk(),
+    ),
   );
 }
 
 /** Arrange: the verification tag `sctp` puts in its INIT / INIT_ACK. */
 export function localVerificationTagOf(sctp: SCTP) {
-  return (sctp as unknown as SctpInternals).localVerificationTag;
+  return internalsOf(sctp).localVerificationTag;
 }
 
 /** Assert helper: [verification tag, first chunk type] of each sent packet. */
@@ -176,15 +260,25 @@ export function sentTagsAndTypes(sent: Buffer[]) {
 export async function receiveCookieEcho(sctp: SCTP, cookie: Buffer) {
   const echo = new CookieEchoChunk();
   echo.body = cookie;
-  const internals = sctp as unknown as SctpInternals;
+  const internals = internalsOf(sctp);
   await internals.handleData(
     serializePacket(5001, 5000, internals.localVerificationTag, echo),
   );
 }
 
-/** Arrange: chunk types carried by the packets a transport has sent. */
+/**
+ * Arrange: one entry per packet a transport has sent, the type of its first
+ * chunk. Handshake chunks (INIT, INIT_ACK, COOKIE_ECHO, COOKIE_ACK) always
+ * lead their packet, so this is the packet sequence of a handshake; use
+ * `sentPacketChunkTypes` to see what else a packet bundles.
+ */
 export function sentChunkTypes(sent: Buffer[]) {
   return sent.map((packet) => parsePacket(packet)[3][0].type);
+}
+
+/** Arrange: the chunk types of every packet a transport has sent, per packet. */
+export function sentPacketChunkTypes(sent: Buffer[]) {
+  return sent.map((packet) => parsePacket(packet)[3].map((c) => c.type));
 }
 
 /** Builds the queue type SCTP keeps sent / outbound DATA chunks in. */
@@ -424,9 +518,18 @@ export const createSctpEndpointPair = ({
   roles: ["client" | "server", "client" | "server"];
   ignoredBySecond?: number[];
 }) => {
+  /** Every packet either endpoint sent, in send order, as its chunk types. */
+  const packets: { from: "first" | "second"; types: number[] }[] = [];
   const transports = createMemoryTransportPair({
-    dropClient: (buf) =>
-      packetChunkTypes(buf).some((type) => ignoredBySecond.includes(type)),
+    dropClient: (buf) => {
+      const types = packetChunkTypes(buf);
+      packets.push({ from: "first", types });
+      return types.some((type) => ignoredBySecond.includes(type));
+    },
+    dropServer: (buf) => {
+      packets.push({ from: "second", types: packetChunkTypes(buf) });
+      return false;
+    },
   });
   const create = (role: "client" | "server", transport: MemoryTransport) =>
     role === "client" ? SCTP.client(transport) : SCTP.server(transport);
@@ -441,7 +544,7 @@ export const createSctpEndpointPair = ({
     transports.client.close();
     transports.server.close();
   };
-  return { first, second, connected, stop };
+  return { first, second, connected, stop, packets };
 };
 
 /** Arrange: chunk types an old werift initiator ignores. */
@@ -457,7 +560,9 @@ export const LEGACY_INITIATOR_IGNORED = [InitChunk.type, CookieEchoChunk.type];
 export const createLossyEndpointPair = (
   roles: ["client" | "server", "client" | "server"],
 ) => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+  });
   const control = {
     dropIf: undefined as (() => boolean) | undefined,
     wire: [] as { tag: number; chunks: Chunk[] }[],
@@ -510,7 +615,7 @@ export const createMockSctp = ({ established = false } = {}) => {
   const sctp = SCTP.client(transport, 5000);
   sctp.setRemotePort(5001);
   if (established) {
-    (sctp as any).associationState = SCTP_STATE.ESTABLISHED;
+    internalsOf(sctp).associationState = SCTP_STATE.ESTABLISHED;
     // As after a handshake with a peer that announced PR-SCTP (as werift and
     // browsers do); a test of a peer without it sets this back to false.
     sctp.remotePartialReliability = true;
@@ -524,7 +629,7 @@ export const createMockSctp = ({ established = false } = {}) => {
  */
 export const createZeroWindowMockSctp = () => {
   const mock = createMockSctp({ established: true });
-  (mock.sctp as any).peerAdvertisedRwnd = 0;
+  internalsOf(mock.sctp).peerAdvertisedRwnd = 0;
   return mock;
 };
 
@@ -537,8 +642,8 @@ export const settle = async (times = 5) => {
 
 /** Act: fires the T3-rtx timer of a mock SCTP immediately and lets the transmit settle. */
 export const fireT3 = async (sctp: SCTP) => {
-  (sctp as any).timer3Cancel();
-  (sctp as any).timer3Expired();
+  internalsOf(sctp).timer3Cancel();
+  internalsOf(sctp).timer3Expired();
   await settle();
 };
 
@@ -587,19 +692,20 @@ export const buildSack = (
 };
 
 export const receiveSack = (sctp: SCTP, sack: SackChunk): Promise<void> =>
-  (sctp as any).receiveSackChunk(sack);
+  internalsOf(sctp).receiveSackChunk(sack);
 
 /** TSN preceding `tsn` with uint32 wrap-around. */
 export const tsnBefore = (tsn: number) => (tsn + 0xffffffff) % 0x100000000;
 
 export const outboundQueueOf = (sctp: SCTP): FifoQueue<DataChunk> =>
-  (sctp as any).outboundQueue;
+  internalsOf(sctp).outboundQueue;
 
 export const sentQueueOf = (sctp: SCTP): DataChunk[] => [
-  ...(sctp as any).sentQueue,
+  ...internalsOf(sctp).sentQueue,
 ];
 
-export const flightSizeOf = (sctp: SCTP): number => (sctp as any).flightSize;
+export const flightSizeOf = (sctp: SCTP): number =>
+  internalsOf(sctp).flightSize;
 
 /**
  * flightSize must equal the bookSize sum of in-flight chunks in sentQueue,
@@ -621,9 +727,9 @@ export const expectFlightSizeInvariant = (sctp: SCTP) => {
 /** Cancels timers and stops the SCTP so no open handle is left. */
 export const disposeMockSctp = async (sctp: SCTP) => {
   // Unblock a transport held by holdTransport() so stop() can send ABORT.
-  (sctp as any).transport.send.mockImplementation?.(async () => {});
-  (sctp as any).timer3Cancel();
-  (sctp as any).heartbeatCancel();
+  internalsOf(sctp).transport.send.mockImplementation?.(async () => {});
+  internalsOf(sctp).timer3Cancel();
+  internalsOf(sctp).heartbeatCancel();
   await sctp.stop();
 };
 
@@ -677,7 +783,9 @@ export const createLossyPrSctpPair = async () => {
     dropClient: recorder.drop,
     dropServer: serverRecorder.drop,
   });
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+  });
 
   const stop = async () => {
     vi.useRealTimers();
@@ -693,7 +801,9 @@ export const PAST_T3_MS = 3_100;
 /** Act: advance fake time past T3-rtx and let the deliveries it triggers run. */
 export const advancePastT3 = async () => {
   await vi.advanceTimersByTimeAsync(PAST_T3_MS);
-  await flushImmediates();
+  // Enough turns for a 20 kB message with slow start: a round trip takes
+  // three (delivery, the SACK at the end of the turn, its delivery).
+  await flushImmediates(60);
 };
 
 /** DATA chunks a drop recorder saw, in send order (including dropped ones). */
@@ -784,7 +894,7 @@ export const flushImmediates = async (rounds = 10) => {
  * waiting for retransmission. Returns a description of the first violation.
  */
 export const findFlightSizeViolation = (sctp: SCTP) => {
-  const sender = sctp as any;
+  const sender = internalsOf(sctp);
   const sentQueue: DataChunk[] = [...sender.sentQueue];
   const inFlight = sentQueue.filter((c) => c.inFlight);
   const bytes = inFlight.reduce((acc, c) => acc + c.bookSize, 0);
@@ -812,7 +922,7 @@ export const dataChunkWireSize = (payloadLength: number) =>
  * Returns the violations found so far and the counts of the marks.
  */
 export const observeCongestionControl = (sctp: SCTP) => {
-  const sender = sctp as any;
+  const sender = internalsOf(sctp);
   const violations: string[] = [];
   const fastRetransmits = new Map<DataChunk, number>();
   const t3Rounds = new Map<DataChunk, number>();
@@ -843,11 +953,14 @@ export const observeCongestionControl = (sctp: SCTP) => {
     }
     t3();
   };
-  const send = sender.sendChunk.bind(sender);
-  sender.sendChunk = (chunk: Chunk) => {
-    if (chunk instanceof DataChunk && chunk.sentCount === 1) {
+  // Observed where the sender decides to send a chunk (it counts it in
+  // flight), not at the transport: chunks of one transmission are bundled
+  // and handed to the transport together after all of them were decided.
+  const increase = sender.flightSizeIncrease.bind(sender);
+  sender.flightSizeIncrease = (chunk: DataChunk) => {
+    if (chunk.sentCount === 0 && !chunk.inFlight) {
       counts.newData++;
-      // The chunk is already counted in flight: the others were below cwnd.
+      // The chunk is not counted in flight yet: the others must be below cwnd.
       const others = ([...sender.sentQueue] as DataChunk[])
         .filter((c) => c.inFlight && c !== chunk)
         .reduce((sum, c) => sum + dataChunkWireSize(c.userData.length), 0);
@@ -857,7 +970,7 @@ export const observeCongestionControl = (sctp: SCTP) => {
         );
       }
     }
-    return send(chunk);
+    return increase(chunk);
   };
   return { violations, counts };
 };
@@ -918,6 +1031,14 @@ export const createResetRequestChunk = ({
   const chunk = new ReconfigChunk();
   chunk.params.push([param.type, param.bytes]);
   return chunk;
+};
+
+/** Builds a SACK without gaps. */
+export const createSackChunk = (cumulativeTsn: number) => {
+  const sack = new SackChunk(0, undefined);
+  sack.cumulativeTsn = cumulativeTsn;
+  sack.advertisedRwnd = 1024 * 1024;
+  return sack;
 };
 
 /** Builds a RE-CONFIG chunk carrying one Re-configuration Response. */
@@ -988,7 +1109,7 @@ export const createEstablishedMockSctp = ({
   };
   const sctp = SCTP.client(transport, 5000);
   sctp.setRemotePort(5001);
-  const internal = sctp as any;
+  const internal = internalsOf(sctp);
   internal.associationState = SCTP_STATE.ESTABLISHED;
   internal.lastReceivedTsn = lastReceivedTsn;
   sctp.reconfigResponseSeq = reconfigResponseSeq;
@@ -1020,3 +1141,169 @@ export const createEstablishedMockSctp = ({
       ),
   };
 };
+
+/**
+ * The `serializePacket` of before the single-allocation rewrite, kept as the
+ * oracle of its byte output: a common header, the checksum over the packet
+ * with a zero checksum field, then the header, checksum and chunk again.
+ */
+export function legacySerializePacket(
+  sourcePort: number,
+  destinationPort: number,
+  verificationTag: number,
+  chunk: Chunk,
+) {
+  const header = Buffer.alloc(8);
+  header.writeUInt16BE(sourcePort, 0);
+  header.writeUInt16BE(destinationPort, 2);
+  header.writeUInt32BE(verificationTag, 4);
+  const body = chunk.bytes;
+  const checksum = crc32c(Buffer.concat([header, Buffer.alloc(4), body]));
+  const checkSumBuf = Buffer.alloc(4);
+  checkSumBuf.writeUInt32LE(checksum, 0);
+  return Buffer.concat([header, checkSumBuf, body]);
+}
+
+/**
+ * The legacy `Chunk.bytes` (header, body, one zero byte per padding byte),
+ * so tests can tell the single-allocation chunk encoders produce the same
+ * bytes.
+ */
+export function legacyChunkBytes(type: number, flags: number, body: Buffer) {
+  const header = Buffer.alloc(4);
+  header.writeUInt8(type, 0);
+  header.writeUInt8(flags, 1);
+  header.writeUInt16BE(body.length + 4, 2);
+  const pad = (4 - (body.length % 4)) % 4;
+  return Buffer.concat([header, body, Buffer.alloc(pad)]);
+}
+
+/**
+ * Arrange: an ESTABLISHED client SCTP (peer cumulative TSN 100, PR-SCTP on)
+ * on a controlled transport, for looking at what each sent packet bundles.
+ * `inject` delivers chunks from the peer, one packet each, through the
+ * regular receive path.
+ */
+export const createBundlingSctp = ({ mtu }: { mtu?: number } = {}) => {
+  const control = createControlledTransport();
+  const sctp = SCTP.client(control.transport, 5000, { mtu });
+  sctp.setRemotePort(5001);
+  const internal = internalsOf(sctp);
+  internal.associationState = SCTP_STATE.ESTABLISHED;
+  internal.lastReceivedTsn = 100;
+  sctp.remotePartialReliability = true;
+  const inject = async (chunk: Chunk) => {
+    await internal.handleData(
+      serializePacket(5001, 5000, internal.localVerificationTag, chunk),
+    );
+  };
+  /** The chunks of every packet sent from index `from` on. */
+  const packets = (from = 0) =>
+    control.sent.slice(from).map((packet) => parsePacket(packet)[3]);
+  const dispose = async () => {
+    control.release();
+    internal.timer3Cancel();
+    internal.timerReconfigCancel();
+    internal.heartbeatCancel();
+    await sctp.stop();
+  };
+  /**
+   * Act: send() several messages in the same tick (as a DataChannel burst),
+   * each `[size, options]`, and record each result as it settles.
+   */
+  const sendMessages = (messages: [number, Parameters<SCTP["send"]>[3]?][]) => {
+    const results: (SctpSendResult | undefined)[] = messages.map(
+      () => undefined,
+    );
+    const done = messages.map(([size, options], index) =>
+      sctp
+        .send(1, 53, Buffer.alloc(size, index + 1), options)
+        .then((result) => {
+          results[index] = result;
+        }),
+    );
+    return { results, done: Promise.all(done) };
+  };
+  /** Payload lengths of every DATA chunk sent, in sending order. */
+  const sentDataLengths = () =>
+    packets()
+      .flat()
+      .filter((chunk): chunk is DataChunk => chunk instanceof DataChunk)
+      .map((chunk) => chunk.userData.length);
+  return {
+    sctp,
+    internal,
+    control,
+    inject,
+    packets,
+    sendMessages,
+    sentDataLengths,
+    dispose,
+  };
+};
+
+/** Arrange: two associations on one hand-driven clock, without any I/O. */
+export function createAssociationPair() {
+  const clock = { now: 1_000 };
+  const create = (isServer: boolean) => {
+    const association = new SctpAssociation({
+      isServer,
+      now: () => clock.now,
+      monotonicNow: () => clock.now,
+    });
+    association.setRemotePort(5000);
+    return {
+      association,
+      events: [] as AssociationEvent[],
+      packets: [] as Buffer[],
+    };
+  };
+  const client = create(false);
+  const server = create(true);
+  type End = typeof client;
+
+  /** Takes every output of `end`, keeping the events and packets. */
+  const drain = (end: End) => {
+    for (;;) {
+      const event = end.association.pollEvent();
+      if (event) {
+        end.events.push(event);
+        continue;
+      }
+      const packet = end.association.pollPacket();
+      if (!packet) {
+        if (end.association.hasEvent) continue;
+        return;
+      }
+      if (end.association.polledPacketKind === SctpPacketKind.transmission) {
+        end.association.packetSent();
+      }
+      end.packets.push(packet);
+    }
+  };
+  const receive = (end: End, packet: Buffer) => {
+    let rest = end.association.receive(packet);
+    while (rest) rest = end.association.resumeReceive(rest);
+    drain(end);
+  };
+  /** Delivers both ways, and the SACKs owed, until nothing is on its way. */
+  const carry = () => {
+    for (let turn = 0; turn < 100; turn++) {
+      for (const [from, to] of [
+        [client, server],
+        [server, client],
+      ]) {
+        drain(from);
+        for (const packet of from.packets.splice(0)) receive(to, packet);
+        from.association.handleTurnEnd();
+        drain(from);
+      }
+    }
+  };
+  const connect = () => {
+    server.association.start(5000);
+    client.association.start(5000);
+    carry();
+  };
+  return { clock, client, server, drain, receive, carry, connect };
+}

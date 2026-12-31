@@ -5,10 +5,24 @@ import {
   resolveTurnTransport,
 } from "../src";
 import type { RTCIceServer } from "../src/peerConnection";
-import { ntpTime, ntpTimeToEpochMs } from "../src/utils";
+import { milliTime, ntpTime, ntpTimeToEpochMs } from "../src/utils";
 import { ntpDiffMs, rfc3550Ntp } from "./fixture";
 
 describe("utils", () => {
+  test("milliTime はシステム時刻の補正で動かない", () => {
+    // Arrange
+    const before = milliTime();
+    const date = vi.spyOn(Date, "now").mockReturnValue(before - 3_600_000);
+
+    // Act: システム時刻が 1 時間戻った後に読む
+    const after = milliTime();
+    date.mockRestore();
+
+    // Assert: 経過時間だけ進む
+    expect(after - before).toBeGreaterThanOrEqual(0);
+    expect(after - before).toBeLessThan(60_000);
+  });
+
   describe("ntpTime (RFC 3550)", () => {
     test("小数部は秒の 2^32 分率で符号化される", () => {
       // Arrange: Unix epoch + 1.5 秒 (小数部はちょうど 0.5)

@@ -12,7 +12,7 @@ extern "C" {
 #endif
 
 /* Compare with werift_schema_hash() before any other call. */
-#define WERIFT_SCHEMA_HASH "1519efaf0f26626b"
+#define WERIFT_SCHEMA_HASH "0811a8698fcd96a3"
 
 /* Result codes of the calls that return a double (>= 0: number of queued outputs). */
 #define WERIFT_RESULT_FAILED (-1)
@@ -20,6 +20,17 @@ extern "C" {
 #define WERIFT_RESULT_INVALID_ARGUMENT (-3)
 
 #define WERIFT_HOST_CRYPTO_OPERATION_AES128ECB 1
+
+#define WERIFT_SCTP_RESET_DIRECTION_OUTGOING 1
+#define WERIFT_SCTP_RESET_DIRECTION_INCOMING 2
+
+#define WERIFT_SCTP_SEND_RESULT_SENT 1
+#define WERIFT_SCTP_SEND_RESULT_ABANDONED 2
+#define WERIFT_SCTP_SEND_RESULT_DISCARDED 3
+
+#define WERIFT_SCTP_STATE_CONNECTING 1
+#define WERIFT_SCTP_STATE_CONNECTED 2
+#define WERIFT_SCTP_STATE_CLOSED 3
 
 #define WERIFT_SRTP_STATUS_OK 0
 #define WERIFT_SRTP_STATUS_FAILED 1
@@ -40,6 +51,13 @@ extern "C" {
 #define WERIFT_TURN_IGNORE_REASON_UNKNOWN_RELAY 7
 #define WERIFT_TURN_IGNORE_REASON_UNSUPPORTED_INDICATION 8
 #define WERIFT_TURN_IGNORE_REASON_UNSUPPORTED_METHOD 9
+
+#define WERIFT_SCTP_OUTPUT_ERROR 1
+#define WERIFT_SCTP_OUTPUT_PACKET 2
+#define WERIFT_SCTP_OUTPUT_MESSAGE 3
+#define WERIFT_SCTP_OUTPUT_STATE 4
+#define WERIFT_SCTP_OUTPUT_SEND_RESULT 5
+#define WERIFT_SCTP_OUTPUT_STREAM_RESET 6
 
 #define WERIFT_TURN_INPUT_CLIENT_DATA 1
 #define WERIFT_TURN_INPUT_CLIENT_CLOSED 2
@@ -63,6 +81,8 @@ void werift_init(void);
 void werift_sink(werift_sink_fn fn, void *ctx);
 /* Releases the memory of every string / bytes result returned so far. */
 void werift_reset(void);
+
+/* werift_sctp_*: Only in the archive built with --with-sctp (Rust: feature sctp). It costs the other slices time and every ended thread memory: docs/design/sans-io-followup-plan.md 8.2. */
 
 /* Registers a host callback by name. fn takes ctx first; it must not call the library. */
 /* hostCrypto: Runs a HostCryptoOperation and keeps its result for hostCryptoRead. Returns the length of the result, or -1 on failure.
@@ -133,6 +153,36 @@ void werift_srtp_plan_unprotect_rtcp(double id, const uint8_t *packet, int64_t p
 
 /* Accepts an SRTCP packet that was authenticated and decrypted by its plan. Returns an SrtpStatus. */
 double werift_srtp_commit_unprotect_rtcp(double id, uint32_t ssrc, double index);
+
+/* Creates an SCTP association from an encoded SctpConfig. Returns its ID, or 0 on failure (see werift_last_error). */
+double werift_sctp_new(const uint8_t *config, int64_t config_len);
+
+/* Starts the association: the client sends INIT, the server waits for it. Returns 0 or a negative WERIFT_RESULT_* code, as the other inputs do. */
+double werift_sctp_start(double id, double now_ms, uint32_t remote_port);
+
+/* An SCTP packet from the peer. A malformed one is dropped with an error output and WERIFT_RESULT_FAILED. */
+double werift_sctp_packet(double id, double now_ms, const uint8_t *packet, int64_t packet_len);
+
+/* Queues a message. Returns the ID (from 1) its sendResult output will carry, or a negative WERIFT_RESULT_* code. A negative lifetime_ms or max_retransmits is no limit; they apply only to a peer that supports PR-SCTP. A message queued before the association is connected is sent once it is. Empty data sends nothing: its sendResult is sent at once and the peer receives nothing. */
+double werift_sctp_send(double id, double now_ms, uint32_t stream_id, uint32_t ppid, bool ordered, double lifetime_ms, double max_retransmits, const uint8_t *data, int64_t data_len);
+
+/* Resets outgoing streams (RFC 6525): their IDs as big-endian u16, one after another. A message queued on such a stream before the peer agreed waits until then and arrives after the reset. */
+double werift_sctp_reset_streams(double id, double now_ms, const uint8_t *stream_ids, int64_t stream_ids_len);
+
+/* Does what is due at now_ms (see werift_sctp_poll_timeout). */
+double werift_sctp_timer(double id, double now_ms);
+
+/* Takes the next output (an encoded SctpOutput); empty when there is none. A packet is built when it is taken, from the state at that moment, so call this until it is empty after every input, and act on an output before taking the next. */
+void werift_sctp_poll_output(double id, const uint8_t **out, int64_t *out_len);
+
+/* Time (same clock as now_ms) at which to call werift_sctp_timer, or a negative value when no timer is needed. A time that has passed means a SACK is owed: pass the packets that are already there first. */
+double werift_sctp_poll_timeout(double id);
+
+/* Ends the association at once: an ABORT for the peer, a closed state, and discarded for every send that waits. */
+double werift_sctp_abort(double id, double now_ms);
+
+/* Drops the association without telling the peer. An unknown ID is ignored. */
+void werift_sctp_free(double id);
 
 #ifdef __cplusplus
 }

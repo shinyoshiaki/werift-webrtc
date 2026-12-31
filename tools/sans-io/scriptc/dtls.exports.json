@@ -366,6 +366,14 @@
     "returns": "bool"
   },
   {
+    "export": "dtls12ClientHelloForCookie",
+    "symbol": "werift_dtls_dtls12_client_hello_for_cookie",
+    "params": [
+      "bytes"
+    ],
+    "returns": "bytes"
+  },
+  {
     "export": "dtls13AddressCookieGroup",
     "symbol": "werift_dtls_dtls13_address_cookie_group",
     "params": [

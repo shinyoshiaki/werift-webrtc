@@ -13,6 +13,7 @@ import type { RTCStats } from "./media/stats";
 import { candidateCarrierOf } from "./negotiation/unsupportedMedia";
 import type { SctpTransportManager } from "./sctpManager";
 import type { BundlePolicy, MediaDescription, SessionDescription } from "./sdp";
+import type { SDPManager } from "./sdpManager";
 import {
   type DtlsKeys,
   type DtlsState,
@@ -48,6 +49,7 @@ export class SecureTransportManager {
   connectionState: ConnectionState = "new";
   iceConnectionState: RTCIceConnectionState = "new";
   iceGatheringState: IceGathererState = "new";
+  private iceGatheringStateHeld = false;
   certificate?: RTCCertificate;
   /**Generation of this peer connection's own certificate, shared by concurrent createOffer / createAnswer calls */
   private certificatePromise?: Promise<RTCCertificate>;
@@ -61,6 +63,7 @@ export class SecureTransportManager {
   private lastLocalCredentials?: { usernameFragment: string; password: string };
   private transceiverManager: TransceiverManager;
   private sctpManager: SctpTransportManager;
+  private sdpManager: SDPManager;
   private dtlsStateDisposers = new Map<RTCDtlsTransport, () => void>();
   /**
    * Every transport `createTransport` made that has not finished stopping
@@ -76,14 +79,17 @@ export class SecureTransportManager {
     config,
     transceiverManager,
     sctpManager,
+    sdpManager,
   }: {
     config: PeerConfig;
     transceiverManager: TransceiverManager;
     sctpManager: SctpTransportManager;
+    sdpManager: SDPManager;
   }) {
     this.config = config;
     this.transceiverManager = transceiverManager;
     this.sctpManager = sctpManager;
+    this.sdpManager = sdpManager;
 
     this.useConfiguredCertificate();
   }
@@ -163,6 +169,89 @@ export class SecureTransportManager {
       ...this.transceiverManager.getTransceivers().map((t) => t?.dtlsTransport),
       this.sctpManager.sctpTransport?.dtlsTransport,
     ]);
+  }
+
+  /**
+   * The checks of `transport` never started, and the session in force
+   * (`SDPManager.answerInForce`) accepted no m-line on it: every one is
+   * rejected, or no answer has it yet (the application only added the
+   * transceiver / DataChannel, the offer is unanswered or was rolled back).
+   * It is kept for a later negotiation but connects nothing now, so no check
+   * starts on it, and it must not hold `iceConnectionState` at "checking"
+   * unless a pending local description uses it (`isProposedLocally`).
+   *
+   * A transceiver that is only `stopping` still counts: the answer accepts
+   * its m-line (inactive), and the peer connects it. So does a transport
+   * whose ICE restarted ("new" again): the session is still on it.
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a rejected m=application does not hold back connected ($bundlePolicy, BUNDLE line: $bundle)"
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a transceiver stopped before the answer still connects ($bundlePolicy, $kinds, stops $stops)"
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "what the answerer adds outside the offer does not hold back connected ($bundlePolicy, $adds)"
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a restarted transport of the session still counts as checking"
+   * @internal
+   */
+  isIdle(transport: RTCDtlsTransport) {
+    if (transport.iceTransport.state !== "new") return false;
+    const answer = this.sdpManager.answerInForce;
+    if (!answer) return true;
+    const accepted = (mid?: string | null, mLineIndex?: number) =>
+      answer.media.some(
+        (media, index) =>
+          media.port !== 0 &&
+          (media.rtp.muxId ? media.rtp.muxId === mid : mLineIndex === index),
+      );
+    const sctp = this.sctpManager.sctpTransport;
+    if (
+      sctp?.dtlsTransport === transport &&
+      accepted(sctp.mid, sctp.mLineIndex)
+    ) {
+      return false;
+    }
+    return !this.transceiverManager
+      .getTransceivers()
+      .some(
+        (t) =>
+          t.dtlsTransport === transport &&
+          !t.stopped &&
+          !t.pendingRejection &&
+          accepted(t.mid, t.mLineIndex),
+      );
+  }
+
+  /**
+   * A pending local description put an accepted m-line on `transport`: W3C
+   * assigns the transport when that description is applied (webrtc-pc 4.4.1.4,
+   * for an offer too), so it counts in `iceConnectionState` until a pending
+   * remote pranswer rejects the m-line or a rollback takes the proposal back.
+   * Its checks still start with the answer (`isIdle`).
+   * Test: tests/transport/iceConnectionStateNegotiation.test.ts "a re-offer that adds a transport counts it as checking until it is rolled back after its %s"
+   */
+  private isProposedLocally(transport: RTCDtlsTransport) {
+    const { pendingLocalDescription, pendingRemoteDescription } =
+      this.sdpManager;
+    const rejected = (mid: string) =>
+      pendingRemoteDescription?.type === "pranswer" &&
+      pendingRemoteDescription.media.some(
+        (media) => media.rtp.muxId === mid && media.port === 0,
+      );
+    const proposed = (mid?: string | null) =>
+      !!mid &&
+      !rejected(mid) &&
+      !!pendingLocalDescription?.media.some(
+        (media) => media.rtp.muxId === mid && media.port !== 0,
+      );
+    const sctp = this.sctpManager.sctpTransport;
+    return (
+      (sctp?.dtlsTransport === transport && proposed(sctp.mid)) ||
+      this.transceiverManager
+        .getTransceivers()
+        .some(
+          (t) =>
+            t.dtlsTransport === transport &&
+            !t.stopped &&
+            !t.pendingRejection &&
+            proposed(t.mid),
+        )
+    );
   }
 
   get iceTransports() {
@@ -287,6 +376,7 @@ export class SecureTransportManager {
       useDefaultStunServer: this.config.iceUseDefaultStunServer,
       forceTurn: this.config.iceTransportPolicy === "relay",
       portRange: this.config.icePortRange,
+      wildcardStunSocket: this.config.iceWildcardStunSocket,
       udpRecvBufferSize: this.config.iceUdpRecvBufferSize,
       udpSendBufferSize: this.config.iceUdpSendBufferSize,
       interfaceAddresses: this.config.iceInterfaceAddresses,
@@ -809,7 +899,24 @@ export class SecureTransportManager {
   }
 
   // https://w3c.github.io/webrtc-pc/#dom-rtcicegatheringstate
+  /**
+   * Run `replaceTransports` without updating `iceGatheringState`, then update
+   * it once: a transport that stops ends its gathering while m-lines still
+   * use it, so the states in between describe no gathering of the connection.
+   * @internal
+   */
+  async holdIceGatheringState(replaceTransports: () => Promise<void>) {
+    this.iceGatheringStateHeld = true;
+    try {
+      await replaceTransports();
+    } finally {
+      this.iceGatheringStateHeld = false;
+      this.updateIceGatheringState();
+    }
+  }
+
   private updateIceGatheringState() {
+    if (this.iceGatheringStateHeld) return;
     const all = this.iceTransports;
 
     function allMatch(...state: IceGathererState[]) {
@@ -861,7 +968,15 @@ export class SecureTransportManager {
 
   // https://w3c.github.io/webrtc-pc/#dom-rtciceconnectionstate
   updateIceConnectionState() {
-    const all = this.iceTransports;
+    const session = this.dtlsTransports.filter(
+      (transport) => !this.isIdle(transport),
+    );
+    const all = this.dtlsTransports
+      .filter(
+        (transport) =>
+          session.includes(transport) || this.isProposedLocally(transport),
+      )
+      .map((transport) => transport.iceTransport);
     let newState: RTCIceConnectionState;
 
     function allMatch(...state: RTCIceConnectionState[]) {
@@ -911,14 +1026,17 @@ export class SecureTransportManager {
     ) {
       this.setConnectionState("disconnected");
     } else if (
-      (newState === "connected" || newState === "completed") &&
       this.connectionState === "disconnected" &&
       // W3C: connected once every ICE transport is connected / completed /
       // closed and every DTLS transport connected / closed (ICE recovered
-      // from `disconnected`, e.g. a failover without an ICE restart).
-      this.dtlsTransports.every(
-        (transport) =>
-          transport.state === "connected" || transport.state === "closed",
+      // from `disconnected`, e.g. a failover without an ICE restart). A
+      // transport only a pending description added does not hold it back.
+      ["connected", "completed", "checking"].includes(newState) &&
+      session.some(({ iceTransport }) => iceTransport.state !== "closed") &&
+      session.every(
+        ({ state, iceTransport }) =>
+          ["connected", "completed", "closed"].includes(iceTransport.state) &&
+          ["connected", "closed"].includes(state),
       )
     ) {
       this.setConnectionState("connected");

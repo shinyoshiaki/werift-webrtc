@@ -135,11 +135,28 @@ impl TurnServer {
     /// Handles a batch: [`TurnInput`] encodings back to back. Stops at the
     /// first undecodable or invalid input; `out` keeps the outputs before it.
     pub fn handle_batch(&mut self, now_ms: f64, inputs: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
+        let mut unlimited = usize::MAX;
+        self.handle_some(now_ms, inputs, &mut unlimited, out).map(drop)
+    }
+
+    /// The first inputs of a batch, at most `budget`, which it lowers. Returns
+    /// their encoded length: the batch goes on from there.
+    pub(crate) fn handle_some(
+        &mut self,
+        now_ms: f64,
+        inputs: &[u8],
+        budget: &mut usize,
+        out: &mut Vec<u8>,
+    ) -> Result<usize, Error> {
         let mut reader = Reader::new(inputs);
-        while let Some(input) = TurnInput::read(&mut reader)? {
+        while *budget > 0 {
+            let Some(input) = TurnInput::read(&mut reader)? else {
+                break;
+            };
             self.handle(now_ms, &input, out)?;
+            *budget -= 1;
         }
-        Ok(())
+        Ok(inputs.len() - reader.remaining())
     }
 
     /// Runs the work that is due at `now_ms`.

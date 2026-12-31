@@ -126,7 +126,7 @@ Packet-driven live state like [learnedTrackSsrcs](#learnedtrackssrcs): a negotia
 
 > `readonly` **receiveLastSRTimestamp**: `object` = `{}`
 
-seconds
+Epoch seconds of the monotonic clock ([getStatsTimestamp](../functions/getStatsTimestamp.md)).
 
 #### Index Signature
 

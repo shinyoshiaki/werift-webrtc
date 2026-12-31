@@ -39,6 +39,10 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts",
       prefix: "WERIFT_DTLS_HVR",
     },
+    externalCookie: {
+      file: "tests/pbt/externalCookie/externalCookieProperty.test.ts",
+      prefix: "WERIFT_DTLS_EXTERNAL_COOKIE",
+    },
     keyShare: {
       file: "tests/pbt/keyShare/keyShareProperty.test.ts",
       prefix: "WERIFT_DTLS_KEY_SHARE",
@@ -67,6 +71,10 @@ const config: DeepSearchConfig = {
     recordSequence: {
       file: "tests/pbt/recordSequence/recordSequenceProperty.test.ts",
       prefix: "WERIFT_DTLS_RECORD_SEQUENCE",
+    },
+    keyCache: {
+      file: "tests/pbt/keyCache/keyCacheProperty.test.ts",
+      prefix: "WERIFT_DTLS_KEY_CACHE",
     },
     reassembler: {
       file: "tests/pbt/reassembler/reassemblerProperty.test.ts",

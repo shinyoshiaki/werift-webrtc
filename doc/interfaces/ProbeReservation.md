@@ -20,4 +20,5 @@ Reservation taken **before** the async send (pin `CurrentCluster`).
 
 > **nextSendTimeMs**: `number`
 
-Next allowed send time (MinusInfinity → send immediately).
+Next allowed send time on the `milliTime()` clock (MinusInfinity →
+send immediately).

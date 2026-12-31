@@ -1,12 +1,19 @@
-// Builds the werift_native archive (native/entry.mts) with the pinned scriptc.
+// Builds the werift_native archive (native/entry.mts, with the SCTP slice
+// native/entry.sctp.mts) with the pinned scriptc.
 //
 //   npm run native:build                                   host archive
+//   npm run native:build -- --with-sctp                    host archive with the SCTP slice
 //   npm run native:build -- --target aarch64-linux-android  Android (zig 0.15.2)
 //   npm run native:build -- --target aarch64-apple-ios      iOS (macOS only)
 //   npm run native:build -- --target aarch64-apple-ios-sim  iOS simulator (macOS only)
 //
-// Targets have their Rust names. Output: native/build/<target>/libwerift_native.a,
-// which native/rust/build.rs finds by the target cargo builds for.
+// Targets have their Rust names. Output: native/build/<target>/libwerift_native.a
+// (native/build/<target>/sctp/ with the SCTP slice), which native/rust/build.rs
+// finds by the target cargo builds for and the feature `sctp`.
+//
+// A slice in `optional_slices` of native/profile.json is left out unless it is
+// asked for: the slices share one runtime, and SCTP slows down the relay of
+// TURN packets although neither calls the other (plan 8.2).
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
@@ -15,8 +22,14 @@ import { fileURLToPath } from "node:url";
 import { runScriptc, SCRIPTC_VERSION } from "../sans-io/scriptc.mjs";
 import { loadModel, nativeDir } from "./schema.mjs";
 
-/** scriptc profile of the product facade. */
-export function scriptcProfile(model, entry) {
+/** scriptc profile of the product facade, with the `optional` slices named. */
+export function scriptcProfile(model, entry, optional = []) {
+  const left = [...model.optionalSlices]
+    .filter(([name]) => !optional.includes(name))
+    .map(([, { prefix }]) => prefix);
+  const exports = model.exports.filter(
+    ({ symbol }) => !left.some((prefix) => symbol.startsWith(prefix)),
+  );
   const p = model.prefix;
   const profile = {
     profile_format: 1,
@@ -31,7 +44,7 @@ export function scriptcProfile(model, entry) {
       // One independent instance per thread: every driver thread owns its own.
       instance_per_thread: true,
     },
-    exports: model.exports.map(({ export: name, symbol, params, returns }) => ({
+    exports: exports.map(({ export: name, symbol, params, returns }) => ({
       export: name,
       symbol,
       params: params.map(({ type }) => type),
@@ -56,14 +69,17 @@ function assertKnown(target) {
 }
 
 export function parseBuildArgs(argv) {
-  const at = argv.indexOf("--target");
-  if (at < 0 && argv.length === 0) return { target: "host" };
-  const target = argv[at + 1];
-  if (at !== 0 || argv.length !== 2) {
-    throw new Error("usage: native:build [-- --target <Rust target>]");
+  const rest = argv.filter((arg) => arg !== "--with-sctp");
+  const sctp = rest.length < argv.length;
+  if (rest.length === 0) return { target: "host", sctp };
+  const [flag, target] = rest;
+  if (flag !== "--target" || rest.length !== 2) {
+    throw new Error(
+      "usage: native:build [-- [--target <Rust target>] [--with-sctp]]",
+    );
   }
   assertKnown(target);
-  return { target };
+  return { target, sctp };
 }
 
 /**
@@ -86,8 +102,11 @@ export const CROSS_TARGETS = {
 };
 
 /** Where the archive for `target` is written; build.rs looks in the same place. */
-export const archivePath = (target) =>
-  path.join(nativeDir, "build", target, "libwerift_native.a");
+export const archivePath = (target, { sctp = false } = {}) =>
+  path.join(
+    ...[nativeDir, "build", target, ...(sctp ? ["sctp"] : [])],
+    "libwerift_native.a",
+  );
 
 /** Installs the runtime pack of `target` below native/build and returns the scriptc environment. */
 function crossEnvironment(target) {
@@ -108,16 +127,18 @@ function crossEnvironment(target) {
 }
 
 /** Builds the archive for `target` and returns its path. */
-export async function buildArchive(target = "host") {
+export async function buildArchive(target = "host", { sctp = false } = {}) {
   assertKnown(target);
-  const archive = archivePath(target);
+  const archive = archivePath(target, { sctp });
   const outDir = path.dirname(archive);
   mkdirSync(outDir, { recursive: true });
   const profileFile = path.join(outDir, "werift_native.profile.json");
-  writeFileSync(
-    profileFile,
-    `${JSON.stringify(scriptcProfile(loadModel(), path.join(nativeDir, "entry.mts")), null, 2)}\n`,
+  const profile = scriptcProfile(
+    loadModel(),
+    path.join(nativeDir, sctp ? "entry.sctp.mts" : "entry.mts"),
+    sctp ? ["sctp"] : [],
   );
+  writeFileSync(profileFile, `${JSON.stringify(profile, null, 2)}\n`);
   const result = await runScriptc(
     ["build", "--lib", "--profile", profileFile, "-o", archive],
     target === "host" ? {} : crossEnvironment(target),
@@ -139,8 +160,8 @@ if (
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   try {
-    const { target } = parseBuildArgs(process.argv.slice(2));
-    const archive = await buildArchive(target);
+    const { target, sctp } = parseBuildArgs(process.argv.slice(2));
+    const archive = await buildArchive(target, { sctp });
     console.log(`native:build: ${path.relative(process.cwd(), archive)}`);
   } catch (error) {
     console.error(`native:build: ${error.message}`);

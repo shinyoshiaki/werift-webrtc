@@ -25,7 +25,7 @@ import {
 } from "./nomination/regularNomination";
 import { type CheckAttempt, PairCheck } from "./pairCheck";
 import type { MessageIntegrityMode } from "./stun/const";
-import type { Message } from "./stun/message";
+import type { Message, StunIntegrityKey } from "./stun/message";
 import { StunOverTurnProtocol } from "./turn/protocol";
 import type { Protocol, TransactionRequestOptions } from "./types/model";
 
@@ -70,6 +70,11 @@ export type ProvisionalGeneration = {
 /** What the agent supplies to its `ProvisionalChecklist`. */
 export type ProvisionalHost = {
   closed: () => boolean;
+  /**
+   * The prepared integrity key of `password` (the agent's `StunKeyCache`),
+   * passed as `preparedIntegrityKey` next to the password bytes.
+   */
+  integrityKey?: (password: string) => StunIntegrityKey;
   iceLite: () => boolean;
   iceControlling: () => boolean;
   remoteIsLite: () => boolean;
@@ -157,7 +162,7 @@ export class ProvisionalChecklist {
    */
   end() {
     if (this.generation) {
-      this.generation.checks.abort();
+      this.generation.checks.abort("ended");
       this.generation.nomination.reset();
     }
     this.generation = undefined;
@@ -259,7 +264,7 @@ export class ProvisionalChecklist {
     generation.remoteCandidatesEndRequested = false;
     generation.resolutions.clear();
     generation.revision++;
-    generation.checks.abort();
+    generation.checks.abort("ended");
     generation.checks = new AbortController();
     generation.pairs = [];
     generation.nominated = undefined;
@@ -466,6 +471,7 @@ export class ProvisionalChecklist {
     const outcome = await new PairCheck({
       pair,
       integrityKey: Buffer.from(remotePassword, "utf8"),
+      preparedIntegrityKey: this.host.integrityKey?.(remotePassword),
       signal: generation.checks.signal,
       build,
       integrityAlgorithm: this.host.messageIntegrity(),
@@ -616,6 +622,9 @@ export class ProvisionalChecklist {
         pair.remoteAddr,
         Buffer.from(generation.remotePassword!, "utf8"),
         {
+          preparedIntegrityKey: this.host.integrityKey?.(
+            generation.remotePassword!,
+          ),
           ...this.host.nominationRequestOptions(pair, generation.pairs),
           // end() / a replacement pranswer stops it with the checks.
           signal: AbortSignal.any([signal, generation.checks.signal]),

@@ -27,6 +27,28 @@ export async function occupyUdpPort() {
   };
 }
 
+/** 127.0.0.1 で連続して空いている `count` 個の UDP ポートの範囲を探す。 */
+export async function findLoopbackUdpPortRange(
+  count: number,
+): Promise<[number, number]> {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    // ephemeral port より下から選び、他の socket に取られにくくする。
+    const min = 12000 + Math.floor(Math.random() * 18000);
+    const opened = await Promise.allSettled(
+      Array.from({ length: count }, (_, i) =>
+        createLoopbackUdpTransport({ port: min + i }),
+      ),
+    );
+    for (const result of opened) {
+      if (result.status === "fulfilled") await result.value.close();
+    }
+    if (opened.every(({ status }) => status === "fulfilled")) {
+      return [min, min + count - 1];
+    }
+  }
+  throw new Error(`no free range of ${count} UDP ports`);
+}
+
 /**
  * Bun が ICMP port unreachable を受けたときに socket の error として出す
  * `recvmsg ECONNREFUSED` 相当のエラーを生成する。

@@ -3,7 +3,14 @@ import XCTest
 
 @testable import Werift
 
-private let loopback = TurnServerAddresses(listen: "127.0.0.1:0", relayIp: "127.0.0.1")
+/// Native threads for the servers of all tests.
+private let maxWorkers: UInt32 = 2
+
+/// Used by every test that starts a server, so the limit is set before the first one.
+private let loopback: TurnServerAddresses = {
+    try! configureWorkerPool(config: WorkerPoolConfig(maxWorkers: maxWorkers, maxReplacements: 0))
+    return TurnServerAddresses(listen: "127.0.0.1:0", relayIp: "127.0.0.1")
+}()
 
 #if os(Linux)
 private func address(of server: TurnServer) -> Address {
@@ -128,15 +135,32 @@ final class TurnServerTests: XCTestCase {
                 if case .success(let server) = await task.result { await server.stop() }
             }
         }
-        // Assert: thread と socket が残っていない
-        var after = leftovers()
-        // A joined thread stays listed until the kernel has removed it.
-        for _ in 0..<5000 where after.threads != 0 {
-            try await Task.sleep(nanoseconds: 1_000_000)
-            after = leftovers()
-        }
-        XCTAssertEqual(after.threads, 0)
+        // Assert: server と socket は残らず、thread は上限以下で使い回されている
+        let after = leftovers()
+        let stats = workerPoolStats()
+        XCTAssertEqual(stats.sessions, 0)
+        XCTAssertLessThanOrEqual(stats.created, maxWorkers)
+        XCTAssertEqual(after.threads, Int(stats.live))
         XCTAssertLessThanOrEqual(after.sockets, before.sockets)
+    }
+
+    func testServersShareTheConfiguredThreads() async throws {
+        // Arrange: 上限を超える数の server を動かす
+        var servers: [TurnServer] = []
+        for _ in 0..<5 {
+            servers.append(try await TurnServer.start(config: testConfig, addresses: loopback))
+        }
+        // Act / Assert: thread は上限までで、どの server も応答する
+        XCTAssertEqual(workerPoolStats().live, maxWorkers)
+        for server in servers {
+            XCTAssertEqual(try exchange(bindingRequest, with: server).prefix(2), [0x01, 0x01])
+        }
+        // Act / Assert: 使い始めた後の設定は、設定のエラーになる
+        XCTAssertThrowsError(try configureWorkerPool(config: WorkerPoolConfig(maxWorkers: 1, maxReplacements: 0))) {
+            guard case .InvalidConfig = $0 as? WeriftError else { return XCTFail("\($0)") }
+        }
+        for server in servers { await server.stop() }
+        XCTAssertEqual(workerPoolStats().sessions, 0)
     }
 }
 #endif

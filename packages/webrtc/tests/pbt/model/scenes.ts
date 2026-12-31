@@ -1,4 +1,4 @@
-import type { Scene } from "./generator";
+import type { Op, Scene } from "./generator";
 
 /**
  * Fixed scenes of the model property: the operation sequences of former
@@ -8,6 +8,56 @@ import type { Scene } from "./generator";
  * added m-line gets MID 2 and transceiver index 1.
  */
 export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
+  {
+    name: "a first offer applied after a rollback announces its candidates again",
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated",
+    ops: [
+      ["a", "offer"],
+      ["a", "rollback"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ],
+  },
+  ...(["max-compat", "disable"] as const).map((bundle) => ({
+    name: `a rejected m=application does not hold iceConnectionState back (bundlePolicy ${bundle})`,
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated" as const,
+    bundle,
+    ops: [
+      ["a", "offer"],
+      ["b", "rejectApplication"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ] as Op[],
+  })),
+  {
+    name: "what the answerer adds outside the offer does not hold iceConnectionState back",
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated",
+    bundle: "disable",
+    ops: [
+      ["a", "offer"],
+      ["b", "addSendonly", { kind: "video" }],
+      ["b", "answer"],
+      ["b", "offer"],
+      ["a", "answer"],
+    ],
+  },
+  {
+    name: "a re-offer that adds a transport, rolled back after its pranswer, leaves iceConnectionState connected",
+    ref: "2.1-T2; origin: gathering no longer moves the ICE state",
+    start: "unnegotiated",
+    bundle: "disable",
+    ops: [
+      ["a", "offer"],
+      ["b", "answer"],
+      ["a", "addSendonly", { kind: "video" }],
+      ["a", "offer"],
+      ["b", "pranswer"],
+      ["a", "rollback"],
+    ],
+  },
   {
     name: "an answer that kept only VP8 does not narrow the next offers of either peer",
     ref: "origin: issue 818 (RFC 8829 5.2.2): a later offer listed only the codecs the last answer kept",
@@ -497,6 +547,20 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
     ] as Scene["ops"],
   })),
   ...(["answer", "rollback"] as const).map((finish) => ({
+    name: `without BUNDLE a pranswer may give an m-line the SSRC another m-line uses, until ${finish}`,
+    ref: "RFC 3550 section 8 (an SSRC is unique per RTP session); origin: leak property (seed 1302): the route oracle read one route per SSRC",
+    start: "connected" as const,
+    pairing: "byKind" as const,
+    bundle: "disable" as const,
+    ops: [
+      ["a", "addRecvonly", { kind: "video" }],
+      ["a", "offer"],
+      ["b", "takeTrack", { kind: "video" }],
+      ["b", "wireReply", { type: "pranswer", mutation: "ssrcSwapped" }],
+      finish === "answer" ? ["b", "answer"] : ["a", "rollback"],
+    ] as Scene["ops"],
+  })),
+  ...(["answer", "rollback"] as const).map((finish) => ({
     name: `an SSRC learned for a first offer without a=ssrc survives a re-offer until ${finish} and a clean negotiation heals`,
     ref: "#356; RFC 9143 section 9.2 (packet-driven SSRC route of an m-line without a=ssrc)",
     start: "unnegotiated" as const,
@@ -901,4 +965,98 @@ export const MODEL_SCENES: (Scene & { name: string; ref: string })[] = [
       ["b", "answer"],
     ],
   },
+  {
+    name: "createOffer() repeated after a rejected m=application keeps one application m-line",
+    ref: "RFC 9429 5.2.2 (recycled m-line); the second offer appended another m=application and the DataChannel did not open (also in develop)",
+    start: "unnegotiated",
+    ops: [
+      ["a", "addTrack", { kind: "audio" }],
+      ["a", "offer"],
+      ["b", "rejectApplication"],
+      ["a", "createOnly"],
+      ["a", "createOnly"],
+      ["a", "offer"],
+      ["b", "answer"],
+    ],
+  },
+  {
+    name: "a direction set after an inactive answer changes no receive route until the next negotiation",
+    ref: "W3C webrtc-pc 5.4 direction; origin: model seed 7093 (shrunk): the invariant read the preference instead of the negotiated direction",
+    start: "connected",
+    simulcast: true,
+    ops: [
+      ["b", "direction", { index: 1, direction: "sendonly" }],
+      ["b", "offer"],
+      ["a", "answer"],
+      ["a", "direction", { index: 1, direction: "recvonly" }],
+    ],
+  },
+  {
+    name: "a receiving m-line keeps its negotiated route when direction changes before the answer",
+    ref: "W3C webrtc-pc 5.4 direction, RFC 9429 4.2.4",
+    start: "connected",
+    ops: [
+      ["a", "addRecvonly", { kind: "audio" }],
+      ["a", "offer"],
+      ["a", "direction", { index: 1, direction: "inactive" }],
+      ["b", "addTrackApi", { kind: "audio" }],
+      ["b", "answer"],
+    ],
+  },
+  {
+    name: "a re-offer without nack pli applies at once on an m-line that receives nothing yet",
+    ref: "2.4-T7b 5-7; origin: model / leak seed 1473 (shrunk): the invariant expected the PLI of a session in which the m-line only sends",
+    start: "connected",
+    simulcast: true,
+    ops: [
+      ["a", "direction", { index: 1, direction: "recvonly" }],
+      ["b", "wireOffer", { iceRestart: false, mutation: "noPli" }],
+      ["a", "answer"],
+      ["b", "offer"],
+      ["a", "answer"],
+    ],
+  },
+  {
+    name: "a pranswer without nack pli applies at once on an m-line that receives nothing yet",
+    ref: "2.4-T7b 5-7; origin: model seed 2091 of 67e87e125 (shrunk): the same invariant as seed 1473",
+    start: "unnegotiated",
+    simulcast: true,
+    asymmetric: true,
+    ops: [
+      ["a", "addTrack", { kind: "audio" }],
+      ["a", "offer", { iceRestart: false }],
+      ["b", "rejectApplication"],
+      ["a", "direction", { index: 1, direction: "sendrecv" }],
+      ["a", "splitOffer", { mid: "2" }],
+      ["b", "wireReply", { type: "pranswer", mutation: "noPli" }],
+      ["b", "answer"],
+    ],
+  },
+  ...(
+    [
+      ["stops at the answer", [["a", "answer"]]],
+      [
+        "is used again after a rollback",
+        [
+          ["a", "rollback"],
+          ["a", "offer"],
+          ["b", "answer"],
+        ],
+      ],
+    ] satisfies [string, Op[]][]
+  ).map(([outcome, ops]): Scene & { name: string; ref: string } => ({
+    name: `the transport of a transceiver added while a replaced offer was pending ${outcome}`,
+    ref: "2.9; origin: model seed 2235 (shrunk): the invariant took the transport the rollback returns to for an orphan",
+    start: "unnegotiated",
+    pairing: "byKind",
+    bundle: "disable",
+    ops: [
+      ["b", "offer", { iceRestart: false }],
+      ["b", "addTrack", { kind: "video" }],
+      ["b", "addSendonly", { kind: "video" }],
+      ["a", "addRecvonly", { kind: "video" }],
+      ["b", "replacementOffer", { iceRestart: false }],
+      ...ops,
+    ],
+  })),
 ];

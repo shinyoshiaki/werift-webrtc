@@ -92,7 +92,7 @@ export class SenderStatistics {
   /** A media packet left (counted in the SR). */
   recordMediaSent(headerBytes: number, payloadOctets: number) {
     this.headerBytesSent += headerBytes;
-    this.packetCount = uint32Add(this.packetCount, 1);
+    this.packetCount++;
     this.octetCount += payloadOctets;
   }
 
@@ -191,8 +191,9 @@ export class SenderStatistics {
       senderInfo: new RtcpSenderInfo({
         ntpTimestamp,
         rtpTimestamp,
-        packetCount: this.packetCount,
-        octetCount: this.octetCount,
+        // The wire fields wrap; `packetsSent` / `bytesSent` keep the full counts.
+        packetCount: this.packetCount % 0x1_0000_0000,
+        octetCount: this.octetCount % 0x1_0000_0000,
       }),
     });
   }

@@ -884,7 +884,18 @@ export class SDPManager {
         // current description, not the transport, records it.
         const rejected =
           m.port === 0 || this.currentRemoteDescription?.media[i]?.port === 0;
-        let placed = sctpTransport?.mid === mid;
+        // The new MID an earlier createOffer() reserved for this rejected
+        // position (JSEP 5.2.2): every later offer keeps it, applied or not.
+        // Test: tests/negotiation/applicationRecycling.test.ts "m=application の拒否後に createOffer() を繰り返しても、同じ位置と MID を 1 本だけ offer する (%i 回)"
+        const reserved =
+          rejected &&
+          sctpTransport?.mid != undefined &&
+          sctpTransport.mLineIndex === i &&
+          ![this.currentLocalDescription, this.currentRemoteDescription].some(
+            (d) =>
+              d?.media.some((media) => media.rtp.muxId === sctpTransport.mid),
+          );
+        let placed = sctpTransport?.mid === mid || reserved;
         if (sctpTransport && sctpTransport.mid == undefined) {
           // An unbound transport (createDataChannel) takes a rejected
           // position with a new MID, like a transceiver reusing a stopped
@@ -1120,6 +1131,22 @@ export class SDPManager {
       sctpTransport?.dtlsTransport,
       ...transceivers.map((t) => t.dtlsTransport),
     ].find((t): t is RTCDtlsTransport => !!t && t.state !== "closed");
+  }
+
+  /**
+   * The answer the running session follows: the committed one, or the
+   * pranswer of a first negotiation. A renegotiation's pranswer is not in
+   * force: the transports it adds start with the final answer.
+   * @internal
+   */
+  get answerInForce(): SessionDescription | undefined {
+    const answers = [
+      this.currentLocalDescription,
+      this.currentRemoteDescription,
+      this.pendingLocalDescription,
+      this.pendingRemoteDescription,
+    ];
+    return answers.find((d) => d?.type === "answer" || d?.type === "pranswer");
   }
 
   /**確定済み answer の BUNDLE tag (各 group の先頭 MID) */

@@ -65,7 +65,7 @@ describe("TwccFeedbackAdapter", () => {
     const adapter = new TwccFeedbackAdapter(60_000);
     adapter.onSent(twccSentInfo(32768, 100, 1_000));
 
-    // Act
+    // Act: 0 の送信確認を遅れて渡す
     adapter.onSent(twccSentInfo(0, 100, 900));
 
     // Assert: 0 は span の外なので残らず、16-bit 番号 0 の候補が 2 世代にならない
@@ -130,6 +130,198 @@ describe("TwccFeedbackAdapter", () => {
     expect(after.map((p) => p.extSeq)).toEqual([65536, 65537]);
     expect(late.map((p) => p.extSeq)).toEqual([65530]);
     expect(next.map((p) => p.extSeq)).toEqual([65538]);
+  });
+
+  test("未受信と報告済みの packet だけに correction を付け（fbPktCount が同じ合成 feedback）、reset で忘れる", () => {
+    // Arrange: 3 packet を送り、2 番を未受信と報告する
+    const adapter = new TwccFeedbackAdapter(10_000);
+    const send = () => {
+      for (let seq = 1; seq <= 3; seq++) {
+        adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+      }
+    };
+    const flags = (base: number, recvUs: (number | undefined)[]) =>
+      adapter
+        .onFeedback(wireTwccFeedback(base, recvUs), 1_100)
+        .map((p) => [p.extSeq, p.received, p.correction]);
+    send();
+    expect(flags(1, [1_010_000, undefined])).toEqual([
+      [1, true, false],
+      [2, false, false],
+    ]);
+
+    // Act / Assert: 2 番の再報告と訂正には付き、初めて報告する 3 番には付かない
+    expect(flags(2, [undefined])).toEqual([[2, false, true]]);
+    expect(flags(2, [1_020_000, 1_021_000])).toEqual([
+      [2, true, true],
+      [3, true, false],
+    ]);
+
+    // Act: 未受信と報告したあとに reset し、同じ番号を送り直す
+    adapter.reset();
+    send();
+    flags(1, [undefined, 1_010_000]);
+    adapter.reset();
+    send();
+
+    // Assert: 前の報告は残っていない
+    expect(flags(1, [1_010_000])).toEqual([[1, true, false]]);
+  });
+
+  test("未受信の報告が失われた訂正は、次の feedback が欠落なしに番号を飛ばしたときに訂正と分かる", () => {
+    // Arrange: 10 packet を送り、1〜2 番の報告だけが届く
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 10; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const receive = (base: number, length: number, count: number) => {
+      const recvUs = Array.from({ length }, (_, i) => 1_010_000 + i * 1_000);
+      const packets = adapter.onFeedback(
+        wireTwccFeedback(base, recvUs, count),
+        1_100,
+      );
+      const { gap, unconfirmed, previous } = adapter.order;
+      return { late: packets.map((p) => p.late), gap, unconfirmed, previous };
+    };
+    receive(1, 2, 0);
+
+    // Act / Assert: 3〜6 番の報告 (count 1) が失われ、4 番の訂正が先に届く。まだ判別できない
+    expect(receive(4, 1, 2)).toEqual({
+      late: [false],
+      gap: true,
+      unconfirmed: true,
+      previous: "regular",
+    });
+    // Act / Assert: 続く count 3 が 5〜6 番を飛ばすので、直前は訂正だった
+    expect(receive(7, 2, 3)).toEqual({
+      late: [false, false],
+      gap: true,
+      unconfirmed: true,
+      previous: "correction",
+    });
+    // Act / Assert: count 4 は隙間なく続くので、直前は通常の報告だった
+    expect(receive(9, 2, 4)).toEqual({
+      late: [false, false],
+      gap: false,
+      unconfirmed: false,
+      previous: "regular",
+    });
+    // Act / Assert: 遅れて届いた count 1 は順序外で、訂正ではない
+    const reordered = adapter.onFeedback(
+      wireTwccFeedback(3, [1_010_000], 1),
+      1_100,
+    );
+    expect(reordered).toMatchObject([
+      { extSeq: 3, late: true, correction: false },
+    ]);
+    expect(adapter.order.forward).toBe(false);
+  });
+
+  test("報告が欠けた区間の自分の packet を、訂正と分かった分を除いて一度ずつ順に返す", () => {
+    // Arrange: 10 packet のうち 5 番は別の sender のもの。1〜2 番の報告だけが届く
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 10; seq++) {
+      if (seq !== 5) adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const missing = (base: number, length: number, count: number) => {
+      const recvUs = Array.from({ length }, (_, i) => 1_010_000 + i * 1_000);
+      adapter.onFeedback(wireTwccFeedback(base, recvUs, count), 1_100);
+      return adapter.order.missing.map((sent) => sent.wideSeq);
+    };
+    expect(missing(1, 2, 0)).toEqual([]);
+
+    // Act / Assert: 3〜6 番の報告が失われ、4 番の訂正が届く。その手前だけが欠けている
+    expect(missing(4, 1, 2)).toEqual([3]);
+    // Act / Assert: 直前が訂正と分かり、受信済みの 4 番を除く全体が欠けている
+    expect(missing(7, 2, 3)).toEqual([3, 6]);
+    // Act / Assert: 続きの報告の前に欠けているものはない
+    expect(missing(9, 2, 4)).toEqual([]);
+  });
+
+  test("境界の損失を報告しない受信側では、feedback が失われた後も、番号の飛びを訂正と判定しない", () => {
+    // Arrange: count 1 が 3 番を飛ばし、報告しない受信側だと分かっている
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 20; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const receive = (base: number, count: number) => {
+      adapter.onFeedback(
+        wireTwccFeedback(base, [1_010_000, 1_011_000], count),
+        1_100,
+      );
+      const { missing, unconfirmed, previous } = adapter.order;
+      const seqs = missing.map((sent) => sent.wideSeq);
+      return { missing: seqs, unconfirmed, previous };
+    };
+    receive(1, 0);
+    receive(4, 1);
+
+    // Act / Assert: count 2 が失われた後の報告は、まだ確定しない
+    expect(receive(9, 3)).toEqual({
+      missing: [6, 7, 8],
+      unconfirmed: true,
+      previous: "regular",
+    });
+    // Act / Assert: 続く報告が 11 番を飛ばしても、直前は通常の報告で、連鎖もしない
+    for (const [base, count] of [
+      [12, 4],
+      [15, 5],
+    ] as const) {
+      expect(receive(base, count)).toEqual({
+        missing: [],
+        unconfirmed: false,
+        previous: "regular",
+      });
+    }
+  });
+
+  test("報告が隙間なく続いたまま fbPktCount が 0 に戻ったら、順序外ではなく数え直しとして扱う", () => {
+    // Arrange: 6 packet を送り、count 40 まで報告を受けている
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 6; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+    const receive = (base: number, count: number) =>
+      adapter.onFeedback(
+        wireTwccFeedback(base, [1_010_000, 1_011_000], count),
+        1_100,
+      );
+    receive(1, 40);
+
+    // Act: 続きの番号を count 0 と 1 で受ける
+    const orders = [3, 5].map((base, count) => {
+      receive(base, count);
+      return adapter.order;
+    });
+
+    // Assert: 2 通目には欠落も順序の乱れもない
+    expect(orders[1]).toMatchObject({ gap: false, unconfirmed: false });
+  });
+
+  test("feedback が失われていないのに番号を飛ばす受信側では、前の feedback を訂正と判定しない", () => {
+    // Arrange: 境界の損失を報告しない受信側 (各 feedback を受信した最小の番号から始める)
+    const adapter = new TwccFeedbackAdapter(10_000);
+    for (let seq = 1; seq <= 9; seq++) {
+      adapter.onSent(twccSentInfo(seq, 100, 1_000 + seq));
+    }
+
+    // Act: 3 と 6 を飛ばした feedback を、続いた count で受ける
+    const orders = [1, 4, 7].map((base, count) => {
+      adapter.onFeedback(
+        wireTwccFeedback(base, [1_010_000, 1_011_000], count),
+        1_100,
+      );
+      return adapter.order;
+    });
+
+    // Assert: 番号が飛んでも報告は連続しているため、計測を区切らない
+    for (const order of orders.slice(1)) {
+      expect(order).toMatchObject({
+        gap: false,
+        unconfirmed: false,
+        previous: "regular",
+      });
+    }
   });
 });
 

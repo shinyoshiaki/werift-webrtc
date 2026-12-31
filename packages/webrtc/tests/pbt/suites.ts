@@ -22,11 +22,27 @@
  *   handoverCarrier tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts,
  *             300 seeds x 30 steps (the carriers, fingerprint comparison and
  *             readiness / SRTP reset of a DTLS association handover, issue 927)
+ *   mediaAdmission tests/pbt/mediaAdmission/mediaAdmissionProperty.test.ts,
+ *             300 seeds x 60 steps (the media admission and replaced-pair flag
+ *             of an ICE datagram against the develop order, issue 927)
+ *   sackFlush tests/pbt/sackFlush/sackFlushProperty.test.ts, 300 seeds
+ *             (the early return of the SACK notification against develop's
+ *             unconditional DataChannel flush)
  * Media suites (not in the default list; pass them with `--suite`):
  *   twcc      tests/pbt/twcc/twccProperty.test.ts, 300 seeds x 3000 steps
  *   bwe       tests/pbt/bwe/bweProperty.test.ts, 300 seeds x 3 phases
  *   sender    tests/pbt/sender/senderProperty.test.ts, 300 seeds x 300 steps
  *   receiver  tests/pbt/receiver/receiverProperty.test.ts, 300 seeds x 300 steps
+ *   receiverJitter tests/pbt/receiverJitter/receiverJitterProperty.test.ts, 300 seeds x 60 steps
+ *             (receiver jitter against a BigInt model over timestamp wraps, pauses and jumps)
+ *   receiverReport tests/pbt/receiverReport/receiverReportProperty.test.ts, 300 seeds x 800 steps
+ *             (loss and sequence fields of Receiver Reports against a model)
+ *   senderReport tests/pbt/senderReport/senderReportProperty.test.ts, 300 seeds x 60 steps
+ *             (Sender Report counts and `outbound-rtp` stats over 2^32 packets and octets)
+ *   receiverRekey tests/pbt/receiverRekey/receiverRekeyProperty.test.ts, 300 seeds x 200 steps
+ *             (receivers and TWCC feedback after new SRTP keys against a new receiver)
+ *   nackPosition tests/pbt/nackPosition/nackPositionProperty.test.ts, 300 seeds x 200 arrivals
+ *             (numbers NACK asks for with FID RTX, media and RTX behind their own SRTP replay window)
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
  *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
  *             300 seeds x 300 steps (a fifth of them per sender seed)
@@ -66,13 +82,16 @@
  *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
  *             (WPT browser-compatible PeerConnection config)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,senderReport,receiverRekey,nackPosition,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,headerExtensionNegotiation,headerExtensionMode,headerExtensionForwarding,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
  *             property (E1 with 6 actions): a message before the DATA_CHANNEL_ACK
+ *   datachannelSend tests/pbt/datachannelSend/datachannelSendProperty.test.ts, 300 seeds
+ *             x 12 sends (CI runs 6 seeds): input kinds, connecting / steady / queued timing,
+ *             rejected inputs (unsupported values, over max-message-size)
  *
- *   npm run pbt:deep -- --suite earlyMessage
+ *   npm run pbt:deep -- --suite earlyMessage,datachannelSend
  * The heap slope verdicts of P3 are statistical (`DeepShard.statistical`, the
  * `expect`s marked with `STATISTICAL_FAILURE_MARKER` whose message matches
  * `HEAP_VERDICT`): its failure counts in the exit code only when the
@@ -164,6 +183,8 @@ const config: DeepSearchConfig = {
     "heapVerdict",
     "dtlsAssociationPlan",
     "handoverCarrier",
+    "mediaAdmission",
+    "sackFlush",
   ],
   env: {
     WERIFT_NEGOTIATION_MODEL_SHRINK: "0",
@@ -310,6 +331,14 @@ const config: DeepSearchConfig = {
       file: "tests/pbt/handoverCarrier/handoverCarrierProperty.test.ts",
       prefix: "WERIFT_HANDOVER_CARRIER",
     },
+    mediaAdmission: {
+      file: "tests/pbt/mediaAdmission/mediaAdmissionProperty.test.ts",
+      prefix: "WERIFT_MEDIA_ADMISSION",
+    },
+    sackFlush: {
+      file: "tests/pbt/sackFlush/sackFlushProperty.test.ts",
+      prefix: "WERIFT_SACK_FLUSH",
+    },
     sender: {
       file: "tests/pbt/sender/senderProperty.test.ts",
       prefix: "WERIFT_SENDER",
@@ -422,6 +451,30 @@ const config: DeepSearchConfig = {
     earlyMessage: {
       file: "tests/pbt/earlyMessage/earlyMessageProperty.test.ts",
       prefix: "WERIFT_EARLY_MESSAGE",
+    },
+    datachannelSend: {
+      file: "tests/pbt/datachannelSend/datachannelSendProperty.test.ts",
+      prefix: "WERIFT_DATACHANNEL_SEND",
+    },
+    receiverJitter: {
+      file: "tests/pbt/receiverJitter/receiverJitterProperty.test.ts",
+      prefix: "WERIFT_RECEIVER_JITTER",
+    },
+    receiverReport: {
+      file: "tests/pbt/receiverReport/receiverReportProperty.test.ts",
+      prefix: "WERIFT_RECEIVER_REPORT",
+    },
+    senderReport: {
+      file: "tests/pbt/senderReport/senderReportProperty.test.ts",
+      prefix: "WERIFT_SENDER_REPORT",
+    },
+    nackPosition: {
+      file: "tests/pbt/nackPosition/nackPositionProperty.test.ts",
+      prefix: "WERIFT_NACK_POSITION",
+    },
+    receiverRekey: {
+      file: "tests/pbt/receiverRekey/receiverRekeyProperty.test.ts",
+      prefix: "WERIFT_RECEIVER_REKEY",
     },
   },
 };

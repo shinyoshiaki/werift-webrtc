@@ -343,28 +343,36 @@ function classifyDtlsDatagram(
  * A transmission is every matching datagram within 100 ms of the first one;
  * the retransmission timer (≥ 1 s in both revisions) resends it later.
  * Call after setLocalDescription and before the handshake starts.
+ *
+ * Hooks the ICE protocols (sockets), not `Connection.send`: with SPED the first
+ * ClientHello goes out on an authenticated pair before one is selected, and
+ * does not pass through `Connection.send`.
  */
 export function dropFirstDtlsFlight(pc: PeerConnection, flight: DtlsFlight) {
-  const connection = pc.iceTransports[0]?.connection as
-    | { send: (data: Buffer) => Promise<void> }
+  type SendData = (data: Buffer, ...rest: unknown[]) => Promise<void>;
+  const connection = pc.iceTransports[0]?.connection as unknown as
+    | { protocols?: { sendData: SendData }[] }
     | undefined;
-  if (!connection) throw new Error("no ice transport to patch");
-  const original = connection.send.bind(connection);
+  const protocols = connection?.protocols ?? [];
+  if (protocols.length === 0) throw new Error("no ice protocol to patch");
   const role: { server?: boolean } = {};
   const result = { dropped: 0, sent: [] as DtlsFlight[] };
   let windowStart: number | undefined;
-  connection.send = async (data: Buffer) => {
-    const kind = classifyDtlsDatagram(data, role);
-    if (kind) result.sent.push(kind);
-    if (kind === flight) {
-      windowStart ??= Date.now();
-      if (Date.now() - windowStart < 100) {
-        result.dropped++;
-        return;
+  for (const protocol of protocols) {
+    const original = protocol.sendData.bind(protocol);
+    protocol.sendData = async (data, ...rest) => {
+      const kind = classifyDtlsDatagram(data, role);
+      if (kind) result.sent.push(kind);
+      if (kind === flight) {
+        windowStart ??= Date.now();
+        if (Date.now() - windowStart < 100) {
+          result.dropped++;
+          return;
+        }
       }
-    }
-    return original(data);
-  };
+      return original(data, ...rest);
+    };
+  }
   return result;
 }
 

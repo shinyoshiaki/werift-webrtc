@@ -20,9 +20,9 @@ import {
   createLocalTurnServer,
   turnAllocations,
 } from "../../ice/tests/utils";
+import type { SCTP } from "../../sctp/src";
 import { SCTP_STATE } from "../../sctp/src";
 import { DataChunk, parsePacket } from "../../sctp/src/chunk";
-import type { SCTP } from "../../sctp/src/sctp";
 import {
   type ConnectionState,
   type PeerConfig,
@@ -919,6 +919,29 @@ export function captureSctpSendOptions(transport: RTCSctpTransport) {
     calls.push({ ppId, options });
     return send(streamId, ppId, userData, options);
   };
+  const sendWithCallback = sctp.sendWithCallback.bind(sctp);
+  sctp.sendWithCallback = (
+    streamId,
+    ppId,
+    userData,
+    expiry,
+    maxRetransmits,
+    ordered,
+    onResult,
+    onError,
+  ) => {
+    calls.push({ ppId, options: { expiry, maxRetransmits, ordered } });
+    sendWithCallback(
+      streamId,
+      ppId,
+      userData,
+      expiry,
+      maxRetransmits,
+      ordered,
+      onResult,
+      onError,
+    );
+  };
   return calls;
 }
 
@@ -1100,6 +1123,7 @@ export async function startActivationWaiting(
       dtlsTransports: live,
       iceTransports: live.map((transport) => transport.iceTransport),
       setConnectionState,
+      isIdle: () => false,
     } as any,
     {} as any,
     { sctpTransport: undefined } as any,

@@ -16,7 +16,7 @@ import {
 } from "../../../ice/src/internal/sped-bind";
 import { SCTPSendPermissionRevokedError } from "../../../sctp/src";
 import { EventTarget as DomEventTarget, notifySafely } from "../helper";
-import { Event } from "../imports/common";
+import { Event, isImmediateUdpSend } from "../imports/common";
 import {
   AlertDesc,
   AlertLevel,
@@ -28,7 +28,6 @@ import {
 } from "../imports/dtls";
 import {
   debug,
-  isMedia,
   isRtcp,
   type RtcpPacket,
   RtcpTransportLayerFeedback,
@@ -58,6 +57,7 @@ import {
   verifyRemoteCertificateFingerprint,
 } from "./dtls-fingerprint";
 import { createIceTransport } from "./dtls-ice-transport";
+import { admitIceMedia } from "./dtls-media-admission";
 import { PreAuthMediaQueue } from "./dtls-media-queue";
 import { TransportReadiness } from "./dtls-readiness";
 import { runSpedHandshake } from "./dtls-sped-handshake";
@@ -198,7 +198,9 @@ const certificateVerificationError = (reason: unknown) =>
 export type DtlsSendRtpResult = {
   /** On-wire SRTP size in bytes. */
   size: number;
-  /** Local clock immediately before ICE/UDP enqueue (RFC 8888 send time). */
+  /**
+   * {@link milliTime} immediately before ICE/UDP enqueue (RFC 8888 send time).
+   */
   sendingAtMs: number;
 };
 
@@ -1471,13 +1473,16 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private isFreshApplicationReceive(): boolean {
     if (this.isTerminated()) return false;
     const generation = this.liveIceGeneration;
-    if (this.state === "connected") {
-      this.syncConnectedAttempt();
-      const synced = this.attempts.current;
-      if (!synced) return false;
-      return generation === synced.iceGeneration;
-    }
     const current = this.attempts.current;
+    if (this.state === "connected") {
+      if (!current) return false;
+      if (generation !== current.iceGeneration) {
+        this.syncConnectedAttempt();
+        const synced = this.attempts.current;
+        return !!synced && generation === synced.iceGeneration;
+      }
+      return true;
+    }
     if (!current) return true;
     return generation === current.iceGeneration;
   }
@@ -1571,32 +1576,36 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // 旧 generation・close 後・未認証 pair の media は配送も buffer もしない。
     if (this.isTerminated()) return;
     if (this.holdEarlyClientHello(ctx)) return;
-    // SDP HPKE media does not wait for DTLS, so an ICE restart during the
-    // handshake moves it to the new generation at once
+    this.syncConnectedAttempt();
+    // A remote ICE restart only advances the generation: a handshake still
+    // waiting for the peer adopts it here, so media of the new generation is
+    // buffered (or counted as dropped) instead of being taken for stale. SDP
+    // HPKE media does not wait for DTLS, so its transport adopts it too.
+    // Test: tests/integrate/earlyMediaIceRestart.test.ts "RTP that arrives after an ICE restart and before DTLS connects is delivered ($restarts restarts)"
     // Test: tests/integrate/dtlsPqAuth.test.ts "an ICE restart by %s with %s while DTLS is blocked keeps SRTP flowing both ways"
-    if (this.usesHpke && this.attempts.current) {
+    if (
+      (this.state === "connecting" || this.usesHpke) &&
+      this.attempts.current
+    ) {
       this.syncAttemptToIceGeneration();
-    } else {
-      this.syncConnectedAttempt();
     }
-    const current = this.attempts.current;
-    if (ctx.authenticated) this.previousPairOfReplacedAssociation = false;
-    if (ctx.generation !== this.liveIceGeneration) return;
+    // DTLS / SCTP datagrams also end the replaced association's hold on the
+    // previous selected pair, so the flag is updated before the media check.
     // ICE restart 後も相手が新 pair へ移るまでは、旧世代の選択 pair の media を
     // 受け付ける (RFC 8445 §9)。DTLS の認証経路には使わない。
     // Media from the replaced association's previous pair is dropped.
     // Test: tests/issue/927.test.ts "after a handover, media the old peer still sends on the previous selected pair does not reach the new association"
-    if (ctx.fromPreviousSelectedPair) {
-      if (this.previousPairOfReplacedAssociation) return;
-    } else {
-      if (!ctx.authenticated || !ctx.pair) return;
-      if (ctx.protocol !== ctx.pair.protocol) return;
-      const remote = ctx.pair.remoteAddr;
-      if (ctx.source[0] !== remote[0] || ctx.source[1] !== remote[1]) return;
-    }
-
+    // Test: tests/issue/927.test.ts "after a handover with a DataChannel-only new peer and an ICE restart, RTP the new peer sends on the previous selected pair reaches a"
+    const admission = admitIceMedia(ctx, {
+      liveIceGeneration: this.liveIceGeneration,
+      previousPairOfReplacedAssociation: this.previousPairOfReplacedAssociation,
+    });
+    this.previousPairOfReplacedAssociation =
+      admission.previousPairOfReplacedAssociation;
+    if (!admission.admitted) return;
     const data = ctx.bytes;
-    if (!isMedia(data)) return;
+    const current = this.attempts.current;
+
     this.recordReceived(data.length);
 
     // SDP HPKE keys allow reading before start() issues the first attempt
@@ -1720,22 +1729,22 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     this.packetsReceived++;
   }
 
-  readonly sendData = async (data: Buffer) => {
-    if (this.dropForDebug("outbound")) return;
+  readonly sendData = (data: Buffer): Promise<void> => {
+    if (this.dropForDebug("outbound")) return Promise.resolve();
 
     if (!this.dtls) {
-      throw new Error("dtls not established");
+      return Promise.reject(new Error("dtls not established"));
     }
     if (
       !this.readiness.peerAuthenticated &&
       !this.isEarlyServerOutboundReady()
     ) {
-      throw new SCTPSendPermissionRevokedError(
-        "DTLS peer is not authenticated",
+      return Promise.reject(
+        new SCTPSendPermissionRevokedError("DTLS peer is not authenticated"),
       );
     }
     this.noteEarlyServerSend();
-    await this.dtls.send(data);
+    return this.dtls.send(data);
   };
 
   /**
@@ -1775,14 +1784,26 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    * or a fatal alert, `stop()`): ICE may still be up, but the DTLS
    * association that keyed SRTP has ended. The size is then 0.
    */
-  async sendRtpWithMeta(
+  sendRtpWithMeta(
     payload: Buffer,
     header: RtpHeader,
   ): Promise<DtlsSendRtpResult> {
+    // Not an async function: its frame would be allocated for every packet.
+    return Promise.resolve(this.writeRtp(payload, header));
+  }
+
+  private writeRtp(
+    payload: Buffer,
+    header: RtpHeader,
+  ): DtlsSendRtpResult | Promise<DtlsSendRtpResult> {
     if (this.isFinalState) {
       log("drop RTP on a", this.state, "transport");
       return { size: 0, sendingAtMs: milliTime() };
     }
+    const failed = (error: unknown) => {
+      log("failed to send", error);
+      return { size: 0, sendingAtMs: milliTime() };
+    };
     try {
       if (this.isTerminated() || !this.srtpAccess.canWrite) {
         return { size: 0, sendingAtMs: milliTime() };
@@ -1795,14 +1816,22 @@ export class RTCDtlsTransport implements DtlsTransportStats {
       }
 
       const sendingAtMs = milliTime();
-      await this.sendProtectedMedia(enc);
+      const sending = this.sendProtectedMedia(enc);
       // 実際の wire 送信が成功した後だけ統計を更新する。SPED の early
       // path は authenticated pair 待ちで reject することがある。
-      this.recordSent(enc.length);
-      return { size: enc.length, sendingAtMs };
+      if (isImmediateUdpSend(sending)) {
+        this.recordSent(enc.length);
+        return { size: enc.length, sendingAtMs };
+      }
+      const { length } = enc;
+      return sending
+        .then(() => {
+          this.recordSent(length);
+          return { size: length, sendingAtMs };
+        })
+        .catch(failed);
     } catch (error) {
-      log("failed to send", error);
-      return { size: 0, sendingAtMs: milliTime() };
+      return failed(error);
     }
   }
 
@@ -1833,20 +1862,19 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     }
   }
 
-  private async sendProtectedMedia(data: Buffer) {
+  private sendProtectedMedia(data: Buffer): Promise<void> {
     if (this.spedTransport) {
       // メディア統計は実 wire 送信後に更新するため、nomination/consent
       // 前はキューが実際に flush されるまで待機する。
-      await this.spedTransport.sendMediaAndWait(data);
-      return;
+      return this.spedTransport.sendMediaAndWait(data);
     }
     // Connection.send() intentionally keeps its compatibility no-op contract
     // when ICE consent is unavailable. Media must not turn that no-op into a
     // successful SRTP send or a misleading transport statistic.
     if (!this.iceTransport.connection.canSendApplicationData()) {
-      throw new Error("ICE application path is not ready");
+      return Promise.reject(new Error("ICE application path is not ready"));
     }
-    await this.iceTransport.connection.send(data);
+    return this.iceTransport.connection.send(data);
   }
 
   /**

@@ -58,7 +58,7 @@ import {
   normalizeLoopbackHost,
   normalizePeerTuple,
   type PeerIdentityMode,
-  resolvePeerIdentityMode,
+  resolvePeerIdentityModeValues,
 } from "./peer";
 import { assertDtls12Mtu, createPlaintext } from "./record/builder";
 import {
@@ -70,7 +70,7 @@ import {
 import type { FragmentedHandshake } from "./record/message/fragment";
 import type { DtlsPlaintext } from "./record/message/plaintext";
 import { HandshakeReassembler } from "./record/message/reassembler";
-import { parsePacket, parsePlainText } from "./record/receive";
+import { parsePacket, parsePlainTextRecord } from "./record/receive";
 import type { Extension } from "./typings/domain";
 import {
   DtlsVersion,
@@ -82,6 +82,8 @@ import {
 export type { PeerIdentityMode } from "./peer";
 
 const { decode, types } = binaryData;
+
+const DTLS_RECORD_HEADER_LENGTH = 13;
 
 const log = debug("werift-dtls : packages/dtls/src/socket.ts : log");
 const err = debug("werift-dtls : packages/dtls/src/socket.ts : err");
@@ -259,6 +261,10 @@ export class DtlsSocket {
     );
     assertDtls12CipherSuitesOption(this.options.cipherSuites);
     assertPeerAuthenticationOptions(this.options, this.protocolVersions);
+    assertVerifyHelloVerifyCookieOption(
+      this.options.verifyHelloVerifyCookie,
+      this.protocolVersions,
+    );
     // Test: tests/e2e/self12_peer_auth_boundaries.test.ts "DTLS 1.2 rejects an invalid %s (%s) in the constructor"
     this.maxLegacy12EarlyRecords = resolveMaxEarlyAppDataRecords(
       this.options.maxEarlyAppDataRecords,
@@ -668,6 +674,9 @@ export class DtlsSocket {
    */
   protected resolveInboundPeer(addr?: Address): Address | undefined {
     if (addr != null && addr[0] != null && addr[1] != null) {
+      // A copy: the handshake keeps the peer past this call (async flights, a
+      // held Finished), and the transport may reuse its tuple.
+      // Test: tests/e2e/self12_inbound_peer_copy.test.ts "the handshake keeps the source address of each message although the transport reuses the address tuple"
       return [addr[0], addr[1]];
     }
     // Some Transport implementations expose Node's AddressInfo object instead
@@ -723,12 +732,13 @@ export class DtlsSocket {
    * transport.peerAuthenticated / addressValidation for backward compatibility.
    */
   get peerIdentityMode(): PeerIdentityMode {
-    return resolvePeerIdentityMode({
-      peerIdentityMode: this.options.peerIdentityMode,
-      addressValidation: this.options.addressValidation,
-      transport: this.options.transport as { peerAuthenticated?: boolean },
-      offersDtls13: this.protocolVersions.includes(DtlsVersion.V1_3),
-    });
+    return resolvePeerIdentityModeValues(
+      this.options.peerIdentityMode,
+      (this.options.transport as { peerAuthenticated?: boolean })
+        .peerAuthenticated,
+      this.options.addressValidation,
+      this.protocolVersions.includes(DtlsVersion.V1_3),
+    );
   }
 
   /**
@@ -837,6 +847,14 @@ export class DtlsSocket {
     _peer: Address | undefined,
     _meta: DatagramRxMeta | undefined,
   ): boolean {
+    return false;
+  }
+
+  /**
+   * @internal Whether {@link routeLegacy12PeerRestartRecord} can consume a
+   * record; false lets the application-data fast path skip the packet object.
+   */
+  protected hasLegacy12PeerRestart(): boolean {
     return false;
   }
 
@@ -967,6 +985,60 @@ export class DtlsSocket {
       return;
     }
 
+    if (data.length >= DTLS_RECORD_HEADER_LENGTH) {
+      const contentType = data.readUInt8(0);
+      const contentLen = data.readUInt16BE(11);
+      if (
+        contentType === ContentType.applicationData &&
+        data.length === DTLS_RECORD_HEADER_LENGTH + contentLen &&
+        !this.hasLegacy12PeerRestart()
+      ) {
+        // Steady state: a single application-data record in the datagram.
+        // Decrypt and deliver without parsePacket's packets array,
+        // DtlsPlaintext/header objects or message array.
+        try {
+          const recordEpoch = data.readUInt16BE(3);
+          const sequenceNumber = data.readUIntBE(5, 6);
+          const version = (data.readUInt8(1) << 8) | data.readUInt8(2);
+          const decrypted = this.cipher.decryptRecord(
+            contentType,
+            version,
+            recordEpoch,
+            sequenceNumber,
+            data.subarray(DTLS_RECORD_HEADER_LENGTH),
+          );
+          this.dtls.remoteEpoch = Math.max(this.dtls.remoteEpoch, recordEpoch);
+          if (this.associationTornDown) return;
+          if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration)) {
+            return;
+          }
+          if (
+            !this.isAuthenticatedLegacy12Record(recordEpoch, "applicationData")
+          ) {
+            log(
+              this.dtls.sessionId,
+              "DTLS 1.2: drop unauthenticated application_data",
+              recordEpoch,
+            );
+            return;
+          }
+          if (!this.connected) {
+            this.holdLegacy12EarlyAppData(
+              decrypted,
+              recordEpoch,
+              meta?.rxGeneration,
+            );
+            return;
+          }
+          this.onData.executeIsolated1(this.notifyListenerError, decrypted);
+        } catch (error) {
+          // An invalid record (e.g. failed to decrypt) is discarded.
+          err(this.dtls.sessionId, "catch udpOnMessage error", error);
+        }
+        return;
+      }
+    }
+
     const packets = parsePacket(data);
 
     for (const packet of packets) {
@@ -982,11 +1054,45 @@ export class DtlsSocket {
         // the connected association (RFC 6347 §4.2.8).
         if (this.routeLegacy12PeerRestartRecord(packet, peer, meta)) continue;
         const recordEpoch = packet.recordLayerHeader.epoch;
-        const messages = parsePlainText(
+        if (
+          packet.recordLayerHeader.contentType === ContentType.applicationData
+        ) {
+          // Application data is the per-packet steady state: decrypt and
+          // deliver without the intermediate message array / object that
+          // parsePlainTextRecord builds for other record types.
+          const data = this.cipher.decryptPacket(packet);
+          this.dtls.remoteEpoch = Math.max(this.dtls.remoteEpoch, recordEpoch);
+          if (this.associationTornDown) return;
+          if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration))
+            return;
+          if (
+            !this.isAuthenticatedLegacy12Record(recordEpoch, "applicationData")
+          ) {
+            log(
+              this.dtls.sessionId,
+              "DTLS 1.2: drop unauthenticated application_data",
+              recordEpoch,
+            );
+            continue;
+          }
+          if (!this.connected) {
+            this.holdLegacy12EarlyAppData(
+              data,
+              recordEpoch,
+              meta?.rxGeneration,
+            );
+            continue;
+          }
+          this.onData.executeIsolated1(this.notifyListenerError, data);
+          if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;
+          continue;
+        }
+        const messages = parsePlainTextRecord(
           this.dtls,
           this.cipher,
+          packet,
           receiveLogs,
-        )(packet);
+        );
         for (const message of messages) {
           if (this.associationTornDown) return;
           if (this.ended || !this.isCurrentRxGeneration(meta?.rxGeneration))
@@ -1088,7 +1194,10 @@ export class DtlsSocket {
                   );
                   break;
                 }
-                this.notify(this.onData, message.data as Buffer);
+                this.onData.executeIsolated1(
+                  this.notifyListenerError,
+                  message.data as Buffer,
+                );
                 // onData is synchronous and may trigger ICE restart.  Do not
                 // continue processing another record from the old datagram.
                 if (!this.isCurrentRxGeneration(meta?.rxGeneration)) return;
@@ -1106,9 +1215,13 @@ export class DtlsSocket {
                 const alert = message.data as DtlsAlert | undefined;
                 if (!alert) break;
                 // Pre-cookie (no pin): any alert is unauthenticated — drop only.
+                // In the external cookie mode in every peerIdentityMode: an
+                // alert before the committed ClientHello belongs to no handshake.
+                // Test: tests/e2e/self12_external_cookie_verifier.test.ts "before the commit $name is dropped and the genuine ClientHello commits ($mode)"
                 if (
-                  !this.hasAssociationPeerAuth() &&
-                  !(this.connected && recordEpoch > 0)
+                  this.awaitsExternallyVerifiedClientHello() ||
+                  (!this.hasAssociationPeerAuth() &&
+                    !(this.connected && recordEpoch > 0))
                 ) {
                   log(
                     this.dtls.sessionId,
@@ -1144,6 +1257,15 @@ export class DtlsSocket {
     }
   }
 
+  /** A server with `verifyHelloVerifyCookie` that committed no ClientHello yet. */
+  private awaitsExternallyVerifiedClientHello() {
+    return (
+      this.sessionType === SessionType.SERVER &&
+      this.options.verifyHelloVerifyCookie !== undefined &&
+      !this.dtls.clientHelloCommitted
+    );
+  }
+
   /** Resolves once an in-flight alert has been handed to the transport. */
   alertFlushed(): Promise<void> {
     return this.alertSending ?? Promise.resolve();
@@ -1169,6 +1291,9 @@ export class DtlsSocket {
     return this.ended || this.alertSent;
   }
 
+  private readonly notifyListenerError = (error: unknown) =>
+    err(this.dtls.sessionId, "event listener failed", error);
+
   /**
    * Run the listeners of an event this socket reports, each isolated
    * (`Event.executeIsolated`): a listener's exception is logged, so an
@@ -1179,10 +1304,7 @@ export class DtlsSocket {
   protected notify<T extends any[]>(event: Event<T>, ...args: T) {
     // Per listener: one that throws neither skips the later listeners (e.g.
     // werift's own, if the application subscribed first) nor this socket.
-    event.executeIsolated(
-      (error) => err(this.dtls.sessionId, "event listener failed", error),
-      ...args,
-    );
+    event.executeIsolated(this.notifyListenerError, ...args);
   }
 
   /**
@@ -1345,7 +1467,7 @@ export class DtlsSocket {
         if (timer.signal.aborted) return;
         err(this.dtls.sessionId, "failed to send alert", error);
       })
-      .finally(() => timer.abort())
+      .finally(() => timer.abort("settled"))
       // A UDP transport hands the datagram to the socket on a later tick
       // (dgram resolves the address asynchronously): closing the socket
       // right after send() resolved would drop the alert.
@@ -1863,7 +1985,7 @@ export class DtlsSocket {
    */
   protected abortAssociationWaits(): void {
     if (!this.associationAbort.signal.aborted) {
-      this.associationAbort.abort();
+      this.associationAbort.abort("closed");
     }
   }
 
@@ -1988,36 +2110,40 @@ export class DtlsSocket {
   }
 
   /**send application data */
-  send = async (buf: Buffer, addr?: Address) => {
-    // Once the connection ended (an alert sent or received, close_notify,
-    // close()), application data is dropped without rejecting.
-    if (this.alertSent || this.ended || this.associationTornDown) {
-      log(
-        this.dtls.sessionId,
-        "drop application data after the connection ended",
+  send = (buf: Buffer, addr?: Address): Promise<void> => {
+    try {
+      // Once the connection ended (an alert sent or received, close_notify,
+      // close()), application data is dropped without rejecting.
+      if (this.alertSent || this.ended || this.associationTornDown) {
+        log(
+          this.dtls.sessionId,
+          "drop application data after the connection ended",
+        );
+        return Promise.resolve();
+      }
+      this.assertReadyForApplicationApi("send");
+      if (this.engine13) {
+        return this.engine13.send(buf);
+      }
+      // Pure 1.2 only after version commit / handshake; require pin so we never
+      // fall back to spoofed last-rinfo when the caller omits addr.
+      if (!addr && !this.transport.pinnedPeer) {
+        this.pinSendPeerFromTransportRinfo("set-if-empty");
+      }
+      // Prefer explicit addr, else TransportContext.pinnedPeer (association pin).
+      // Never rely solely on last UDP rinfo (spoof hijack).
+      const record = this.cipher.encryptRecord(
+        ContentType.applicationData,
+        (this.dtls.version.major << 8) | this.dtls.version.minor,
+        this.dtls.epoch,
+        this.dtls.nextRecordSequenceNumber(),
+        buf,
       );
-      return;
+      const sending = this.transport.sendApplication(record, addr);
+      return sending ?? Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
     }
-    this.assertReadyForApplicationApi("send");
-    if (this.engine13) {
-      await this.engine13.send(buf);
-      return;
-    }
-    // Pure 1.2 only after version commit / handshake; require pin so we never
-    // fall back to spoofed last-rinfo when the caller omits addr.
-    if (!addr && !this.transport.pinnedPeer) {
-      this.pinSendPeerFromTransportRinfo("set-if-empty");
-    }
-    const pkt = createPlaintext(this.dtls)(
-      [{ type: ContentType.applicationData, fragment: buf }],
-      this.dtls.nextRecordSequenceNumber(),
-    )[0];
-    // Prefer explicit addr, else TransportContext.pinnedPeer (association pin).
-    // Never rely solely on last UDP rinfo (spoof hijack).
-    await this.transport.sendApplication(
-      this.cipher.encryptPacket(pkt).serialize(),
-      addr,
-    );
   };
 
   /**
@@ -2417,6 +2543,11 @@ export interface Options {
   srtpProfiles?: SrtpProfile[];
   cert?: string;
   key?: string;
+  /**
+   * Key type of {@link cert} / {@link key}: `{ hash: HashAlgorithm.sha256_4,
+   * signature: SignatureAlgorithm.rsa_1 }` or `ecdsa_3`. The certificate is
+   * loaded only when all three are set.
+   */
   signatureHash?: SignatureHash;
   certificateRequest?: boolean;
   extendedMasterSecret?: boolean;
@@ -2563,6 +2694,84 @@ export interface Options {
    */
   verifyRemoteCertificate?: (certificate: Buffer) => boolean;
   /**
+   * DTLS 1.2 server only (a `DtlsClient` only validates it): an external
+   * listener answers ClientHellos with its own HelloVerifyRequest (RFC 6347
+   * §4.2.1) and hands only the cookie-bearing ClientHello to this server,
+   * which asks this function whether to accept the cookie. Setting it selects
+   * that mode: the server never sends a HelloVerifyRequest and neither mints
+   * nor verifies a cookie of its own. It is address validation only;
+   * certificates and fingerprints are verified as without it.
+   *
+   * - Called synchronously for every ClientHello with a non-empty cookie,
+   *   until one it accepted is committed. Only `true` accepts; `false`, a
+   *   throw, a Promise (an `async` function; its rejection is caught) or
+   *   another truthy value rejects. `cookie` and `context.clientHello` are
+   *   copies. A ClientHello handed to this server from inside the function is
+   *   dropped.
+   * - `true` alone does not commit: an accepted ClientHello that shares no
+   *   cipher suite, curve, signature algorithm or SRTP profile with this
+   *   server (or a server without a loaded certificate, see
+   *   {@link signatureHash}) fails the negotiation. With the
+   *   `"datagram-address"` {@link peerIdentityMode} the server then sends
+   *   nothing, reports no error and keeps waiting, so a retransmission of
+   *   that ClientHello calls this function again (relevant for one that
+   *   counts or consumes cookies). With `"unpinned"` and
+   *   `"authenticated-single-peer"` the server ends with a
+   *   `handshake_failure` alert and `onError`.
+   * - Bind the cookie to `context.peerKey` (or `context.remoteAddress`): reject
+   *   a cookie the listener issued to another source.
+   * - Bind it to the ClientHello parameters: the cookie-bearing ClientHello
+   *   repeats the first one except the cookie and possibly `random`, so mint
+   *   and verify over the same normalization, e.g.
+   *   `normalizeDtls12ClientHelloForCookie`.
+   * - Expiry and key rotation are the verifier's: check an issue time it put
+   *   in the cookie (allowing for the delay until the listener hands the
+   *   ClientHello over), and accept the previous key for a while after a
+   *   rotation.
+   * - A retransmission of the committed ClientHello (same `peerKey`, cookie and
+   *   bytes) is answered with the cached server flight without calling it
+   *   again, so a single-use or short-lived cookie does not stop it. Any other
+   *   ClientHello after that is dropped without calling it or answering it,
+   *   whatever version it offers and also when it does not parse, and one that
+   *   differs only in the cookie: the handshake hash covers the cookie, so
+   *   the committed handshake fails with a client that moved on to another
+   *   one. Answer a repeated first ClientHello with the same cookie where
+   *   possible (e.g. a coarse issue time).
+   * - Until one is committed, a ClientHello without a cookie, with a rejected
+   *   cookie, without a common protocol version or that does not parse is
+   *   dropped in every {@link peerIdentityMode}, and so is a plaintext alert:
+   *   no HelloVerifyRequest, no alert, no association state, no address pin,
+   *   no server flight, and the server is not closed (a forged ClientHello
+   *   cannot end the association waiting for the genuine one). Dropping a
+   *   server that never connects (a timeout) is up to the application.
+   * - Hand the cookie-bearing ClientHello datagram to the server's transport
+   *   as `transport.onData(data, [address, port])`. Its record number is
+   *   kept: the server's epoch-0 records continue after it.
+   * - A peer restart ({@link acceptPeerRestart}) is handled the same way: a
+   *   ClientHello without a cookie after connect is dropped (the listener
+   *   answers it), one with a cookie is passed to this function. Copies of
+   *   an accepted one are not while its restart handshake is pending; after
+   *   that handshake failed or timed out they are again.
+   *
+   * With `protocolVersions: [V1_3]` the constructor throws. A dual-stack
+   * server (`[V1_3, V1_2]`) applies it only to a ClientHello that selects
+   * DTLS 1.2; one that selects DTLS 1.3 is validated by
+   * {@link addressValidation}. The listener must therefore answer only a
+   * DTLS 1.2 ClientHello (no DTLS 1.3 in `supported_versions`) with a
+   * HelloVerifyRequest, and pass a DTLS 1.3 one to the server as it is. Until
+   * a ClientHello was committed, one that selects DTLS 1.3 moves the server to
+   * DTLS 1.3 for good, so give it only datagrams of one source.
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a DtlsClient connects through an external HelloVerifyRequest listener and exchanges application data"
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a ClientHello the verifier does not accept with true changes nothing (%s)"
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "a CH2 retransmission resends the cached Flight4 without calling a single-use verifier again"
+   * @see tests/e2e/self12_external_cookie_verifier.test.ts "an accepted ClientHello whose negotiation fails is not committed ($mode)"
+   * @see tests/e2e/readme_examples.test.ts "the external HelloVerifyRequest listener example of the README connects a DtlsClient"
+   */
+  verifyHelloVerifyCookie?: (
+    cookie: Buffer,
+    context: Dtls12HelloVerifyCookieContext,
+  ) => boolean;
+  /**
    * DTLS 1.2 server only: accept a connected peer that starts a new
    * association on the same transport with an epoch-0 ClientHello (a peer
    * restart, RFC 6347 §4.2.8). Default `true`.
@@ -2586,6 +2795,26 @@ export interface Options {
    * take before it is dropped (default 30000). See {@link acceptPeerRestart}.
    */
   peerRestartTimeoutMs?: number;
+}
+
+/**
+ * What {@link Options.verifyHelloVerifyCookie} gets with a cookie.
+ */
+export interface Dtls12HelloVerifyCookieContext {
+  /**
+   * Peer the cookie must be bound to: `"ip:port"` of the ClientHello source,
+   * or `"authenticated-single-peer"` with that
+   * {@link Options.peerIdentityMode} (WebRTC over ICE, where the address
+   * may change between the two ClientHellos).
+   */
+  peerKey: string;
+  /**
+   * The ClientHello body as received (handshake header excluded, reassembled
+   * when fragmented), a copy.
+   */
+  clientHello: Buffer;
+  /** Source of the ClientHello, when the transport reported one. */
+  remoteAddress?: readonly [string, number];
 }
 
 /**
@@ -2736,6 +2965,22 @@ function assertKeyShareGroupsOption(
     namedGroups?.length ? namedGroups : undefined,
     hybridSupported,
   );
+}
+
+/** @see tests/e2e/self12_external_cookie_verifier.test.ts "verifyHelloVerifyCookie is rejected in the constructor when it cannot apply (%s)" */
+function assertVerifyHelloVerifyCookieOption(
+  verify: unknown,
+  protocolVersions: readonly DtlsVersion[],
+): void {
+  if (verify === undefined) return;
+  if (typeof verify !== "function") {
+    throw new TypeError("verifyHelloVerifyCookie: must be a function");
+  }
+  if (!protocolVersions.includes(DtlsVersion.V1_2)) {
+    throw new Error(
+      "verifyHelloVerifyCookie: HelloVerifyRequest cookies are DTLS 1.2 only; add DtlsVersion.V1_2 to protocolVersions",
+    );
+  }
 }
 
 export { DtlsVersion };

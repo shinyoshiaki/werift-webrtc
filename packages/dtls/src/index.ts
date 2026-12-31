@@ -11,6 +11,7 @@ export { DtlsClient } from "./client";
 export * from "./context/cipher";
 export * from "./context/srtp";
 export { EARLY_APP_DATA_UNLIMITED } from "./engine/v1_3/types";
+export { normalizeDtls12ClientHelloForCookie } from "./handshake/extensions/cookie";
 export { HandshakeValidation } from "./handshake/validation";
 export type { PeerIdentityMode } from "./peer";
 // selectVersion / DtlsVersionSelected are association-internal (not Public API).
@@ -22,7 +23,11 @@ export {
   ContentType,
 } from "./record/const";
 export { DtlsServer } from "./server";
-export type { Options, Options as DtlsSocketOptions } from "./socket";
+export type {
+  Dtls12HelloVerifyCookieContext,
+  Options,
+  Options as DtlsSocketOptions,
+} from "./socket";
 export { DtlsSocket, DtlsVersion } from "./socket";
 // DtlsInternalOptions / createDtls*Internal are intentionally NOT exported
 // (not stable Public API). Import from "./internal" only in tests / Epic 2.

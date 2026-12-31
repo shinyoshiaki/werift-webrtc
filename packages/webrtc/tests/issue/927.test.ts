@@ -1,5 +1,5 @@
 import { expect, vi } from "vitest";
-
+import { internalsOf } from "../../../sctp/tests/internals";
 import { RTCDtlsTransport, RTCPeerConnection } from "../../src";
 import { DtlsClient } from "../../src/imports/dtls";
 import {
@@ -254,9 +254,7 @@ describeCases(
         // Assert: 旧 association の ABORT は旧 port のまま old に届き、両側の channel が closed になる。
         await aClosed;
         await oldClosed;
-        expect(
-          (a.sctp!.sctp as unknown as { remotePort: number }).remotePort,
-        ).toBe(5001);
+        expect(internalsOf(a.sctp!.sctp).remotePort).toBe(5001);
 
         // Assert: 新しい port で b と DataChannel が往復する。
         const channels = await openChannelFromNewPeer(a, b, "new port");
@@ -353,6 +351,45 @@ describeCases(
         expect(transport.state).toBe("connected");
         await c.data(channels.bChannel, channels.aChannel);
         await c.data(channels.aChannel, channels.bChannel);
+      },
+    );
+
+    negotiationCase(
+      "after a handover with a DataChannel-only new peer and an ICE restart, RTP the new peer sends on the previous selected pair reaches a",
+      { ref: "origin: issue 927" },
+      async (c) => {
+        // Arrange: a を b へ handover し、b とは DataChannel だけをやり取りする
+        // (b は media を送らないので、a は b の DTLS / SCTP だけを現 pair で受ける)。
+        const peers = await c.given(createHandoverPeers());
+        const { a, b } = peers;
+        await handover(c, peers, { direction: "caller", role: "server" });
+        await waitForConnected(a);
+        const channels = await openChannelFromNewPeer(a, b, "data only");
+        await c.data(channels.bChannel, channels.aChannel);
+        const [transport] = dtlsTransportsOf(a);
+        const connection = transport.iceTransport.connection;
+        const sendFromB = rawMediaSenderOf(b);
+
+        // Act: b が ICE restart を offer し、a だけが先に新しい世代へ移る。
+        // b の候補は渡さないので、a の新しい pair は選ばれない。
+        await c.setLocal(b, await b.createOffer({ iceRestart: true }));
+        await c.setRemote(a, {
+          type: "offer",
+          sdp: withoutAllCandidates(b.localDescription!.sdp),
+        });
+        await c.setLocal(a, await a.createAnswer());
+        expect(connection.nominated).toBeUndefined();
+        const bytesBefore = transport.bytesReceived;
+
+        // Act: b が直前の selected pair で RTP を送る (RFC 8445 section 9)。
+        for (let sequence = 0; sequence < 5; sequence++) {
+          await sendFromB(sequence);
+        }
+
+        // Assert: b の RTP は handover 後の association のものとして a で
+        // 受信される (旧 association の経路として捨てない)。
+        await c.waitFor(() => transport.bytesReceived > bytesBefore);
+        expect(transport.bytesReceived - bytesBefore).toBe(5 * 32);
       },
     );
 

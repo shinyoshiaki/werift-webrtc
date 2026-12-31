@@ -400,6 +400,98 @@ gathering reached the server.
 
 `npm run wpt -- --update-baseline` records the PASS subtests of a single run.
 
+## Fixed UDP port range
+
+`icePortRange: [min, max]` (both included, `min < max`) limits the UDP ports of
+the ICE sockets (and the passive TCP listeners of `iceUseTcp`). All ICE
+transports share the range; without BUNDLE there is one per m-line.
+
+```ts
+const pc = new RTCPeerConnection({
+  bundlePolicy: "disable", // audio, video and DataChannel: 3 ICE transports
+  iceUseIpv6: false,
+  icePortRange: [50000, 50005], // 2 IPv4 host addresses x 3 transports
+});
+```
+
+Ports to reserve per ICE transport:
+
+- one per host address (IPv4 and, with `iceUseIpv6`, IPv6),
+- one for the IPv6 wildcard STUN socket, with `iceUseIpv6` and a STUN server
+  given as an IPv6 address,
+- one per TURN server reached over UDP,
+- one for the IPv4 wildcard STUN socket, with `iceWildcardStunSocket: "always"`
+  or when it is opened as a fallback (see below).
+
+This is the safe size: sockets bound to different addresses can share a port
+number, so fewer ports may do. The range is not reserved as a whole; when it
+runs out, the sockets opened last lose their candidates.
+
+`iceWildcardStunSocket` selects what happens to the extra IPv4 socket werift
+opens to query STUN from the wildcard address (Issue #940).
+
+| `iceWildcardStunSocket` | with `icePortRange` | without `icePortRange` |
+| --- | --- | --- |
+| `"auto"` (default) | as `"fallback"` | as `"always"` |
+| `"always"` | always opened next to the host sockets, as before v0.29.5 | the same |
+| `"fallback"` | opened only when the IPv4 host sockets do not cover a path | the same |
+
+As a fallback, the IPv4 host sockets query STUN, and the wildcard socket is
+opened only when no IPv4 host socket is bound, or when the OS sends to the
+STUN / TURN servers or to a remote candidate from an address without a host
+socket. `"fallback"` without `icePortRange` saves one UDP socket per ICE
+transport, with the limits below.
+
+For the fallback, the route to the configured STUN / TURN servers is looked up at
+every gathering, ICE restarts included (no packet is sent for it). If it leaves
+through an interface werift does not gather, such as `veth*` / `vmnet*`, the
+wildcard socket is opened and takes one port per ICE transport, so reserve that
+port on such hosts. Host sockets kept by an ICE restart count as bound, for the
+address they were bound to. If the route is unknown (no server name resolves, or
+there is no route) the wildcard socket is not opened next to a bound host socket.
+
+The route to each IPv4 UDP remote candidate is looked up too, until a pair is
+selected. This covers a peer reached through another, not gathered interface
+than the STUN / TURN servers (split routing), and takes the same extra port:
+
+- A remote candidate known while gathering (werift answers, or restarts ICE with
+  the peer's candidates known) opens the wildcard socket as usual, and its
+  server-reflexive candidate is signaled.
+- One that arrives later (werift offers) opens it for connectivity checks only.
+  No candidate is signaled after the end of gathering; the peer learns the
+  address from the checks.
+
+What the fallback gives up, connectivity checks included:
+
+- split routing when werift offers and the peer is behind a NAT that drops
+  packets from addresses it has not sent to (port-restricted): the peer never
+  learns the address of the late socket. An ICE restart
+  (`createOffer({ iceRestart: true })`) after the failure keeps that socket and
+  signals its candidate,
+- split routing that no remote candidate shows (the peer's address is not among
+  its candidates),
+- a DNAT to a local address other than the host sockets',
+- a retry after a failure: a host socket on the right route is not proof that it
+  reaches the STUN server. When none does, werift reports `icecandidateerror`
+  701 and does not open the wildcard socket afterwards, since that would exhaust
+  the range again.
+
+Use `"always"` (with a wider range) if you need those paths.
+
+With split routing and a peer behind such a NAT, both the ICE restart and
+`"always"` work only when the two paths leave through the same public address.
+The server-reflexive address is learned on the path to the STUN server; if the
+path to the peer goes through another NAT (a VPN with its own exit, for example),
+the peer sees a different address and its NAT drops the checks. Configure a TURN
+server for such hosts (over UDP it takes one port of the range).
+
+The IPv6 wildcard socket does not depend on this option, because IPv6 host
+sockets do not query STUN.
+
+Like `icePortRange`, a value changed by `setConfiguration()` applies to the ICE
+transports created afterwards; an existing one keeps its value across ICE
+restarts.
+
 ## UDP socket buffer sizes
 
 `iceUdpRecvBufferSize` / `iceUdpSendBufferSize` (werift extensions, in bytes)
@@ -594,6 +686,10 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 - [Polyfill guide](_media/README-1.md)
 - [Browser API compatibility differences](_media/browser-api-compatibility.md) (intentional differences from W3C, such as accepting a modified local offer — SDP munging — as Chrome does)
 
+## TWCC receive timing
+
+The receiver rounds each arrival relative to the time reconstructed from the preceding feedback deltas. This keeps the error within half a 250 µs tick throughout the report, including reordered arrivals. When a receive time is further from the previous one than a delta can express (about 8.19 s), the report ends there and the next one starts with its own reference time.
+
 ## TWCC send-side bandwidth estimation
 
 [TWCC](https://datatracker.ietf.org/doc/html/draft-holmer-rmcat-transport-wide-cc-extensions-01) provides transport-wide feedback; the **estimation algorithm is pluggable**.
@@ -652,6 +748,7 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 
 **Scope notes (ticket constraints / known differences):**
 
+- A late arrival can correct a missing status once within the last 256 reported transport sequence numbers. The receiver groups consecutive corrections and keeps the next regular report at its original position. The default lightweight estimator measures only packets reported in order, so corrections do not lower its estimate, also when the report of the loss did not arrive. GCC counts a corrected packet for loss and the acknowledged bitrate, not for probes or delay. The lightweight estimator of a werift sender without this change does not know corrections: its `availableBitrate` drops temporarily, to less than half of the real rate, whenever packets arrive late at an updated receiver (or a libwebrtc one). Update the sending side as well.
 - Transport-wide sequence numbers, `ReceiverTWCC`, and TWCC RTCP delivery are **per DTLS transport**. Each `RTCRtpSender` still has its own `BandwidthEstimator`; feedback is fanned out and each estimator matches only its own `SentInfo`. Transport-level GCC/pacer allocation is a non-goal.
 - `sender.senderBWE.onCongestion` / `onCongestionScore` remain a **one-release TypeScript compatibility surface**. They fire only on `LightweightBandwidthEstimator`; GCC/disabled expose no-op Events. Prefer `sender.senderBWE as LightweightBandwidthEstimator` or `isLightweightBandwidthEstimator`.
 - GCC follows libwebrtc goog_cc as a reference, but does not aim for a 1:1 match. Tests check GCC behavior in a simulated bottleneck: it backs off under congestion and loss, ramps up with probes, and backs off when feedback stops. They do not pin libwebrtc's exact order of operations or boundary values. `GCC_KNOWN_DIFFERENCES` (`GccBandwidthEstimator.knownDifferences`) lists known gaps (no REMB, lightweight pacer, float/clock drift, etc.) for reference.

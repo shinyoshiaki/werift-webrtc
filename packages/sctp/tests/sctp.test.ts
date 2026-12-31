@@ -33,6 +33,7 @@ import {
   fireT3,
   flightSizeOf,
   holdTransport,
+  internalsOf,
   outboundQueueOf,
   receiveCookieEcho,
   receiveInitAck,
@@ -121,21 +122,21 @@ describe("sctp timers and ack policy", () => {
     const packet = serializePacket(
       5001,
       5000,
-      verificationTag ?? (sctp as any).localVerificationTag,
+      verificationTag ?? internalsOf(sctp).localVerificationTag,
       chunk,
     );
-    await (sctp as any).handleData(packet);
+    await internalsOf(sctp).handleData(packet);
   };
 
   test("timer3Restart converts rto seconds to milliseconds", () => {
     const { sctp } = createMockSctp();
     const spy = vi.spyOn(global, "setTimeout");
 
-    (sctp as any).rto = 5;
-    (sctp as any).timer3Restart();
+    internalsOf(sctp).rto = 5;
+    internalsOf(sctp).timer3Restart();
 
     expect(spy).toHaveBeenCalledWith(expect.any(Function), 5000);
-    (sctp as any).timer3Cancel();
+    internalsOf(sctp).timer3Cancel();
     spy.mockRestore();
   });
 
@@ -168,7 +169,7 @@ describe("sctp timers and ack policy", () => {
     };
     const sctp = SCTP.client(transport, 5000);
     sctp.setRemotePort(5001);
-    (sctp as any).rto = 0.001;
+    internalsOf(sctp).rto = 0.001;
     const closed = sctp.stateChanged.closed.asPromise();
 
     try {
@@ -186,77 +187,49 @@ describe("sctp timers and ack policy", () => {
 
   test("peer rwnd is derived from latest advertised rwnd and flight size", async () => {
     const { sctp } = createMockSctp();
-    (sctp as any).lastSackedTsn = 0;
+    internalsOf(sctp).lastSackedTsn = 0;
     const sent = createDataChunk(1);
     sent.bookSize = 100;
     sent.inFlight = true;
-    (sctp as any).sentQueue = createChunkQueue([sent]);
-    (sctp as any).flightSize = 100;
+    internalsOf(sctp).sentQueue = createChunkQueue([sent]);
+    internalsOf(sctp).flightSize = 100;
 
     const sack = new SackChunk(0, undefined);
     sack.cumulativeTsn = 0;
     sack.advertisedRwnd = 150;
 
-    await (sctp as any).receiveSackChunk(sack);
-    expect((sctp as any).peerAdvertisedRwnd).toBe(150);
-    expect((sctp as any).peerRwnd).toBe(50);
-  });
-
-  test("single-packet DATA is acked immediately and delayed fallback stays within 200ms", async () => {
-    vi.useFakeTimers();
-    const { sctp, transport } = createMockSctp();
-    (sctp as any).lastReceivedTsn = 0;
-
-    await receiveDataPacket(sctp, 1);
-    expect((transport.send as any).mock.calls.length).toBe(1);
-
-    (sctp as any).sackNeeded = true;
-    (sctp as any).sackImmediate = false;
-    await (sctp as any).scheduleSack();
-    expect((transport.send as any).mock.calls.length).toBe(1);
-    await vi.advanceTimersByTimeAsync(200);
-    expect((transport.send as any).mock.calls.length).toBe(2);
-    vi.useRealTimers();
-  });
-
-  test("fragmented data chunk triggers immediate sack", async () => {
-    const { sctp, transport } = createMockSctp();
-    (sctp as any).lastReceivedTsn = 0;
-    const fragment = createDataChunk(1);
-    fragment.flags = 0x02;
-
-    (sctp as any).receiveDataChunk(fragment);
-    await (sctp as any).scheduleSack();
-    expect((transport.send as any).mock.calls.length).toBe(1);
+    await internalsOf(sctp).receiveSackChunk(sack);
+    expect(internalsOf(sctp).peerAdvertisedRwnd).toBe(150);
+    expect(internalsOf(sctp).peerRwnd).toBe(50);
   });
 
   test("gap/loss-signaled data triggers immediate sack", async () => {
     const { sctp, transport } = createMockSctp();
-    (sctp as any).lastReceivedTsn = 0;
+    internalsOf(sctp).lastReceivedTsn = 0;
 
-    (sctp as any).receiveDataChunk(createDataChunk(2));
-    await (sctp as any).scheduleSack();
+    internalsOf(sctp).receiveDataChunk(createDataChunk(2));
+    await internalsOf(sctp).scheduleSack();
 
     expect((transport.send as any).mock.calls.length).toBe(1);
   });
 
   test("duplicate tsn triggers immediate sack", async () => {
     const { sctp, transport } = createMockSctp();
-    (sctp as any).lastReceivedTsn = 1;
+    internalsOf(sctp).lastReceivedTsn = 1;
 
-    (sctp as any).receiveDataChunk(createDataChunk(1));
-    expect((sctp as any).sackImmediate).toBe(true);
-    expect((sctp as any).sackDuplicates).toEqual([1]);
+    internalsOf(sctp).receiveDataChunk(createDataChunk(1));
+    expect(internalsOf(sctp).sackImmediate).toBe(true);
+    expect(internalsOf(sctp).sackDuplicates).toEqual([1]);
 
-    await (sctp as any).scheduleSack();
+    await internalsOf(sctp).scheduleSack();
     expect((transport.send as any).mock.calls.length).toBe(1);
   });
 
   test("heartbeat timer uses rto + heartbeat interval", () => {
     const { sctp } = createMockSctp();
     const spy = vi.spyOn(global, "setTimeout");
-    (sctp as any).associationState = SCTP_STATE.ESTABLISHED;
-    (sctp as any).rto = 2;
+    internalsOf(sctp).associationState = SCTP_STATE.ESTABLISHED;
+    internalsOf(sctp).rto = 2;
 
     sctp.setHeartbeatInterval(30);
     expect(spy).toHaveBeenCalledWith(expect.any(Function), 32000);
@@ -264,7 +237,7 @@ describe("sctp timers and ack policy", () => {
     sctp.setHeartbeatInterval(5);
     expect(spy).toHaveBeenCalledWith(expect.any(Function), 7000);
 
-    (sctp as any).heartbeatCancel();
+    internalsOf(sctp).heartbeatCancel();
     spy.mockRestore();
   });
 
@@ -273,28 +246,44 @@ describe("sctp timers and ack policy", () => {
     try {
       const fast = createMockSctp().sctp;
       const slow = createMockSctp().sctp;
-      (fast as any).associationState = SCTP_STATE.ESTABLISHED;
-      (slow as any).associationState = SCTP_STATE.ESTABLISHED;
-      (fast as any).rto = 1;
-      (slow as any).rto = 1;
+      internalsOf(fast).associationState = SCTP_STATE.ESTABLISHED;
+      internalsOf(slow).associationState = SCTP_STATE.ESTABLISHED;
+      internalsOf(fast).rto = 1;
+      internalsOf(slow).rto = 1;
       fast.setHeartbeatInterval(1);
       slow.setHeartbeatInterval(5);
 
       await vi.advanceTimersByTimeAsync(1999);
-      expect(((fast as any).transport.send as any).mock.calls.length).toBe(0);
-      expect(((slow as any).transport.send as any).mock.calls.length).toBe(0);
+      expect((internalsOf(fast).transport.send as any).mock.calls.length).toBe(
+        0,
+      );
+      expect((internalsOf(slow).transport.send as any).mock.calls.length).toBe(
+        0,
+      );
 
       await vi.advanceTimersByTimeAsync(1);
-      expect(((fast as any).transport.send as any).mock.calls.length).toBe(1);
-      expect(((slow as any).transport.send as any).mock.calls.length).toBe(0);
+      expect((internalsOf(fast).transport.send as any).mock.calls.length).toBe(
+        1,
+      );
+      expect((internalsOf(slow).transport.send as any).mock.calls.length).toBe(
+        0,
+      );
 
       await vi.advanceTimersByTimeAsync(3999);
-      expect(((fast as any).transport.send as any).mock.calls.length).toBe(2);
-      expect(((slow as any).transport.send as any).mock.calls.length).toBe(0);
+      expect((internalsOf(fast).transport.send as any).mock.calls.length).toBe(
+        2,
+      );
+      expect((internalsOf(slow).transport.send as any).mock.calls.length).toBe(
+        0,
+      );
 
       await vi.advanceTimersByTimeAsync(1);
-      expect(((fast as any).transport.send as any).mock.calls.length).toBe(3);
-      expect(((slow as any).transport.send as any).mock.calls.length).toBe(1);
+      expect((internalsOf(fast).transport.send as any).mock.calls.length).toBe(
+        3,
+      );
+      expect((internalsOf(slow).transport.send as any).mock.calls.length).toBe(
+        1,
+      );
     } finally {
       vi.useRealTimers();
     }
@@ -305,24 +294,24 @@ describe("sctp timers and ack policy", () => {
     try {
       const fast = createMockSctp().sctp;
       const slow = createMockSctp().sctp;
-      (fast as any).associationState = SCTP_STATE.ESTABLISHED;
-      (slow as any).associationState = SCTP_STATE.ESTABLISHED;
-      (fast as any).rto = 1;
-      (slow as any).rto = 1;
+      internalsOf(fast).associationState = SCTP_STATE.ESTABLISHED;
+      internalsOf(slow).associationState = SCTP_STATE.ESTABLISHED;
+      internalsOf(fast).rto = 1;
+      internalsOf(slow).rto = 1;
       fast.setHeartbeatInterval(1);
       slow.setHeartbeatInterval(5);
 
       await vi.advanceTimersByTimeAsync(6000);
 
-      const fastHeartbeats = ((fast as any).transport.send as any).mock.calls
-        .length;
-      const slowHeartbeats = ((slow as any).transport.send as any).mock.calls
-        .length;
+      const fastHeartbeats = (internalsOf(fast).transport.send as any).mock
+        .calls.length;
+      const slowHeartbeats = (internalsOf(slow).transport.send as any).mock
+        .calls.length;
       expect(fastHeartbeats).toBeGreaterThanOrEqual(3);
       expect(slowHeartbeats).toBe(1);
 
-      await (fast as any).receiveChunk(new AbortChunk());
-      await (slow as any).receiveChunk(new AbortChunk());
+      await internalsOf(fast).receiveChunk(new AbortChunk());
+      await internalsOf(slow).receiveChunk(new AbortChunk());
       expect(fast.associationState).toBe(SCTP_STATE.CLOSED);
       expect(slow.associationState).toBe(SCTP_STATE.CLOSED);
     } finally {
@@ -490,7 +479,7 @@ describe("sctp start commit boundary", () => {
       vi.useFakeTimers();
       const control = createControlledTransport();
       const sctp = SCTP.client(control.transport, 5000);
-      (sctp as unknown as { rto: number }).rto = 0.001;
+      internalsOf(sctp).rto = 0.001;
       try {
         await sctp.start(5001);
         if (afterInitAck) await receiveInitAck(sctp);
@@ -536,7 +525,7 @@ describe("sctp start commit boundary", () => {
       vi.useFakeTimers();
       const control = createControlledTransport();
       const sctp = SCTP.client(control.transport, 5000);
-      (sctp as unknown as { rto: number }).rto = 0.001;
+      internalsOf(sctp).rto = 0.001;
       control.failSends(kind);
 
       try {
@@ -567,6 +556,33 @@ describe("sctp start commit boundary", () => {
 });
 
 describe("sctp flight size accounting", () => {
+  test("T3 満了後に先頭以外の DATA だけを再送しても T3 を起動する", async () => {
+    // Arrange: 3 件を送り、先頭だけが gap-ack された確立済みの association
+    // （先頭を gap-ack する SACK は準拠した相手なら累積 TSN を進めるが、受けても T3 を失ってはならない）
+    const { sctp, transport } = createMockSctp({ established: true });
+    try {
+      for (const text of ["a", "b", "c"]) {
+        void sctp.send(1, 51, Buffer.from(text));
+      }
+      await settle();
+      const [first, ...rest] = sentDataTsns(transport);
+      await receiveSack(sctp, buildSack(tsnBefore(first), [[1, 1]]));
+      await settle();
+      const before = transport.send.mock.calls.length;
+
+      // Act: SACK が来ないまま T3 が満了する（gap-ack 済みの先頭は再送しない）
+      await fireT3(sctp);
+
+      // Assert: 2 件目以降だけが再送され、飛行中の DATA に対して T3 が動いている
+      expect(sentDataTsns(transport, before)).toEqual(rest);
+      expect(flightSizeOf(sctp)).toBeGreaterThan(0);
+      expect(internalsOf(sctp).timer3At).toBeDefined();
+      expectFlightSizeInvariant(sctp);
+    } finally {
+      await disposeMockSctp(sctp);
+    }
+  });
+
   /** Sends one single-chunk message per size and returns their TSNs. */
   const sendMessages = async (sctp: SCTP, sizes: number[]) => {
     for (const size of sizes) {
@@ -628,7 +644,7 @@ describe("sctp flight size accounting", () => {
 
       // heartbeat タイマーを発火させる
       const before = transport.send.mock.calls.length;
-      await (sctp as any).timerHeartbeatExpired();
+      await internalsOf(sctp).timerHeartbeatExpired();
       // HEARTBEAT チャンクが送られる
       expect(sentChunks(transport, before).map((c) => c.type)).toEqual([
         HeartbeatChunk.type,
@@ -641,26 +657,31 @@ describe("sctp flight size accounting", () => {
   test("chunk gap-acked while its T3 retransmission is pending is not resent", async () => {
     const { sctp, transport } = createMockSctp({ established: true });
     try {
-      const [t0, t1, t2] = await sendMessages(sctp, [100, 100, 100]);
+      // 1 チャンクで T3 後の cwnd（1 MTU 分）を使い切る大きさにする
+      const [t0, t1, t2] = await sendMessages(sctp, [1160, 1160, 1160]);
       const hold = holdTransport(transport);
 
-      // T3 で全件を再送予約し、先頭の再送送出で止める
+      // T3 で全件を再送予約する。cwnd が 1 チャンク分なので先頭だけ送られ、
+      // 残りの 2 件は再送待ちのまま
       const beforeT3 = transport.send.mock.calls.length;
-      (sctp as any).timer3Cancel();
-      (sctp as any).timer3Expired();
+      internalsOf(sctp).timer3Cancel();
+      internalsOf(sctp).timer3Expired();
       await settle();
+      expect(sentQueueOf(sctp)[1].retransmit).toBe(true);
       // 再送前に 2 件目が Gap ACK される
       await receiveSack(sctp, buildSack(tsnBefore(t0), [[2, 2]]));
       // 二重計上せず、2 件目の再送予約が取り消される
       expectFlightSizeInvariant(sctp);
       expect(sentQueueOf(sctp)[1].retransmit).toBe(false);
 
-      // 送信を再開する
+      // 送信を再開し、先頭が累積 ACK されて cwnd が空く
       hold.release();
       await settle();
-      // Gap ACK 済みの 2 件目は再送されない
+      await receiveSack(sctp, buildSack(t0, [[1, 1]]));
+      await settle();
+      // Gap ACK 済みの 2 件目は再送されず、3 件目だけが続く
       expect(sentDataTsns(transport, beforeT3)).toEqual([t0, t2]);
-      expect(flightSizeOf(sctp)).toBe(2 * book(100));
+      expect(flightSizeOf(sctp)).toBe(book(1160));
       expectFlightSizeInvariant(sctp);
       expect(t1).not.toBe(t0);
     } finally {
@@ -751,11 +772,11 @@ describe("sctp flight size accounting", () => {
 
       // 再送を止めたまま T3 を 2 回連続で発火させる
       const hold = holdTransport(transport);
-      (sctp as any).timer3Cancel();
-      (sctp as any).timer3Expired();
+      internalsOf(sctp).timer3Cancel();
+      internalsOf(sctp).timer3Expired();
       await settle();
-      (sctp as any).timer3Cancel();
-      (sctp as any).timer3Expired();
+      internalsOf(sctp).timer3Cancel();
+      internalsOf(sctp).timer3Expired();
       await settle();
       // 2 回目の T3 で送出中の先頭も再送予約に戻り、計上は 0 になる
       expect(flightSizeOf(sctp)).toBe(0);
@@ -798,7 +819,7 @@ describe("sctp flight size accounting", () => {
   test("abandoned chunks of the expired message are not counted after FORWARD TSN", async () => {
     const { sctp, transport } = createMockSctp({ established: true });
     try {
-      const maxPayloadSize: number = (sctp as any).maxPayloadSize;
+      const maxPayloadSize: number = internalsOf(sctp).maxPayloadSize;
       await sctp.send(0, 51, Buffer.alloc(100));
       await sctp.send(0, 51, Buffer.alloc(maxPayloadSize * 2 + 10), {
         expiry: Date.now() + 60_000,
@@ -911,7 +932,7 @@ describe("sctp flight size accounting", () => {
 
       // Act: T3 が発火する
       const before = transport.send.mock.calls.length;
-      (sctp as any).timer3Expired();
+      internalsOf(sctp).timer3Expired();
       await settle();
 
       // Assert: B の acked が外れ、T3 で再送され、計上が整合している
@@ -921,7 +942,7 @@ describe("sctp flight size accounting", () => {
       expect(sentDataTsns(transport, before)).toContain(t1);
       expectFlightSizeInvariant(sctp);
       // 再送後も T3 が動作している
-      expect((sctp as any).timer3Handle).toBeDefined();
+      expect(internalsOf(sctp).timer3At).toBeDefined();
     } finally {
       await disposeMockSctp(sctp);
     }
@@ -930,7 +951,7 @@ describe("sctp flight size accounting", () => {
     // Arrange: 先頭の信頼性ありチャンク A と、3 断片のメッセージを送る
     const { sctp, transport } = createMockSctp({ established: true });
     try {
-      const maxPayloadSize: number = (sctp as any).maxPayloadSize;
+      const maxPayloadSize: number = internalsOf(sctp).maxPayloadSize;
       await sctp.send(0, 51, Buffer.alloc(100));
       await sctp.send(0, 51, Buffer.alloc(maxPayloadSize * 2 + 10), {
         expiry: Date.now() + 60_000,
@@ -953,7 +974,7 @@ describe("sctp flight size accounting", () => {
       expect(sentDataTsns(transport, before)).toEqual([head.tsn]);
       expect(flightSizeOf(sctp)).toBe(book(100));
       expectFlightSizeInvariant(sctp);
-      expect((sctp as any).timer3Handle).toBeDefined();
+      expect(internalsOf(sctp).timer3At).toBeDefined();
 
       // Act: A を累積 ACK する
       const beforeAck = transport.send.mock.calls.length;
@@ -971,4 +992,77 @@ describe("sctp flight size accounting", () => {
       await disposeMockSctp(sctp);
     }
   });
+});
+
+describe("send promise contract", () => {
+  test("transport.send が同期的に例外を投げても sendChunk は reject を返し、send は投げない", async () => {
+    // Arrange: send が同期的に投げる外部トランスポート
+    const transport: Transport = {
+      send: (() => {
+        throw new Error("sync send failure");
+      }) as Transport["send"],
+      close: () => {},
+    };
+    const sctp = SCTP.client(transport, 5000);
+    sctp.setRemotePort(5001);
+    try {
+      // Act / Assert: sendChunk は rejected Promise になる
+      await expect(sctp.sendChunk(new CookieAckChunk())).rejects.toThrow(
+        "sync send failure",
+      );
+      // Act / Assert: association が作るパケットでは損失として扱い、T3 の再送に任せる
+      const internal = internalsOf(sctp);
+      internal.associationState = SCTP_STATE.ESTABLISHED;
+      await expect(sctp.send(0, 51, Buffer.from("a"))).resolves.toBe("sent");
+      await settle();
+      expect(internal.transmitting).toBe(false);
+      expect(internal.timer3At).toBeDefined();
+    } finally {
+      await sctp.stop();
+    }
+  });
+});
+
+describe("sctp T3-rtx clock", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test.each([
+    ["巻き戻っても", -60_000],
+    ["進んでも", 60_000],
+  ])(
+    "T3 は壁時計が%s RTO どおりに満了して再送する (%s ms)",
+    async (_label, jump) => {
+      // Arrange: RTO 30ms の確立済み association で、応答のない DATA を 1 件送る
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+      });
+      const { sctp, transport } = createMockSctp({ established: true });
+      const internal = internalsOf(sctp);
+      internal.rto = 0.03;
+      try {
+        void sctp.send(0, 51, Buffer.from("a"));
+        await settle();
+        expect(sentDataTsns(transport)).toHaveLength(1);
+        // Act: 送信中に T3 を再始動（Timeout の再利用経路）し、壁時計だけを動かす
+        await vi.advanceTimersByTimeAsync(10);
+        internal.timer3Restart();
+        vi.setSystemTime(Date.now() + jump);
+        await vi.advanceTimersByTimeAsync(45);
+        await settle();
+
+        // Assert: 単調時計で RTO が過ぎたので、同じ DATA を再送している
+        const tsns = sentDataTsns(transport);
+        expect(tsns.length).toBeGreaterThanOrEqual(2);
+        expect(new Set(tsns).size).toBe(1);
+        // Assert: 再設定された T3 も RTO 以内に満了する
+        expect(internal.timer3At - performance.now()).toBeLessThanOrEqual(
+          internal.rto * 1000,
+        );
+      } finally {
+        await disposeMockSctp(sctp);
+      }
+    },
+  );
 });

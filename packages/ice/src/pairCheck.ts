@@ -6,7 +6,7 @@ import { TransactionTimeout } from "./exceptions";
 import type { CandidatePair } from "./iceBase";
 import type { Address } from "./imports/common";
 import type { MessageIntegrityMode } from "./stun/const";
-import type { Message } from "./stun/message";
+import type { Message, StunIntegrityKey } from "./stun/message";
 
 /** One Binding request of a check, and whether it carries USE-CANDIDATE. */
 export type CheckAttempt = { request: Message; nominate: boolean };
@@ -29,6 +29,8 @@ type PairCheckHost = {
   pair: CandidatePair;
   /** The remote password, the requests' integrity key. */
   integrityKey: Buffer;
+  /** `integrityKey` already prepared, so a request does not prepare it again. */
+  preparedIntegrityKey?: StunIntegrityKey;
   integrityAlgorithm?: MessageIntegrityMode;
   /** Ends every transaction of the check. */
   signal: AbortSignal;
@@ -163,17 +165,21 @@ export class PairCheck {
 
   private async request(attempt: CheckAttempt) {
     const { pair, integrityKey, integrityAlgorithm, timing } = this.host;
+    const { preparedIntegrityKey } = this.host;
     pair.requestsSent++;
     const sentAt = this.lastSentAt;
     try {
       const [response, addr] = await pair.protocol.request(
         attempt.request,
         pair.remoteAddr,
-        integrityKey,
+        // A `Protocol` implementation gets its own copy on every request.
+        // Test: tests/stun/preparedIntegrityKey.test.ts "Protocol.request receives the remote password bytes as a fresh Buffer on every connectivity and consent check"
+        Buffer.from(integrityKey),
         {
           retransmissions: 0,
           responseTimeout: timing().timeoutMs,
           integrityAlgorithm,
+          preparedIntegrityKey,
           signal: this.ended.signal,
         },
       );

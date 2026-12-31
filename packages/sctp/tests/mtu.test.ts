@@ -2,12 +2,14 @@ import { vi } from "vitest";
 
 import {
   DEFAULT_SCTP_MTU,
-  SCTP,
   maxPayloadSizeForMtu,
+  SCTP,
+  SCTP_STATE,
   validateSctpMtu,
 } from "../src";
 import { DataChunk, parsePacket, serializePacket } from "../src/chunk";
 import type { Transport } from "../src/transport";
+import { internalsOf } from "./internals";
 
 describe("SCTP outbound MTU", () => {
   test.each([
@@ -75,6 +77,8 @@ describe("SCTP outbound MTU", () => {
       };
       const sctp = SCTP.client(transport, 5000, { mtu });
       sctp.setRemotePort(5001);
+      // DATA は接続してから出る
+      internalsOf(sctp).associationState = SCTP_STATE.ESTABLISHED;
       const message = Buffer.alloc(size, 0x5a);
 
       // Act: configured MTU を使って message を送信する。
@@ -83,9 +87,13 @@ describe("SCTP outbound MTU", () => {
       // Assert: 全 fragment が MTU 内で、結合すると元の message に一致する。
       expect(packets).toHaveLength(chunks);
       expect(packets.every((packet) => packet.length <= mtu)).toBe(true);
+      // 断片は MTU 近くまで埋まるので 1 パケット 1 断片。チャンク列として結合する
+      expect(packets.map((packet) => parsePacket(packet)[3].length)).toEqual(
+        packets.map(() => 1),
+      );
       const reassembled = Buffer.concat(
-        packets.map(
-          (packet) => (parsePacket(packet)[3][0] as DataChunk).userData,
+        packets.flatMap((packet) =>
+          parsePacket(packet)[3].map((chunk) => (chunk as DataChunk).userData),
         ),
       );
       expect(reassembled).toEqual(message);
@@ -106,6 +114,7 @@ describe("SCTP outbound MTU", () => {
     };
     const sctp = SCTP.client(transport);
     sctp.setRemotePort(5001);
+    internalsOf(sctp).associationState = SCTP_STATE.ESTABLISHED;
 
     // Act: ordering / reliability の異なる経路で fragmentation を行う。
     await sctp.send(1, 51, Buffer.alloc(1161), options);

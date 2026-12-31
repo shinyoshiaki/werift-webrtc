@@ -44,8 +44,11 @@ impl Drop for Instance {
 ///
 /// When the library hits a fatal trap (an internal error, not a rejected
 /// input), the calling thread stops for good, because returning would abort
-/// the process. Do not call it from a UI thread or a shared thread pool; the
-/// `Driver` types run it on a thread of their own.
+/// the process. Do not call it from a UI thread or a shared thread pool;
+/// [`crate::TurnServerDriver`] and [`crate::UdpTurnServer`] run it on the
+/// workers of a [`crate::WorkerPool`]. An ended thread leaves the memory of its
+/// instance behind (about 51 KiB; 123 KiB with the feature `sctp`), so keep the
+/// threads that use it.
 #[derive(Clone)]
 pub struct Library {
     _instance: Rc<Instance>,
@@ -104,7 +107,9 @@ impl Library {
     /// result and releases it.
     ///
     /// # Safety
-    /// `call` must pass both pointers to such an export and nothing else.
+    /// `call` must pass both pointers to such an export and nothing else. `read`
+    /// must not enter the library, and so must not run code of the caller: the
+    /// `werift_reset` of a nested call would release the bytes it reads.
     pub(crate) unsafe fn read_buffer<T>(
         &self,
         call: impl FnOnce(*mut *const u8, *mut i64),
