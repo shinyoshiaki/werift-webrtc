@@ -19,6 +19,8 @@ export async function randomPort(
     socket.bind({
       port: 0,
       address: interfaceAddress(protocol, interfaceAddresses),
+      // See findPort.
+      exclusive: true,
     }),
   );
 
@@ -64,6 +66,10 @@ export async function findPort(
       socket.bind({
         port: i,
         address,
+        // In a cluster worker a shared bind succeeds on a port another worker
+        // uses, so the port would look free.
+        // Test: packages/common/tests/cluster.test.ts "findPort skips a port another worker uses"
+        exclusive: true,
       }),
     );
 

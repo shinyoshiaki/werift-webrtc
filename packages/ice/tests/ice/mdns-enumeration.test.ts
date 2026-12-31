@@ -20,9 +20,16 @@ let os: ReturnType<typeof stubNetworkInterfaces>;
 let crash: ReturnType<typeof trackUncaught>;
 const lookups: MdnsLookup[] = [];
 
-/** Resolves once the mDNS socket of `lookup` has bound (and listens). */
-const ready = (lookup: MdnsLookup) =>
-  new Promise<void>((resolve) => lookup.mdnsInstance.once("ready", resolve));
+/**
+ * Resolves once the mDNS socket of `lookup` has bound (and listens).
+ * werift が bind するため、multicast-dns の "ready" は 'listening' の直前に出る。
+ */
+const ready = async (lookup: MdnsLookup) => {
+  await new Promise<void>((resolve) =>
+    lookup.mdnsInstance.once("ready", resolve),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+};
 
 beforeEach(() => {
   os = stubNetworkInterfaces();

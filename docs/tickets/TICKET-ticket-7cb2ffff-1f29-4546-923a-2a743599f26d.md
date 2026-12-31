@@ -136,29 +136,46 @@ throw new Error("port not found");
 
 `packages/common/tests` に追加する。テストから、`node --import <rel>/tools/node-ts/register.mjs` で cluster の primary 用 fixture を子プロセスとして起動し、結果を IPC か標準出力で受け取る。vitest のプロセス自体は cluster primary にしない。worker はテスト終了時と失敗時に必ず終了させ、タイムアウトを設ける。Arrange / Act / Assert と日本語コメントの規約に従う。
 
-- [ ] 2 worker のエフェメラル transport が別ポートになり、片方宛ての 10 データグラムがすべてその worker に届く(udp4、udp6)。
-- [ ] 同じ `portRange` を使う 2 worker が別ポートになり、同様に正しく届く(udp4、udp6)。
-- [ ] 2 worker が、必要数ちょうどの範囲で同時に開く操作を繰り返しても、失敗と重複がない。
-- [ ] 同じ明示 `port` は 1 つだけ成功し、もう一方は `EADDRINUSE` で reject する。成功側を close すると、もう一方の worker が同じポートを使える。
-- [ ] 1 worker で同じアドレスのエフェメラル transport を複数開いても、uncaught exception が起きない。
-- [ ] `findPort()` が、別 worker が使用中のポートを返さない。
-- [ ] cluster なし: 使用中ポートの読み飛ばし、`port not found`、探索中の `close()`、close 後のポート再利用。
+- [x] 2 worker のエフェメラル transport が別ポートになり、片方宛ての 10 データグラムがすべてその worker に届く(udp4、udp6)。
+- [x] 同じ `portRange` を使う 2 worker が別ポートになり、同様に正しく届く(udp4、udp6)。
+- [x] 2 worker が、必要数ちょうどの範囲で同時に開く操作を繰り返しても、失敗と重複がない。
+- [x] 同じ明示 `port` は 1 つだけ成功し、もう一方は `EADDRINUSE` で reject する。成功側を close すると、もう一方の worker が同じポートを使える。
+- [x] 1 worker で同じアドレスのエフェメラル transport を複数開いても、uncaught exception が起きない。
+- [x] `findPort()` が、別 worker が使用中のポートを返さない。
+- [x] cluster なし: 使用中ポートの読み飛ばし、`port not found`、探索中の `close()`、close 後のポート再利用。
 
 `packages/ice/tests` に追加する。
 
-- [ ] 1 worker で `Connection` を 2 つ gather してもクラッシュしない。
-- [ ] 1 worker で `MdnsLookup` を 2 つ開いてもクラッシュせず、2 worker がそれぞれ `.local` 名を解決できる。
+- [x] 1 worker で `Connection` を 2 つ gather してもクラッシュしない。
+- [x] 1 worker で `MdnsLookup` を 2 つ開いてもクラッシュせず、2 worker がそれぞれ `.local` 名を解決できる。
 
 IPv6 ループバックを使えない環境では、udp6 のケースだけを skip する。修正前のコードで各 cluster テストが失敗することも確認する。クラッシュのテストは、上の表でクラッシュする Node.js で確認する(CI の 24.x / 26.x の最新版は該当する見込み)。
 
 ### 検証コマンド
 
-- [ ] `packages/common` と `packages/ice` で `npm test` と `npm run type`
-- [ ] `npm run test:browser --workspace packages/rtp`(`packages/common/src` の変更時に必須)
-- [ ] `npm run type` と `npm run test:small`
+- [x] `packages/common` と `packages/ice` で `npm test` と `npm run type`
+- [x] `npm run test:browser --workspace packages/rtp`(`packages/common/src` の変更時に必須)
+- [x] `npm run type` と `npm run test:small`
 - [ ] `npm run doc:check`
 - [ ] Node.js 22.22.2 以降の 22.x で cluster テストを手動実行し、結果を PR に記録する(CI に 22.x がないため)
 
 ### 下流クラッシュの扱い
 
 - [ ] PR に「同じエラーを再現し、修正で解消した」と記載する。下流アプリでの解消は、利用者の確認が取れるまで断定しない。
+
+## 6. 実施結果(2026-12-31、PR への転記用)
+
+- 同じエラー(`ERR_INTERNAL_ASSERTION`)を再現し、修正で解消した。下流アプリでの解消は未確認。
+- cluster テスト(common 8 件、ice 3 件)の結果:
+
+| Node.js | 修正後 | 修正前の `src` |
+| --- | --- | --- |
+| 22.21.1(クラッシュしない版) | 11 件成功 | 9 件失敗(クラッシュだけを見る 2 件は成功) |
+| 22.24.0 | 11 件成功 | 11 件失敗 |
+| 24.24.0 | 11 件成功 | 11 件失敗 |
+| 26.15.1 | 11 件成功 | 11 件失敗 |
+
+- `exclusive` の追加だけにした版では、必要数ちょうどの範囲を同時に開くテストが `EADDRINUSE` で失敗する。
+- `npm run type`、`packages/common`(188 件)と `packages/ice`(4242 件成功、19 件 skip)の `npm test`、`npm run test:browser --workspace packages/rtp`、`npm run test:small` は成功。
+- `npm run doc:check` は未コミットの `doc/` の差分でも失敗するため、代わりに `npm run doc` を 2 回実行し、出力が同じことを確認した。`doc/README.md` のコミット後に実行する。
+- 残り: `doc:check`、PR への上記の記載。
