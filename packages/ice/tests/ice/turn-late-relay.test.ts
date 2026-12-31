@@ -19,7 +19,12 @@ import {
   createTurnGate,
 } from "./turnTcpFallbackUtils";
 
-vi.mock("node:timers/promises", () => import("./virtualTimersPromises"));
+vi.mock(
+  "node:timers/promises",
+  () =>
+    // hoist-imports-allow: mock factory lazy-loads the timer replacement
+    import("./virtualTimersPromises"),
+);
 
 /**
  * A TURN/UDP relay that comes after the connection over TURN/TCP, when the

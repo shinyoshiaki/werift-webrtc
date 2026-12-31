@@ -12,7 +12,9 @@ import {
 
 vi.mock(
   "node:timers/promises",
-  () => import("../../ice/virtualTimersPromises"),
+  () =>
+    // hoist-imports-allow: mock factory lazy-loads the timer replacement
+    import("../../ice/virtualTimersPromises"),
 );
 
 /**
