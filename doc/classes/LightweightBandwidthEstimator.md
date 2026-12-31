@@ -15,6 +15,11 @@ specific to this estimator and are not part of the shared interface. GCC send-pa
 RTT, process interval) are no-ops so [RTCRtpSender](RTCRtpSender.md) can call them
 unconditionally.
 
+Only packets reported in order count toward the rates: a packet that a later
+feedback corrects to received does not. When feedback does not arrive, only
+whole video frames count, and the packets it covered as far as the others were
+received (see `CumulativeResult`).
+
 ## See
 
 CumulativeResult
