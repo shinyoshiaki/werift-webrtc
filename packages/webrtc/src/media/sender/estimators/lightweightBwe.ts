@@ -17,6 +17,10 @@ const SCORE_MAX = 10;
  * estimator must stay backward compatible).
  */
 const kLightweightSentInfoMaxAgeMs = 10_000;
+/** A measurement that got no rate within this time starts over. */
+const kMeasurementTimeoutMs = 1_000;
+/** The same with missing feedback, while enough packets are reported. */
+const kGapMeasurementTimeoutMs = 3_000;
 
 /**
  * Lightweight cumulative min(send, recv) bandwidth estimator (mediasoup-inspired).
@@ -27,6 +31,11 @@ const kLightweightSentInfoMaxAgeMs = 10_000;
  * specific to this estimator and are not part of the shared interface. GCC send-path hooks (probe, pacing,
  * RTT, process interval) are no-ops so {@link RTCRtpSender} can call them
  * unconditionally.
+ *
+ * Only packets reported in order count toward the rates: a packet that a later
+ * feedback corrects to received does not. When feedback does not arrive, only
+ * whole video frames count, and the packets it covered as far as the others were
+ * received (see `CumulativeResult`).
  *
  * @see CumulativeResult
  */
@@ -101,12 +110,35 @@ export class LightweightBandwidthEstimator
     // sender: ignore it like GCC does, so an idle sender does not count it
     // toward congestion (develop only ever delivered the sender's own TWCC).
     const nowMs = this.clock();
-    const packets = this.feedbackAdapter.onFeedback(feedback, nowMs);
-    if (packets.length === 0) return;
+    const received = this.feedbackAdapter.onFeedback(feedback, nowMs);
+    // Measure only packets reported in order. A late one (a correction, or a
+    // reordered feedback) was sent in an interval that is usually measured by
+    // now: it would stretch the send time back over that interval without the
+    // bytes sent in it, and the rate would come out far too low.
+    const packets = received.filter((packet) => !packet.late);
+    const { forward, missing, unconfirmed, previous } =
+      this.feedbackAdapter.order;
+    // The same holds for a correction whose loss report did not arrive, which
+    // only the feedback after it reveals.
+    if (forward && previous === "correction") this.cumulativeResult.restore();
+    if (packets.length === 0) {
+      if (unconfirmed) this.cumulativeResult.mark();
+      this.cumulativeResult.addMissing(missing);
+      return;
+    }
 
-    const elapsedMs = nowMs - this.cumulativeResult.firstPacketSentAtMs;
-    if (elapsedMs > 1000) {
-      this.cumulativeResult.reset();
+    let elapsedMs = nowMs - this.cumulativeResult.firstPacketSentAtMs;
+    // With missing feedback it can take longer until enough time is measured,
+    // although the packets arrive: that is no congestion, measure on for a while.
+    const { hasGap, addedPackets } = this.cumulativeResult;
+    const timeoutMs =
+      hasGap && addedPackets >= 20
+        ? kGapMeasurementTimeoutMs
+        : kMeasurementTimeoutMs;
+    if (elapsedMs > timeoutMs) {
+      this.cumulativeResult.timeout();
+      // The old time must not pass for that of the new measurement.
+      if (hasGap) elapsedMs = 0;
 
       // Congestion may be occurring.
 
@@ -122,24 +154,39 @@ export class LightweightBandwidthEstimator
       }
     }
 
-    for (const packet of packets) {
-      // Timing sample only: lost / ReceivedWithoutDelta carry no recvMs
-      // (recvMs === 0 is a valid time, not falsy).
-      if (packet.recvMs === undefined) continue;
+    // An unconfirmed feedback may be such a correction: publish without it.
+    if (unconfirmed) {
+      this.publishBitrate(elapsedMs);
+      this.cumulativeResult.mark();
+    }
+    this.cumulativeResult.addMissing(missing);
 
-      this.cumulativeResult.addPacket(
-        packet.sent.size,
-        packet.sent.sendingAtMs,
-        packet.recvMs,
-      );
+    for (const { received, recvMs, sent } of packets) {
+      if (!received) {
+        this.cumulativeResult.addLost(sent.size, sent.sendingAtMs);
+      } else if (recvMs !== undefined) {
+        // Timing sample only: ReceivedWithoutDelta carries no recvMs
+        // (recvMs === 0 is a valid time, not falsy).
+        this.cumulativeResult.addPacket(sent.size, sent.sendingAtMs, recvMs);
+      }
     }
 
-    if (elapsedMs >= 100 && this.cumulativeResult.numPackets >= 20) {
-      this.availableBitrate = Math.min(
-        this.cumulativeResult.sendBitrate,
-        this.cumulativeResult.receiveBitrate,
-      );
-      this.cumulativeResult.reset();
+    if (!unconfirmed) this.publishBitrate(elapsedMs);
+  }
+
+  /** Publish the measured rate once it covers enough packets and time. */
+  private publishBitrate(elapsedMs: number) {
+    const { numPackets, hasGap, sendIntervalMs, sendBitrate, receiveBitrate } =
+      this.cumulativeResult;
+    // Time without reports does not count: next to it, a few video frames
+    // could otherwise pass for a rate measured over their few milliseconds.
+    const measuredMs = hasGap ? sendIntervalMs : elapsedMs;
+    if (measuredMs >= 100 && numPackets >= 20) {
+      const bitrate = Math.min(sendBitrate, receiveBitrate);
+      // All packets sent (or received) at once: measure on until time passes.
+      if (!Number.isFinite(bitrate) || bitrate <= 0) return;
+      this.availableBitrate = bitrate;
+      this.cumulativeResult.next();
 
       if (this.congestionCounter > -COUNTER_MAX) {
         const maxBonus = Int(COUNTER_MAX / 2) + 1;
@@ -167,6 +214,7 @@ export class LightweightBandwidthEstimator
 
   rtpPacketSent(sentInfo: SentInfo) {
     this.feedbackAdapter.onSent(sentInfo);
+    this.cumulativeResult.packetSent(sentInfo.sendingAtMs);
   }
 
   reset() {

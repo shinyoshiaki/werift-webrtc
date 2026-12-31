@@ -4,6 +4,7 @@ import {
   type GccBandwidthEstimator,
   type RetransmissionBudgetOptions,
   type RetransmissionHistoryOptions,
+  type RTCDtlsTransport,
   RTCRtpCodecParameters,
   RTCRtpHeaderExtensionParameters,
   RTCRtpSender,
@@ -112,6 +113,32 @@ export function wireTwccFeedback(
     packetChunks,
   });
   return decodeTwccFeedback(new RtcpTransportLayerFeedback({ feedback }));
+}
+
+/**
+ * Arrange: keep the n-th RTP packet (from now on) back in front of the ICE
+ * socket of `dtls` until `release()`, so later ones overtake it on the wire.
+ * The sender takes it as sent. `tsn()` is its transport-wide sequence number.
+ */
+export function holdRtpOnWire(dtls: RTCDtlsTransport, n: number) {
+  const { connection } = dtls.iceTransport;
+  const send = connection.send.bind(connection);
+  let count = 0;
+  let held: { packet: Buffer; tsn: number } | undefined;
+  const spy = vi.spyOn(connection, "send").mockImplementation((data) => {
+    // SRTP だけを数える (DTLS は 2 bit の version が 0、SRTCP は 2 byte 目が 192〜223)
+    const isRtp = data[0]! >> 6 === 2 && !(data[1]! >= 192 && data[1]! <= 223);
+    if (!isRtp || count++ !== n) return send(data);
+    held = { packet: Buffer.from(data), tsn: dtls.transportSequenceNumber };
+    return Promise.resolve();
+  });
+  return {
+    tsn: () => held?.tsn,
+    release: async () => {
+      spy.mockRestore();
+      await send(held!.packet);
+    },
+  };
 }
 
 /** Internal TWCC adapter of a lightweight / GCC estimator. */
