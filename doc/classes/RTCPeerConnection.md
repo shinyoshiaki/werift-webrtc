@@ -1693,6 +1693,12 @@ a later, better pair reliably replaces the selection on both sides
 modified before `setLocalDescription`; as the controlled side it honours
 the attribute regardless. Defaults to false.
 
+Even when false, a controlling agent that moved off a selected pair that
+stopped working (`iceFailover`) sends NOMINATION next to USE-CANDIDATE
+from then on, so that a peer such as Pion follows it to a lower-priority
+pair. A selection, also the first one after an ICE restart, then takes one
+more round trip.
+
 ##### iceServers
 
 > **iceServers**: `object`[]
@@ -1722,6 +1728,39 @@ Gather passive (listening) TCP host candidates. Defaults to true.
 
 Seconds to wait for a TURN TCP/TLS connection to be established.
 Defaults to 8 when undefined.
+
+##### iceTurnTcpFallbackDelayMs
+
+> **iceTurnTcpFallbackDelayMs**: `number` \| `false` \| `undefined`
+
+werift extension. Milliseconds after the start of a `turn:` (UDP) URL's
+allocation at which its TCP fallback starts while UDP has not completed
+(`IceOptions.turnTcpFallbackDelayMs`). Defaults to 500 when undefined;
+`0`: together with UDP; `false`: only once UDP failed, about 6.4 s where
+UDP is blocked. With `iceNomination: "regular"`, which moves no selection
+while werift is controlling (without negotiated renomination), undefined means `false`.
+A negative or non-finite value, or one above 2147483647, counts as
+`undefined`.
+
+UDP succeeding first gives the server's only relay candidate. When TCP
+succeeds first, its candidate is used at once and UDP goes on: a UDP
+relay that succeeds later comes through `icecandidate` with a higher
+priority and the connection moves to it, unless the controlling peer does
+not replace its selection (`iceNomination: "regular"`, an ICE-lite peer).
+The TURN server then holds two allocations per URL until the connection
+closes or restarts ICE, the TCP one as a failover backup. Gathering
+completes only once UDP succeeded or failed (about 6.4 s where UDP is
+blocked); `setLocalDescription()` with
+`iceGatheringCompletion: "blocking"` does not wait for that. With
+`iceNomination: "regular"` here the first allocation is the only one.
+
+The TURN server may keep the allocation of an attempt cancelled before
+its Allocate response was processed until its lifetime ends. While TCP
+starts early, a UDP URL gets no fallback when the same server and
+credential are also configured with `?transport=tcp`; with `false` (also
+undefined with `iceNomination: "regular"`) it still falls back once UDP
+failed, a second TCP allocation. `setConfiguration()` changes it for the ICE transports
+created afterwards.
 
 ##### iceUdpRecvBufferSize
 

@@ -704,13 +704,25 @@ export class FailoverMonitor {
   /**
    * A better pair takes over as the backup of `record`: `pair` is no longer
    * monitored but did not fail. One the monitor was still validating goes
-   * back to Failed-without-check, so it may become the backup again.
+   * back to Failed-without-check, so it may become the backup again. When it
+   * may move the selection up it goes back to Waiting instead: the checks of
+   * the pairs that outrank the selection (`checkOutrankingPairs`, started by
+   * the better pair) take it, whether the better pair answers or not.
+   * Test: tests/ice/turn-late-relay.test.ts "controlling, an unreachable host candidate that comes just before the UDP relay: both agents move to the UDP relay"
    */
   private replace(record: BackupRecord, pair: CandidatePair) {
     record.pair = undefined;
     record.inFlight = 0;
     if (this.host.selected() !== pair) this.liveness.delete(pair);
-    if (pair.state === CandidatePairState.IN_PROGRESS) {
+    if (pair.state !== CandidatePairState.IN_PROGRESS) return;
+    const selected = this.host.selected();
+    if (
+      selected &&
+      this.host.movesSelectionUp() &&
+      this.outranks(pair, selected)
+    ) {
+      pair.updateState(CandidatePairState.WAITING);
+    } else {
       pair.updateState(CandidatePairState.FAILED);
       this.pruned.add(pair);
     }
