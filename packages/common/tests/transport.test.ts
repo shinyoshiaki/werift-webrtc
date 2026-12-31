@@ -1,11 +1,14 @@
 import * as dgram from "node:dgram";
+import { findPort } from "../src/network";
 import { TcpTransport, TlsTransport, UdpTransport } from "../src/transport";
 import {
   createHangingStreamServer,
   createLoopbackUdpTransport,
   createRecvmsgConnRefusedError,
+  createUninitializedUdpTransport,
   findLoopbackUdpPortRange,
   INVALID_UDP_BUFFER_SIZES,
+  LOOPBACK,
   occupyUdpPort,
   plainUdpBufferSizes,
   recordCreatedUdpSockets,
@@ -199,7 +202,7 @@ describe("UdpTransport buffer sizes", () => {
     // Arrange: 期待値を素の socket から得る
     const expected = await plainUdpBufferSizes({ recv: SIZE, send: SIZE });
 
-    // Act: portRange とサイズを併用して初期化する (空きポート探索の socket が先に作られる)
+    // Act: portRange とサイズを併用して初期化する (同じ socket で空きポートを探す)
     const transport = await UdpTransport.init("udp4", {
       portRange: [45600, 45700],
       recvBufferSize: SIZE,
@@ -342,7 +345,7 @@ describe("UdpTransport socket error handling", () => {
         portRange: [occupied.port, occupied.port],
       });
 
-      // Assert: findPort の失敗がそのまま reject される。
+      // Assert: 範囲を使い切ったことを示すエラーで reject される。
       await expect(init).rejects.toThrow("port not found");
     } finally {
       await occupied.close();
@@ -380,6 +383,136 @@ describe("UdpTransport socket error handling", () => {
     } finally {
       await Promise.all(transports.map((transport) => transport.close()));
     }
+  });
+
+  test("skips a used port of the range, and the port is free again after close", async () => {
+    // Arrange: 2 ポートの範囲の先頭を使用中にする。
+    const portRange = await findLoopbackUdpPortRange(2);
+    const first = await createLoopbackUdpTransport({ port: portRange[0] });
+
+    // Act: 範囲を指定して開く。
+    const second = await createLoopbackUdpTransport({ portRange });
+
+    try {
+      // Assert: 使用中のポートを読み飛ばす。
+      expect(second.port).toBe(portRange[1]);
+
+      // Act: 先頭のポートを close してから、もう 1 本開く。
+      await first.close();
+      const third = await createLoopbackUdpTransport({ portRange });
+
+      // Assert: 解放されたポートを再利用する。
+      expect(third.port).toBe(portRange[0]);
+      await third.close();
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+
+  test("a used port of the range is not reported to onError", async () => {
+    // Arrange: 2 ポートの範囲の先頭を使用中にし、onError を購読する。
+    const portRange = await findLoopbackUdpPortRange(2);
+    const used = await createLoopbackUdpTransport({ port: portRange[0] });
+    const { transport, init } = createUninitializedUdpTransport({
+      portRange,
+      interfaceAddresses: LOOPBACK,
+    });
+    const errors: Error[] = [];
+    transport.onError.subscribe((error) => errors.push(error));
+
+    try {
+      // Act: 使用中のポートを読み飛ばして開く。
+      await init();
+
+      // Assert: 探索中の EADDRINUSE は通知されない。
+      expect(transport.port).toBe(portRange[1]);
+      expect(errors).toEqual([]);
+    } finally {
+      await transport.close();
+      await used.close();
+    }
+  });
+
+  test("close during the port search stops it and leaves no socket", async () => {
+    // Arrange: 先頭が使用中の範囲で、最初の bind の失敗時に close する。
+    const portRange = await findLoopbackUdpPortRange(3);
+    const used = await createLoopbackUdpTransport({ port: portRange[0] });
+    const { transport, init } = createUninitializedUdpTransport({
+      portRange,
+      interfaceAddresses: LOOPBACK,
+    });
+    const bind = vi.spyOn(transport.socket, "bind");
+    transport.socket.once("error", () => transport.close());
+
+    try {
+      // Act / Assert: init は reject し、次のポートを試さない。
+      await expect(init()).rejects.toThrow();
+      expect(bind).toHaveBeenCalledTimes(1);
+
+      // Assert: 残りのポートはどれも確保されていない。
+      const rest = await Promise.all(
+        [portRange[0] + 1, portRange[0] + 2].map((port) =>
+          createLoopbackUdpTransport({ port }),
+        ),
+      );
+      await Promise.all(rest.map((opened) => opened.close()));
+    } finally {
+      await transport.close();
+      await used.close();
+    }
+  });
+
+  test("a range starting at 0 never yields a port outside the range", async () => {
+    // Arrange: bind に渡されるポートを記録する。
+    const bind = vi.spyOn(dgram.Socket.prototype, "bind");
+
+    try {
+      // Act: 下限 0 の範囲で開く (権限により特権ポートは bind できないことがある)。
+      const port = await createLoopbackUdpTransport({ portRange: [0, 3] }).then(
+        async (transport) => {
+          const { port } = transport;
+          await transport.close();
+          return port;
+        },
+        (error: Error) => error.message,
+      );
+
+      // Assert: 範囲内のポートか "port not found" で、OS 任せの 0 は試さない。
+      expect([1, 2, 3, "port not found"]).toContain(port);
+      const tried = bind.mock.calls.map(
+        ([options]) => (options as unknown as dgram.BindOptions).port,
+      );
+      expect(tried[0]).toBe(1);
+      expect(tried).not.toContain(0);
+    } finally {
+      bind.mockRestore();
+    }
+  });
+
+  test("the range [0, 0] has no port to bind and leaves no socket", async () => {
+    // Arrange: 作られる dgram socket を記録する。
+    const created = recordCreatedUdpSockets();
+
+    try {
+      // Act / Assert: 範囲外のエフェメラルポートを使わず reject する。
+      await expect(
+        createLoopbackUdpTransport({ portRange: [0, 0] }),
+      ).rejects.toThrow("port not found");
+
+      // Assert: 作った socket は閉じている。
+      expect(created.sockets).toHaveLength(1);
+      expect(() => created.sockets[0].address()).toThrow();
+    } finally {
+      created.dispose();
+    }
+  });
+
+  test("findPort never returns a port outside a range starting at 0", async () => {
+    // Act / Assert: [0, 0] は OS 任せのポートを返さない。
+    await expect(findPort(0, 0, "udp4", LOOPBACK)).rejects.toThrow(
+      "port not found",
+    );
   });
 
   test("routes a runtime socket error to onError and keeps the socket usable", async () => {
