@@ -450,6 +450,10 @@ This is the safe size: sockets bound to different addresses can share a port
 number, so fewer ports may do. The range is not reserved as a whole; when it
 runs out, the sockets opened last lose their candidates.
 
+`node:cluster` workers can use the same `icePortRange`: every socket takes a port
+of its own, never one shared with another worker. The range must hold the ports of
+all workers together; splitting it per worker is not necessary.
+
 `iceWildcardStunSocket` selects what happens to the extra IPv4 socket werift
 opens to query STUN from the wildcard address (Issue #940).
 
