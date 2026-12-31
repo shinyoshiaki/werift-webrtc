@@ -63,6 +63,7 @@ import {
   spawnOpensslDtls12Server,
   writeOpensslPemFiles,
 } from "./fixture";
+import { rsaKeyFixtures } from "./rsaKeyFixtures";
 
 /**Transport that records every sent datagram instead of using a real socket */
 export class RecordingTransport implements Transport {
@@ -894,6 +895,14 @@ export const largeCertificateOptions = () => ({
 });
 
 export const rsaCertificateOptionsOfSize = (bits: number) => {
+  const signatureHash = {
+    hash: HashAlgorithm.sha256_4,
+    signature: SignatureAlgorithm.rsa_1,
+  };
+  const fixture = rsaKeyFixtures[bits];
+  if (fixture) {
+    return { ...fixture, signatureHash };
+  }
   const { publicKey, privateKey } = generateKeyPairSync("rsa", {
     modulusLength: bits,
   });
@@ -909,10 +918,7 @@ export const rsaCertificateOptionsOfSize = (bits: number) => {
   return {
     cert,
     key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
-    signatureHash: {
-      hash: HashAlgorithm.sha256_4,
-      signature: SignatureAlgorithm.rsa_1,
-    },
+    signatureHash,
   };
 };
 
