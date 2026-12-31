@@ -67,16 +67,12 @@ export function createMulticastDns(options: Options = {}) {
     });
   const multicast = options.multicast !== false;
   const instance = mdns({
+    bind: "0.0.0.0",
     ...options,
-    socket,
+    socket: bindingExclusively(socket),
     multicast: false,
-    // multicast-dns cannot bind exclusively: bindMulticastDns does it.
-    bind: false,
   } as Options);
-  if (!multicast) {
-    bindMulticastDns(instance, socket, options);
-    return instance;
-  }
+  if (!multicast) return instance;
 
   const joined = new Set<string>();
   const update = (enumeration = readNetworkInterfaces()) => {
@@ -118,34 +114,35 @@ export function createMulticastDns(options: Options = {}) {
     interval = setInterval(() => update(), 5000);
   });
   socket.once("close", () => clearInterval(interval));
-  bindMulticastDns(instance, socket, options);
   return instance;
 }
 
 /**
- * Binds the mDNS socket as multicast-dns would (same `port` / `bind` /
- * `interface` options, a bind failure is an `error` event), but exclusively.
- * In a `node:cluster` worker a shared bind gives every worker the same socket,
- * so responses reach an arbitrary worker, and a second lookup in one worker
- * throws an uncatchable ERR_INTERNAL_ASSERTION. `reuseAddr` still lets every
- * socket use port 5353.
- * Call it after the listeners are registered.
+ * The view of `socket` handed to multicast-dns, whose `bind(port, address)`
+ * binds exclusively. In a `node:cluster` worker a shared bind gives every
+ * worker the same socket, so responses reach an arbitrary worker, and a second
+ * lookup in one worker throws an uncatchable ERR_INTERNAL_ASSERTION.
+ * `reuseAddr` still lets every socket use port 5353. multicast-dns keeps doing
+ * the bind itself, so it emits "ready" only once the socket is bound, and
+ * "error" instead when the bind fails.
  * @see packages/ice/tests/ice/cluster.test.ts「two workers with two mDNS lookups each resolve their own .local names」
+ * @see packages/ice/tests/ice/mdns-bind.test.ts「"ready" is emitted only once the socket listens」
  */
-function bindMulticastDns(
-  instance: MulticastDNS,
-  socket: dgram.Socket,
-  options: Options,
-) {
-  const { port = 5353, bind } = { bind: "0.0.0.0" as const, ...options };
-  if (!port || bind === false) return;
-  const onError = (error: Error) => instance.emit("error", error);
-  socket.once("error", onError);
-  socket.bind(
-    { port, address: bind || options.interface, exclusive: true },
-    () => socket.off("error", onError),
-  );
-}
+const bindingExclusively = (socket: dgram.Socket) => ({
+  bind: (port: number, address: string | undefined, listening: () => void) =>
+    socket.bind({ port, address, exclusive: true }, listening),
+  on: socket.on.bind(socket),
+  once: socket.once.bind(socket),
+  removeListener: socket.removeListener.bind(socket),
+  address: socket.address.bind(socket),
+  send: socket.send.bind(socket),
+  close: socket.close.bind(socket),
+  addMembership: socket.addMembership.bind(socket),
+  dropMembership: socket.dropMembership.bind(socket),
+  setMulticastInterface: socket.setMulticastInterface.bind(socket),
+  setMulticastTTL: socket.setMulticastTTL.bind(socket),
+  setMulticastLoopback: socket.setMulticastLoopback.bind(socket),
+});
 
 /**
  * Resolves remote `.local` candidates. Every pending lookup is owned by the

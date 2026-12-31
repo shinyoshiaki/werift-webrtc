@@ -33,8 +33,6 @@ const operations = {
         await new Promise((resolve) =>
           lookup.mdnsInstance.once("ready", resolve),
         );
-        // "ready" は 'listening' の直前に出る。
-        await new Promise((resolve) => setImmediate(resolve));
       }),
     );
   },

@@ -59,7 +59,9 @@ export async function findPort(
   let port: number | undefined;
   const address = bindAddress ?? interfaceAddress(protocol, interfaceAddresses);
 
-  for (let i = min; i <= max; i++) {
+  // Port 0 is skipped: the OS would answer with a port outside the range.
+  // Test: packages/common/tests/transport.test.ts "findPort never returns a port outside a range starting at 0"
+  for (let i = Math.max(min, 1); i <= max; i++) {
     const socket = createSocket(protocol);
 
     setImmediate(() =>
@@ -84,9 +86,7 @@ export async function findPort(
 
     port = socket.address()?.port;
     await new Promise<void>((r) => socket.close(() => r()));
-    if (min <= port && port <= max) {
-      break;
-    }
+    break;
   }
 
   if (!port) throw new Error("port not found");

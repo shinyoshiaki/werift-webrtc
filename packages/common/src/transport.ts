@@ -250,8 +250,7 @@ export class UdpTransport implements Transport {
       this.options.bindAddress ??
       interfaceAddress(this.socketType, this.options.interfaceAddresses);
     const { port, portRange } = this.options;
-    // [0, 0] names no port to search: like an unset range, the OS picks one.
-    if (port || !portRange || portRange[1] === 0) {
+    if (port || !portRange) {
       return this.bindSocket(port || undefined, address);
     }
 
@@ -260,6 +259,7 @@ export class UdpTransport implements Transport {
     // another cluster worker) can take the port.
     // Test: packages/common/tests/cluster.test.ts "workers opening transports at the same time share a range of exactly as many ports"
     // Port 0 is skipped: the OS would answer with a port outside the range.
+    // Test: packages/common/tests/pbt/udpPortRange/udpPortRangeProperty.test.ts
     for (let p = Math.max(portRange[0], 1); p <= portRange[1]; p++) {
       try {
         return await this.bindSocket(p, address);

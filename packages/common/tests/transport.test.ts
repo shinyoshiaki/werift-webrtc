@@ -1,4 +1,5 @@
 import * as dgram from "node:dgram";
+import { findPort } from "../src/network";
 import { TcpTransport, TlsTransport, UdpTransport } from "../src/transport";
 import {
   createHangingStreamServer,
@@ -489,13 +490,29 @@ describe("UdpTransport socket error handling", () => {
     }
   });
 
-  test("the range [0, 0] binds an ephemeral port", async () => {
-    // Act: ポートを 1 つも指定しない範囲で開く。
-    const transport = await createLoopbackUdpTransport({ portRange: [0, 0] });
+  test("the range [0, 0] has no port to bind and leaves no socket", async () => {
+    // Arrange: 作られる dgram socket を記録する。
+    const created = recordCreatedUdpSockets();
 
-    // Assert: 範囲の指定なしと同じく OS がポートを選ぶ。
-    expect(transport.port).toBeGreaterThan(0);
-    await transport.close();
+    try {
+      // Act / Assert: 範囲外のエフェメラルポートを使わず reject する。
+      await expect(
+        createLoopbackUdpTransport({ portRange: [0, 0] }),
+      ).rejects.toThrow("port not found");
+
+      // Assert: 作った socket は閉じている。
+      expect(created.sockets).toHaveLength(1);
+      expect(() => created.sockets[0].address()).toThrow();
+    } finally {
+      created.dispose();
+    }
+  });
+
+  test("findPort never returns a port outside a range starting at 0", async () => {
+    // Act / Assert: [0, 0] は OS 任せのポートを返さない。
+    await expect(findPort(0, 0, "udp4", LOOPBACK)).rejects.toThrow(
+      "port not found",
+    );
   });
 
   test("routes a runtime socket error to onError and keeps the socket usable", async () => {

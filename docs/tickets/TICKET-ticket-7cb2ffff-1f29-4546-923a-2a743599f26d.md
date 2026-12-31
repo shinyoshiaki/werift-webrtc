@@ -156,7 +156,7 @@ IPv6 ループバックを使えない環境では、udp6 のケースだけを 
 - [x] `packages/common` と `packages/ice` で `npm test` と `npm run type`
 - [x] `npm run test:browser --workspace packages/rtp`(`packages/common/src` の変更時に必須)
 - [x] `npm run type` と `npm run test:small`
-- [ ] `npm run doc:check`
+- [x] `npm run doc:check`
 - [ ] Node.js 22.22.2 以降の 22.x で cluster テストを手動実行し、結果を PR に記録する(CI に 22.x がないため)
 
 ### 下流クラッシュの扱い
@@ -176,6 +176,11 @@ IPv6 ループバックを使えない環境では、udp6 のケースだけを 
 | 26.15.1 | 11 件成功 | 11 件失敗 |
 
 - `exclusive` の追加だけにした版では、必要数ちょうどの範囲を同時に開くテストが `EADDRINUSE` で失敗する。
-- `npm run type`、`packages/common`(188 件)と `packages/ice`(4242 件成功、19 件 skip)の `npm test`、`npm run test:browser --workspace packages/rtp`、`npm run test:small` は成功。
-- `npm run doc:check` は未コミットの `doc/` の差分でも失敗するため、代わりに `npm run doc` を 2 回実行し、出力が同じことを確認した。`doc/README.md` のコミット後に実行する。
-- 残り: `doc:check`、PR への上記の記載。
+- レビュー指摘への対応:
+  - `portRange: [0, 0]` と `findPort()` の下限 0 の範囲は、範囲外のポートを返さず `port not found` で reject する。
+  - mDNS の bind は multicast-dns に任せ、werift が渡す socket の `bind` で `exclusive` を付ける。`ready` は bind の完了後にだけ出る。
+  - 回帰テスト(実 socket)と PBT `packages/common/tests/pbt/udpPortRange` を追加した。新しいテストが修正前の `src` で失敗することを確認した。
+- `npm run type`、`packages/common` と `packages/ice` の `npm test`、`npm run test:browser --workspace packages/rtp`、`npm run test:small`、`npm run doc:check` は成功(2026-12-31、Node.js 24)。
+- 上の表の Node.js 別の結果は、レビュー対応前のコードで測ったもの。
+- レビュー対応後のコードで、Node.js 22.24.0 の cluster テスト 11 件は成功。common の PBT と mDNS の bind テストも 22.24.0 で成功。
+- 残り: PR への上記の記載。
