@@ -124,6 +124,29 @@ export const removeLines = (pattern: RegExp) => (sdp: string) =>
     .filter((line) => !pattern.test(line))
     .join("\r\n");
 
+/**
+ * Append an m-line of a media type werift does not support, with the ICE
+ * parameters of the first one; port 0 marks it `a=bundle-only`.
+ */
+export function addUnsupportedMedia(
+  sdp: string,
+  { port, inGroup }: { port: number; inGroup: boolean },
+) {
+  const lines = [
+    `m=unicorns ${port} UDP/TLS/RTP/SAVPF 96`,
+    "c=IN IP4 0.0.0.0",
+    ...sdp.match(/^a=ice-(ufrag|pwd):.*$/gm)!.slice(0, 2),
+    "a=setup:actpass",
+    "a=mid:unicorns",
+    ...(port === 0 ? ["a=bundle-only"] : []),
+    "",
+  ];
+  const added = sdp + lines.join("\r\n");
+  return inGroup
+    ? added.replace(/^(a=group:BUNDLE .*)$/m, "$1 unicorns")
+    : added;
+}
+
 /** Video sent by `pc`; `received` resolves with the first RTP payload `pc` gets. */
 export function addVideo(pc: RTCPeerConnection) {
   const track = new MediaStreamTrack({ kind: "video" });

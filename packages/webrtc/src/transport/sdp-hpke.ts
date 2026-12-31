@@ -174,9 +174,14 @@ function deriveKeys(
   return { psk, srtp };
 }
 
-/** `a=bundle-only` marks an accepted m-line with port 0 (RFC 8843 §6). */
+/**
+ * Port 0 is a rejected m-line: parsing an offer already gave a bundle-only one
+ * werift accepts another port, and one of an unsupported media type port 0
+ * (`SDPManager.acceptBundleOnlyMedia`, `SDPManager.rejectUnsupportedMedia`).
+ * Test: tests/integrate/dtlsPqAuth.test.ts "%s: an unsupported m-line (port %i, in the BUNDLE group: %s) is rejected alone and does not end the key exchange"
+ */
 const acceptedMedia = (description: SessionDescription) =>
-  description.media.filter((media) => media.port !== 0 || media.bundleOnly);
+  description.media.filter((media) => media.port !== 0);
 
 /** Every accepted m-line is in one BUNDLE group, so there is one transport. */
 function usesOneTransport(description: SessionDescription): boolean {

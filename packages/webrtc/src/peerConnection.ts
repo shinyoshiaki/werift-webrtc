@@ -2705,16 +2705,19 @@ export class RTCPeerConnection extends EventTarget {
   private async replaceEndedHpkeTransport() {
     const ended = this.secureManager.endedHpkeTransport;
     if (!ended) return;
-    const replacement = this.findOrCreateTransport(true);
-    for (const transceiver of this.transceiverManager.getTransceivers()) {
-      if (transceiver.dtlsTransport === ended && !transceiver.stopped) {
-        transceiver.setDtlsTransport(replacement);
+    // The new transport has not gathered: `iceGatheringState` leaves `complete`
+    await this.secureManager.holdIceGatheringState(async () => {
+      const replacement = this.findOrCreateTransport(true);
+      for (const transceiver of this.transceiverManager.getTransceivers()) {
+        if (transceiver.dtlsTransport === ended && !transceiver.stopped) {
+          transceiver.setDtlsTransport(replacement);
+        }
       }
-    }
-    if (this.sctpTransport?.dtlsTransport === ended) {
-      this.sctpTransport.setDtlsTransport(replacement);
-    }
-    await ended.stop();
+      if (this.sctpTransport?.dtlsTransport === ended) {
+        this.sctpTransport.setDtlsTransport(replacement);
+      }
+      await ended.stop();
+    });
   }
 
   /**

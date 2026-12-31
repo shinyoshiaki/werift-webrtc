@@ -22,6 +22,7 @@ import {
 } from "./dtlsHybridArrange";
 import {
   addNumberedVideo,
+  addUnsupportedMedia,
   addVideo,
   blockDtls,
   corruptHpkeKey,
@@ -1011,6 +1012,8 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
           expect(keyed.state).toBe("closed");
           expect(pcs[adder].dtlsTransports).toHaveLength(1);
           expect(pcs[adder].dtlsTransports[0]).not.toBe(keyed);
+          // Assert: 代わりの transport は収集前なので、iceGatheringState は complete に残らない
+          expect(pcs[adder].iceGatheringState).toBe("new");
 
           // Act: 足していない側からの offer でも成立するよう、両側に映像を足す
           const other = next === "pc1" ? pc2 : pc1;
@@ -1250,6 +1253,48 @@ describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
         await close();
       }
     });
+
+    test.each(
+      (["sdp-hpke-required", "sdp-hpke-preferred"] as const).flatMap((mode) =>
+        [9, 0].flatMap((port) =>
+          [true, false].map((inGroup) => [mode, port, inGroup] as const),
+        ),
+      ),
+    )(
+      "%s: an unsupported m-line (port %i, in the BUNDLE group: %s) is rejected alone and does not end the key exchange",
+      async (mode, port, inGroup) => {
+        // Arrange: SRTP を使わない DataChannel だけの offer に、経路上で未対応種別の m-line を足す
+        const { pc1, pc2, close } = createPeerAuthenticationPeers(mode, mode);
+        pc1.createDataChannel("dc");
+        try {
+          // Act: port 0 は a=bundle-only で提案する。offerer には足した m-line を除いて返す
+          let rejected: string | undefined;
+          await negotiateRewriting(pc1, pc2, {
+            offer: (sdp) =>
+              addUnsupportedMedia(removeLines(/^a=hpke:srtp/)(sdp), {
+                port,
+                inGroup,
+              }),
+            answer: (sdp) => {
+              const at = sdp.indexOf("m=unicorns");
+              rejected = sdp.slice(at).split("\r\n")[0];
+              return sdp.slice(0, at);
+            },
+          });
+
+          // Assert: その m-line だけを port 0 で拒否し、証明書に戻らず PSK で接続する
+          expect(rejected).toMatch(/^m=unicorns 0 /);
+          for (const pc of [pc1, pc2]) {
+            await waitForConnectionState(pc, "connected", 10_000);
+            expect((await transportStatsOf(pc)).warpPeerAuthentication).toBe(
+              "psk",
+            );
+          }
+        } finally {
+          await close();
+        }
+      },
+    );
 
     test("a DataChannel the answerer adds before an answer without m-lines connects with the next offer", async () => {
       // Arrange: 空の offer を受けた側が、answer の前に DataChannel を作る
