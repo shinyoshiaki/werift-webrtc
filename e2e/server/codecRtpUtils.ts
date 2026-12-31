@@ -333,6 +333,11 @@ export async function streamPacketizedFixture(options: {
   signal: AbortSignal;
   /** Loop fixture (default true). */
   loop?: boolean;
+  /**
+   * Tell the packetizer which frames are keyframes (default true). When false,
+   * packetize() gets no options and has to read it from the frame itself.
+   */
+  passKeyframeInfo?: boolean;
   onFrameSent?: (info: {
     frameIndex: number;
     packetCount: number;
@@ -341,6 +346,7 @@ export async function streamPacketizedFixture(options: {
 }): Promise<PacketizeStreamStats> {
   const { codec, track, signal } = options;
   const loop = options.loop ?? true;
+  const passKeyframeInfo = options.passKeyframeInfo ?? true;
   const demuxed = await demuxCodecFixture(codec);
   const clockRate = clockRateFor(codec);
   const packetizer = createRtpPacketizer(codec, {
@@ -413,13 +419,16 @@ export async function streamPacketizedFixture(options: {
         // RTP timestamp = media seconds * clockRate (strict clock mapping)
         const rtpTimestamp = toRtpTimestamp(mediaTimeSec, clockRate);
 
-        const packets = packetizer.packetize(sample.data, rtpTimestamp, {
-          isKeyframe: sample.isKeyframe,
-          // Fixture loops restart the stream, so only the loop's first keyframe
-          // begins a coded video sequence (not every keyframe, RFC 9628 §4.4)
-          startsNewCodedVideoSequence: i === 0 && sample.isKeyframe,
-          frameType: sample.isKeyframe ? "key" : "delta",
-        });
+        const packets = passKeyframeInfo
+          ? packetizer.packetize(sample.data, rtpTimestamp, {
+              isKeyframe: sample.isKeyframe,
+              // Fixture loops restart the stream, so only the loop's first
+              // keyframe begins a coded video sequence (not every keyframe,
+              // AV1 RTP §4.4)
+              startsNewCodedVideoSequence: i === 0 && sample.isKeyframe,
+              frameType: sample.isKeyframe ? "key" : "delta",
+            })
+          : packetizer.packetize(sample.data, rtpTimestamp);
         if (packets.length > 1) {
           multiPacketFrames++;
         }

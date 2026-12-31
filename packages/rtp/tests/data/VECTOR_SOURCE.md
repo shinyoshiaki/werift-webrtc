@@ -34,3 +34,19 @@ docker run --rm --network host -v "$(pwd)/../..":/workspace -w /workspace/packag
 | vector_av1             | synthetic Av1Packetizer (no rtpav1pay on most distros) |
 | vector_telephone_event | synthetic RFC 4733                                     |
 | vector_*_expected.bin  | depacketized / concatenated media for tests            |
+
+## Raw frames (not RTP)
+
+`frames_*.bin` hold encoder output for the frame header tests, as
+`[u16be length][frame]` records. They are not touched by the generators above.
+Regenerate (verified with ffmpeg 6.1.1, libvpx-vp9 and libaom-av1):
+
+```bash
+cd packages/rtp
+node --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ../../tools/node-ts/register.mjs tools/generateVectors/generateFrameVectors.ts
+```
+
+| File                                              | Contents                                                                           |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| frames_vp9_profile0.bin – frames_vp9_profile3.bin | VP9 key frame + inter frame, 64x64 (yuv420p, yuv444p, yuv420p10le, yuv444p10le)    |
+| frames_av1.bin                                    | AV1 temporal units, 64x64, 20 frames, GOP 15, with hidden and show-existing frames |

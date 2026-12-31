@@ -334,8 +334,8 @@ Depacketizers implement `DePacketizerBase` and are registered in
 | H.264 | `H264RtpPayload` | `H264Packetizer` | RFC 6184 mode=1 — Single / **STAP-A** (SPS+PPS preferred) / FU-A |
 | H.265 / HEVC | `H265RtpPayload` | `H265Packetizer` | RFC 7798 — AP / FU / single NAL |
 | VP8 | `Vp8RtpPayload` | `Vp8Packetizer` | RFC 7741 — minimal descriptor (S/PID) |
-| VP9 | `Vp9RtpPayload` | `Vp9Packetizer` | RFC 9628 — B/E/P minimal descriptor |
-| AV1 | `AV1RtpPayload` | `Av1Packetizer` | AV1 RTP — W=1..3 OBU aggregation (W=0 accepted on receive), Z/Y/N |
+| VP9 | `Vp9RtpPayload` | `Vp9Packetizer` | RFC 9628 — B/E/P minimal descriptor; P from the frame header unless given |
+| AV1 | `AV1RtpPayload` | `Av1Packetizer` | AV1 RTP — W=1..3 OBU aggregation (W=0 accepted on receive), Z/Y/N; N from the OBUs unless given |
 | Opus | `OpusRtpPayload` | `OpusPacketizer` | RFC 7587 — raw payload; no TOC-blind MTU split |
 | PCMU / PCMA | `PcmuRtpPayload` / `PcmaRtpPayload` | `PcmuPacketizer` / `PcmaPacketizer` | RFC 3551 PT 0 / 8, 8000 Hz |
 | G.722 | `G722RtpPayload` | `G722Packetizer` | RFC 3551 PT 9, **RTP clock 8000 Hz** |
@@ -365,6 +365,8 @@ import {
   Vp8Packetizer,
   OpusPacketizer,
   AacHbrPacketizer,
+  Vp9Packetizer,
+  Av1Packetizer,
 } from "werift-rtp";
 
 const pcmu = new PcmuPacketizer(); // PT 0
@@ -385,7 +387,37 @@ const vp8Pkts = vp8.packetize(vp8Frame, ts);
 
 const opus = new OpusPacketizer({ payloadType: 111 });
 const opusPkts = opus.packetize(opusPacket, ts); // throws if > maxPayloadSize
+
+// VP9 / AV1: keyframes are detected from the frame header…
+const vp9 = new Vp9Packetizer();
+const vp9Pkts = vp9.packetize(vp9Frame, ts);
+// …unless given explicitly
+const av1 = new Av1Packetizer();
+const av1Pkts = av1.packetize(av1TemporalUnit, ts, { frameType: "key" });
 ```
+
+### VP9 / AV1 keyframe signaling
+
+Browsers start decoding only at a frame signaled as key in the RTP payload
+header (VP9: P=0, AV1: N=1). It is decided by the first of these that is given:
+
+1. `packetize(..., { frameType })`
+2. `packetize(..., { isKeyframe })`
+3. `isKeyframe` of the constructor (`false` means never key)
+4. the frame itself: `parseVp9FrameHeader()` / `parseAv1FrameHeader()`
+
+- **VP9**: only a key frame gets P=0 by detection. Intra-only,
+  `show_existing_frame` and unrecognized frames get P=1. Detection is meant for
+  single-layer streams: the header cannot tell inter-layer from inter-picture
+  prediction, so set `frameType` / `isKeyframe` when you pass the spatial layers
+  of an SVC stream one by one.
+- **AV1**: N=1 also needs a Sequence Header OBU in the same temporal unit, and by
+  detection the key frame must be a shown one. With an out-of-band Sequence
+  Header (e.g. only in `av1C`) pass `startsNewCodedVideoSequence: true`. That
+  option overrides everything above; `false` keeps N=0 for repeated headers.
+
+Both functions are exported. They return `undefined` for data they cannot
+recognize and never throw.
 
 ## Chrome E2E (interop)
 

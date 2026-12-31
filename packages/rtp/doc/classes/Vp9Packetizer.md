@@ -9,6 +9,11 @@
 Packetize one VP9 frame with the minimal 1-byte descriptor (RFC 9628).
 Picture ID / layer / SS extensions are not sent (legal optional subset).
 
+Without an explicit `frameType` / `isKeyframe` the P bit is taken from the
+header of the frame. That is meant for single-layer streams: when spatial
+layers are passed one by one, set it explicitly, because the header cannot
+tell inter-layer from inter-picture prediction.
+
 ## Extends
 
 - [`PacketizerBase`](PacketizerBase.md)\<[`Vp9PacketizeOptions`](../type-aliases/Vp9PacketizeOptions.md), `Buffer`\>

@@ -3,6 +3,7 @@
  *
  * A depacketize — Chrome → packages/rtp depacketize
  * B packetize   — fixture → packages/rtp Packetizer → Chrome
+ *                 (packetize_auto: VP9 / AV1 without keyframe options)
  * C repacketize — Chrome → depacketize → re-packetize → Chrome
  *                 (VP8 / H.264 / Opus / VP9 / AV1)
  *
@@ -331,13 +332,22 @@ describe("mediachannel_codec_rtp", () => {
 
   // ---------- Scenario B: Packetizer (Node → Chrome) ----------
   describe("scenario B packetize (packages/rtp → Chrome)", () => {
-    for (const codec of ["vp8", "h264", "opus", "vp9", "av1"] as CodecName[]) {
+    const cases: { scenario: string; codec: CodecName }[] = [
+      ...(["vp8", "h264", "opus", "vp9", "av1"] as const).map((codec) => ({
+        scenario: "packetize",
+        codec,
+      })),
+      // キーフレーム情報を渡さず、packetizer の自動判定に任せる
+      { scenario: "packetize_auto", codec: "vp9" },
+      { scenario: "packetize_auto", codec: "av1" },
+    ];
+    for (const { scenario, codec } of cases) {
       itCodec(codec)(
-        `packetize_${codec}`,
+        `${scenario}_${codec}`,
         async (ctx) => {
           requireCodecOrSkip(ctx, codec, "recv");
           await ensurePeer();
-          const label = method("packetize", codec);
+          const label = method(scenario, codec);
           const kind = kindOf(codec);
 
           const pc = new RTCPeerConnection(ICE);

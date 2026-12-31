@@ -9,6 +9,9 @@
 Packetize one AV1 access unit (OBU sequence) into RTP packets.
 Packs OBU elements (W=1..3) and fragments them across packets with Z/Y bits.
 
+Without explicit options, N=1 is sent for a temporal unit that has both a
+shown key frame and a Sequence Header OBU.
+
 ## Extends
 
 - [`PacketizerBase`](PacketizerBase.md)\<[`Av1PacketizeOptions`](../type-aliases/Av1PacketizeOptions.md), `Buffer`\>
