@@ -4,3 +4,23 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # Keep npm security fixes grouped without enabling routine npm version updates.
+  # Only source manifests are listed; generated documentation is not an npm project.
+  - package-ecosystem: npm
+    directories:
+      - /
+      - /e2e
+      - /examples
+      - /examples/turn-loopback/chrome-e2e
+      - /import-test
+      - /loadtest
+      - /packages/ice-server/chrome-e2e
+      - /packages/rtp/browser-e2e
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"

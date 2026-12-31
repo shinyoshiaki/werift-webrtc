@@ -8,6 +8,15 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 execFileSync("npm", ["run", "doc"], { cwd: root, stdio: "inherit" });
 
+// A relative directory link in TypeDoc copies the entire examples npm project.
+// Keep the examples link canonical so security fixes never target generated copies.
+if (existsSync(join(root, "doc", "_media", "examples"))) {
+  process.stderr.write(
+    "Generated docs contain a duplicate examples project. Link to the canonical examples directory on GitHub instead.\n",
+  );
+  process.exit(1);
+}
+
 const docPaths = ["doc"];
 for (const name of readdirSync(join(root, "packages"))) {
   const relative = join("packages", name, "doc");

@@ -648,7 +648,7 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 
 - [Website](https://shinyoshiaki.github.io/werift-webrtc/website/build/)
 - [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api)
-- [Examples](_media/examples)
+- [Examples](https://github.com/shinyoshiaki/werift-webrtc/tree/develop/examples)
 - [Polyfill guide](_media/README-1.md)
 - [Browser API compatibility differences](_media/browser-api-compatibility.md) (intentional differences from W3C, such as accepting a modified local offer — SDP munging — as Chrome does)
 
