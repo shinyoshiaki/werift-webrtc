@@ -18,11 +18,7 @@ import {
   useTWCC,
 } from "..";
 import { DtlsKeysContext } from "../fixture";
-
-/** Tiny VP8 keyframe descriptor so Chrome treats the payload as video RTP. */
-const VP8_KEYFRAME_PREFIX = Buffer.from([
-  0x10, 0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x02, 0x00, 0x02, 0x00,
-]);
+import { VP8_KEYFRAME_PREFIX } from "./vp8Prefix";
 
 /**
  * werift (sender) ↔ Chrome (recvonly) の GCC/TWCC 帯域シミュレーション用ハンドラ。
@@ -394,6 +390,7 @@ function emptyStats(): BottleneckStats {
     bytesEnqueued: 0,
     bytesForwarded: 0,
     bytesDropped: 0,
+    lost: 0,
     peakQueueBytes: 0,
     byKind: {
       rtp: { enqueued: 0, forwarded: 0, dropped: 0, bytesEnqueued: 0 },

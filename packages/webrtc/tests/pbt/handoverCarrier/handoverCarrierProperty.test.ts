@@ -1,10 +1,4 @@
 import { describe, expect, it, test } from "vitest";
-import {
-  propertyOptions,
-  propertySeeds,
-  type SeededRandom,
-  seededRandom,
-} from "../../../../pbt/src";
 import type { Connection } from "../../../../ice/src";
 import { CandidatePair, CandidatePairState } from "../../../../ice/src";
 import { Candidate } from "../../../../ice/src/candidate";
@@ -12,6 +6,12 @@ import {
   connectionDatagramEvent,
   type IceDatagramContext,
 } from "../../../../ice/src/internal/datagram";
+import {
+  propertyOptions,
+  propertySeeds,
+  type SeededRandom,
+  seededRandom,
+} from "../../../../pbt/src";
 import { Event } from "../../../src/imports/common";
 import type { DtlsSocket } from "../../../src/imports/dtls";
 import type { RTCDtlsFingerprint } from "../../../src/transport/dtls-certificate";

@@ -1955,6 +1955,50 @@ Queue RTP until DTLS is connected and a codec is set. Default true when this obj
 
 Max queued packets when enabled. Oldest packets are dropped. Default 256.
 
+##### retransmissionBudget
+
+> **retransmissionBudget**: `object`
+
+###### retransmissionBudget.bitrateRatio?
+
+> `optional` **bitrateRatio?**: `number`
+
+Limit as a share of the estimator's `availableBitrate`, e.g. 0.2. While
+there is no estimate (0) this value alone does not limit.
+
+###### retransmissionBudget.maxBitrateBps?
+
+> `optional` **maxBitrateBps?**: `number`
+
+Absolute limit (bps), also in effect while there is no estimate. With
+`bitrateRatio`, the smaller limit applies.
+
+###### retransmissionBudget.maxPacketAgeMs?
+
+> `optional` **maxPacketAgeMs?**: `number`
+
+A retransmission is dropped once this many ms passed since its packet was
+first sent, also while it waits in the send queue or for pacing. Alone it
+does not change the send order.
+
+###### retransmissionBudget.priority?
+
+> `optional` **priority?**: `"media"` \| `"retransmission"`
+
+What leaves the paced (GCC) send queue first when a bitrate limit is set;
+without one the queue keeps the arrival order. Estimators without pacing
+(lightweight, disabled) have no queue, so it has no effect there.
+- `"retransmission"` (default): retransmissions, as libwebrtc does for
+  video. Lost packets arrive sooner, so more frames can be decoded in time;
+  new media waits for about the time the pacer needs for the burst of the
+  limit (about 100 ms with `bitrateRatio: 0.2`). While the limit does not
+  apply (`bitrateRatio` alone without an estimate) the queue keeps the
+  arrival order.
+- `"media"`: new media, for the lowest send delay. Retransmissions wait as
+  long as media fills the pacer, and may expire there.
+
+Another value counts as omitted.
+
 ##### retransmissionHistory
 
 > **retransmissionHistory**: `object`
@@ -1988,7 +2032,17 @@ Clamped to 1..32768 (half the 16-bit sequence space).
 
 A packet whose last retransmission was written less than this many ms
 ago, or whose retransmission is still waiting to be written, is not
-retransmitted again for a repeated NACK. Default 0 (always retransmit).
+retransmitted again for a repeated NACK. Default 0 (always retransmit,
+except while one waits in the paced send queue of GCC).
+
+###### retransmissionHistory.minRetransmitIntervalRtt?
+
+> `optional` **minRetransmitIntervalRtt?**: `number`
+
+The same interval as a multiple of the round-trip time, e.g. 1. With a
+measured RTT the longer of the two intervals applies; until the RTT is
+measured (and after a transport change, until it is measured again) only
+`minRetransmitIntervalMs` does. Default 0 (off).
 
 ##### rtcpMuxPolicy
 
@@ -2032,6 +2086,20 @@ new value applies to senders created afterwards
 ###### sctp.mtu
 
 > **mtu**: `number`
+
+##### sendQueue
+
+> **sendQueue**: `object`
+
+###### sendQueue.maxQueueTimeMs?
+
+> `optional` **maxQueueTimeMs?**: `number`
+
+Average time (ms) packets may wait. Nothing is dropped for its age: when
+the pacing rate is too low to keep this, the queue is sent faster, above
+the bandwidth estimate. Shorter means less delay and more bursts. Default
+2000 for video; audio uses the smaller of this and 200. An invalid value
+(NaN, ±Infinity, 0, negative, not a number) counts as omitted.
 
 ##### sped?
 

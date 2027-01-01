@@ -2,6 +2,7 @@ import { setTimeout } from "node:timers/promises";
 import {
   GenericNack,
   MediaStreamTrack,
+  type RetransmissionBudgetOptions,
   type RetransmissionHistoryOptions,
   RTCPeerConnection,
   RTCRtpCodecParameters,
@@ -37,6 +38,7 @@ export function historyPacket(seq: number, bytes = 1200, tag = seq & 0xff) {
 export function arrangeHistorySender(
   options: {
     retransmissionHistory?: RetransmissionHistoryOptions;
+    retransmissionBudget?: RetransmissionBudgetOptions;
     rtx?: boolean;
     twcc?: boolean;
     srtpLoopback?: boolean;
@@ -49,6 +51,7 @@ export function arrangeHistorySender(
     twcc: options.twcc,
     srtpLoopback: options.srtpLoopback,
     retransmissionHistory: options.retransmissionHistory,
+    retransmissionBudget: options.retransmissionBudget,
   });
   return setup;
 }
@@ -188,8 +191,8 @@ export function decodeRetransmission(
 
 /**
  * Arrange (PeerConnection level): pc1 relays VP8 video (PT 96, RTX 97, NACK)
- * to pc2 over real ICE / DTLS / SRTP, with `retransmissionHistory` set on
- * pc1's `PeerConfig`. pc2's receiver sends its own Generic NACKs. Each media
+ * to pc2 over real ICE / DTLS / SRTP, with `retransmissionHistory` and
+ * `retransmissionBudget` set on pc1's `PeerConfig`. pc2's receiver sends its own Generic NACKs. Each media
  * packet carries its index in the first two payload bytes (1200 B packets,
  * as 1080p60 video). Two seams model the path, nothing else is mocked:
  * - `lose(indices)`: those media packets leave pc1 but never reach pc2.
@@ -198,6 +201,7 @@ export function decodeRetransmission(
  */
 export async function connectVideoRelay(
   retransmissionHistory?: RetransmissionHistoryOptions,
+  retransmissionBudget?: RetransmissionBudgetOptions,
 ) {
   const codecs = {
     video: [
@@ -205,7 +209,11 @@ export async function connectVideoRelay(
       new RTCRtpCodecParameters({ mimeType: "video/rtx", clockRate: 90000 }),
     ],
   };
-  const pc1 = new RTCPeerConnection({ codecs, retransmissionHistory });
+  const pc1 = new RTCPeerConnection({
+    codecs,
+    retransmissionHistory,
+    retransmissionBudget,
+  });
   const pc2 = new RTCPeerConnection({ codecs });
   const source = new MediaStreamTrack({ kind: "video" });
   const { sender } = pc1.addTransceiver(source, { direction: "sendonly" });

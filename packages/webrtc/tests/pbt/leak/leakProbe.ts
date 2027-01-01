@@ -489,6 +489,13 @@ export function leakFootprint(pc: RTCPeerConnection): Footprint {
       transceivers,
       ({ sender }) => sender.retransmissionHistory.size,
     ),
+    // 送信待ちの再送 (書き込み開始・破棄・期限切れ・停止で消える)。
+    "sender.waitingRetransmissions": sum(
+      transceivers,
+      ({ sender }) =>
+        (sender as unknown as { waitingRetransmissions: Set<unknown> })
+          .waitingRetransmissions.size,
+    ),
     // sender に付いている track の media-source 統計 (どの sender からも外れたら消える)。
     "sender.mediaSources": transceiverManager.mediaSources.statsIds.size,
     "ice.localGenerations": sum(ice, (t) => t.localGenerations.size),

@@ -46,6 +46,12 @@
  *   simulcastRtx tests/pbt/simulcastRtx/simulcastRtxProperty.test.ts, 300 seeds x 300 steps
  *   retransmissionHistory tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts,
  *             300 seeds x 300 steps (a fifth of them per sender seed)
+ *   retransmissionBudget tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts,
+ *             300 seeds x 300 steps (a fifth of them per sender seed)
+ *   outgoingQueue tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts, 300 seeds x 300 steps
+ *             (drops, order and completion of the GCC send FIFO)
+ *   sendQueue tests/pbt/sendQueue/sendQueueProperty.test.ts, 300 seeds x 300 steps
+ *             (encoder target and wait of the GCC send FIFO under any load)
  *   writtenTimeline tests/pbt/writtenTimeline/writtenTimelineProperty.test.ts, 300 seeds x 60 steps
  *   wallclockTimestampStep tests/pbt/wallclockTimestampStep/wallclockTimestampStepProperty.test.ts,
  *             300 seeds x 40 boundaries
@@ -82,7 +88,7 @@
  *   wptBrowserConfig tests/pbt/wptBrowserConfig/wptBrowserConfigProperty.test.ts, 300 seeds x 30 configs
  *             (WPT browser-compatible PeerConnection config)
  *
- *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,senderReport,receiverRekey,nackPosition,simulcastRtx,retransmissionHistory,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
+ *   npm run pbt:deep -- --suite twcc,bwe,sender,receiver,receiverJitter,receiverReport,senderReport,receiverRekey,nackPosition,simulcastRtx,retransmissionHistory,retransmissionBudget,outgoingQueue,sendQueue,writtenTimeline,wallclockTimestampStep,notifySourceChanged,remotePlayerSeek,remotePlayerStream,spooledFile,h264ProfileLevel
  *   npm run pbt:deep -- --suite sdpCodecRules,payloadTypeAssignment,headerExtensionIds,headerExtensionNegotiation,headerExtensionMode,headerExtensionForwarding,answerCodecs,codecHelpers,wptDummyMedia,wptBrowserConfig
  * DataChannel suites (not in the default list either):
  *   earlyMessage tests/pbt/earlyMessage/earlyMessageProperty.test.ts, 300 seeds per
@@ -354,6 +360,18 @@ const config: DeepSearchConfig = {
     retransmissionHistory: {
       file: "tests/pbt/retransmissionHistory/retransmissionHistoryProperty.test.ts",
       prefix: "WERIFT_RETRANSMISSION_HISTORY",
+    },
+    retransmissionBudget: {
+      file: "tests/pbt/retransmissionBudget/retransmissionBudgetProperty.test.ts",
+      prefix: "WERIFT_RETRANSMISSION_BUDGET",
+    },
+    outgoingQueue: {
+      file: "tests/pbt/outgoingQueue/outgoingQueueProperty.test.ts",
+      prefix: "WERIFT_OUTGOING_QUEUE",
+    },
+    sendQueue: {
+      file: "tests/pbt/sendQueue/sendQueueProperty.test.ts",
+      prefix: "WERIFT_SEND_QUEUE",
     },
     bwe: { file: "tests/pbt/bwe/bweProperty.test.ts", prefix: "WERIFT_BWE" },
     twcc: {

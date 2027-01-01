@@ -97,6 +97,7 @@ import {
 } from "./handler/mediachannel/simulcast";
 import { vp8PlaybackHandlers } from "./handler/mediachannel/vp8Playback";
 import { sim_gcc_twcc_chrome } from "./simulations/gccTwccChrome";
+import { sim_retransmission_budget_chrome } from "./simulations/retransmissionBudgetChrome";
 import { getTurnRelayConfig, startTurnServer, stopTurnServer } from "./turn";
 
 const app = express();
@@ -257,6 +258,7 @@ function attachWebSocketServer() {
       ice_restart_node_trigger: new ice_restart_node_trigger(),
       // CI 対象外: e2e/simulations/ から明示実行される帯域 sim
       sim_gcc_twcc_chrome: new sim_gcc_twcc_chrome(),
+      sim_retransmission_budget_chrome: new sim_retransmission_budget_chrome(),
       // packages/rtp Packetizer / Depacketizer Chrome E2E
       ...codecRtpHandlers,
       // werift VP8 sources (file playback / dummy media) → Chrome decode E2E
