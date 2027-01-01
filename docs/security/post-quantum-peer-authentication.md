@@ -1,5 +1,7 @@
 # Post-quantum peer authentication: comparison of two experiments
 
+[日本語版](./post-quantum-peer-authentication.ja.md)
+
 This report compares two ways to replace the ECDSA / RSA peer authentication
 of WebRTC, both available in werift as **experimental** modes of
 `dtls.peerAuthentication`. For what to configure in production, read the
