@@ -20,7 +20,10 @@ import {
 } from "../../../src/media/sender/retransmissionHistory";
 import {
   attachPacedFifoEstimator,
+  buildSenderReportAt,
+  createReceiverReport,
   createRtpPacket,
+  lsrOf,
   mockMonotonicClock,
 } from "../../fixture";
 import {
@@ -56,7 +59,7 @@ import {
  *   the last source switch / detach / format change within the bounds, and
  *   every retransmission decodes, with the codecs negotiated now, to the
  *   codec, seq and payload it was sent with (RTX or not, RED, renegotiation,
- *   padding, repeated NACKs, minRetransmitIntervalMs).
+ *   padding, repeated NACKs, minRetransmitIntervalMs / Rtt).
  *
  * CI runs `WERIFT_RETRANSMISSION_HISTORY_SEEDS` (default 12) seeds per
  * property from `WERIFT_RETRANSMISSION_HISTORY_SEED` (default 1);
@@ -77,6 +80,17 @@ const sameCodec = (a: RTCRtpCodecParameters, b: RTCRtpCodecParameters) =>
   a.mimeType.toLowerCase() === b.mimeType.toLowerCase() &&
   a.clockRate === b.clockRate &&
   (a.parameters ?? "") === (b.parameters ?? "");
+
+/** 仕様どおりの再送間隔 (undefined: 抑制しない)。RTT 未計測なら固定間隔だけ。 */
+const intervalOf = (
+  bounds: ReturnType<typeof resolveRetransmissionHistoryOptions>,
+  rttMs: number | undefined,
+) => {
+  const fixed = bounds.minRetransmitIntervalMs;
+  const factor = bounds.minRetransmitIntervalRtt;
+  if (fixed === 0 && factor === 0) return undefined;
+  return rttMs === undefined ? fixed : Math.max(fixed, factor * rttMs);
+};
 
 describe("retransmission history property", propertyOptions(), () => {
   test.each(cases)(
@@ -114,6 +128,9 @@ describe("retransmission history property", propertyOptions(), () => {
           minRetransmitIntervalMs: positive(raw.minRetransmitIntervalMs)
             ? raw.minRetransmitIntervalMs
             : 0,
+          minRetransmitIntervalRtt: positive(raw.minRetransmitIntervalRtt)
+            ? raw.minRetransmitIntervalRtt
+            : 0,
         });
         // Assert: パケット数は 1..32768 の整数 (seq 空間の半分) で、時間を指定すれば byte も有限
         expect(Number.isInteger(resolved.maxPackets)).toBe(true);
@@ -128,6 +145,8 @@ describe("retransmission history property", propertyOptions(), () => {
     hits: 0,
     misses: 0,
     suppressed: 0,
+    suppressedByRtt: 0,
+    suppressedPendingWithoutRtt: 0,
     evictedByAge: 0,
     evictedByCount: 0,
     evictedByBytes: 0,
@@ -137,6 +156,7 @@ describe("retransmission history property", propertyOptions(), () => {
     red: 0,
     lateWrite: 0,
     cancelled: 0,
+    suppressedInQueue: 0,
     staleSettle: 0,
     staleCancel: 0,
     cleared: 0,
@@ -155,6 +175,9 @@ describe("retransmission history property", propertyOptions(), () => {
       } = randomHistoryScript(seededRandom(seed), steps);
       const bounds = resolveRetransmissionHistoryOptions(options);
       const history = new RetransmissionHistory(options);
+      // 送信キューの有無 (推定器の入れ替えで変わる)。台本の乱数列は変えない
+      const queueRng = seededRandom(seed + 1_000_003);
+      let waitsInQueue = queueRng.chance(0.5);
       type ModelEntry = {
         seq: number;
         packet: RtpPacket;
@@ -187,6 +210,7 @@ describe("retransmission history property", propertyOptions(), () => {
       const current = (packet: RtpPacket) =>
         model.find((e) => e.packet === packet);
       let now = 0;
+      let rttMs: number | undefined;
       let nextSeq = startSeq;
       const sentSeqs: number[] = [];
       let lastNackIndex: number | undefined;
@@ -223,23 +247,33 @@ describe("retransmission history property", propertyOptions(), () => {
       /** Act: sentSeqs[index] (負なら未送信の seq) を NACK する / Assert: 参照モデルどおりに返す。 */
       const nackAt = (index: number) => {
         const seq = index >= 0 ? sentSeqs[index] : (startSeq - 1) & 0xffff;
-        const got = history.getForRetransmission(seq, now);
+        if (queueRng.chance(0.1)) waitsInQueue = !waitsInQueue;
+        const inQueue = waitsInQueue;
+        const got = history.getForRetransmission(seq, now, rttMs, inQueue);
         evictModel(now);
         const entry = index >= 0 ? model.find((e) => e.seq === seq) : undefined;
+        const interval = intervalOf(bounds, rttMs);
         // Assert: 参照モデルが保持し、抑制対象でない seq だけを、最後に送った中身で返す
         if (!entry) {
           stats.misses++;
           expect(got).toBeUndefined();
         } else if (
-          bounds.minRetransmitIntervalMs > 0 &&
-          (entry.pending ||
-            now - entry.lastWritten < bounds.minRetransmitIntervalMs)
+          (entry.pending && (inQueue || interval !== undefined)) ||
+          (interval !== undefined && now - entry.lastWritten < interval)
         ) {
+          if (
+            !entry.pending &&
+            now - entry.lastWritten >= bounds.minRetransmitIntervalMs
+          )
+            modelCoverage.suppressedByRtt++;
+          if (entry.pending && interval === 0)
+            modelCoverage.suppressedPendingWithoutRtt++;
+          if (interval === undefined) modelCoverage.suppressedInQueue++;
           stats.suppressed++;
           expect(got).toBeUndefined();
         } else {
           stats.hits++;
-          if (bounds.minRetransmitIntervalMs > 0) entry.pending = true;
+          if (inQueue || interval !== undefined) entry.pending = true;
           expect(got).toBe(entry.packet);
           attempts.push(got!);
         }
@@ -304,6 +338,9 @@ describe("retransmission history property", propertyOptions(), () => {
           put(old.header.sequenceNumber, step.bytes);
           nackAt(sentSeqs.length - 1);
           settle(old, false, false);
+        } else if (step.type === "rtt") {
+          // Act: RTT の計測値が変わる (未計測に戻る場合を含む)
+          rttMs = step.rttMs;
         } else {
           // Act: ソース切替などで全部捨てる (統計は残る)
           history.clear();
@@ -328,7 +365,7 @@ describe("retransmission history property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "model coverage: ヒット・ミス・抑制・3 種の破棄・折り返し・飛び番号・置換・RED・遅い書き込み・取消・古い試行の取消・clear を踏む",
+    "model coverage: ヒット・ミス・抑制 (RTT 連動・RTT 未計測の保留中を含む)・3 種の破棄・折り返し・飛び番号・置換・RED・遅い書き込み・取消・古い試行の取消・clear を踏む",
     () => {
       // Assert: 各 oracle の分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(modelCoverage)) {
@@ -400,6 +437,7 @@ describe("retransmission history property", propertyOptions(), () => {
     droppedByDetach: 0,
     misses: 0,
     suppressed: 0,
+    suppressedByRtt: 0,
     repeatedInOneNack: 0,
     expired: 0,
     evictedByCount: 0,
@@ -481,6 +519,8 @@ describe("retransmission history property", propertyOptions(), () => {
       let model: Sent[] = [];
       const counters = { hits: 0, misses: 0, suppressed: 0 };
       const sentWire: { seq: number; padding: boolean }[] = [];
+      // 送信側の平滑 RTT (重み 0.85 の EWMA)
+      let rttMs: number | undefined;
       let inputSeq = startSeq;
       let tag = 0;
       let lastRtxSeq: number | undefined;
@@ -569,17 +609,22 @@ describe("retransmission history property", propertyOptions(), () => {
               counters.misses++;
               continue;
             }
-            const interval = bounds.minRetransmitIntervalMs;
+            const interval = intervalOf(bounds, rttMs);
             if (
-              interval > 0 &&
+              interval !== undefined &&
               (pending.has(seq) || now - entry.lastWritten < interval)
             ) {
+              if (
+                !pending.has(seq) &&
+                now - entry.lastWritten >= bounds.minRetransmitIntervalMs
+              )
+                senderCoverage.suppressedByRtt++;
               counters.suppressed++;
               continue;
             }
             if (expected.includes(entry)) senderCoverage.repeatedInOneNack++;
             counters.hits++;
-            if (interval > 0) pending.add(seq);
+            if (interval !== undefined) pending.add(seq);
             entry.lastWritten = now;
             expected.push(entry);
           }
@@ -657,6 +702,18 @@ describe("retransmission history property", propertyOptions(), () => {
           // Act: トラックを切り離す
           await sender.replaceTrack(null);
           drop("droppedByDetach");
+        } else if (step.type === "report") {
+          // Act: rttMs 前に送った SR への Receiver Report が届く
+          const sr = buildSenderReportAt(sender, clock.nowMs - step.rttMs);
+          sender.handleRtcpPacket(
+            createReceiverReport({
+              ssrc: sender.ssrc,
+              lsr: lsrOf(sr),
+              dlsr: 0,
+            }),
+          );
+          rttMs =
+            rttMs === undefined ? step.rttMs : 0.85 * rttMs + 0.15 * step.rttMs;
         } else {
           clock.advance(step.ms);
         }
@@ -681,7 +738,7 @@ describe("retransmission history property", propertyOptions(), () => {
   );
 
   test.skipIf(seedSelected)(
-    "sender coverage: RTX・同じ SSRC の再送、RTX あり・なしの RED 再送、再交渉で保持/破棄 (RED の主 codec だけの変更を含む)、切替・切り離し、ミス・抑制・重複・期限切れ・件数超過・padding・折り返しを踏む",
+    "sender coverage: RTX・同じ SSRC の再送、RTX あり・なしの RED 再送、再交渉で保持/破棄 (RED の主 codec だけの変更を含む)、切替・切り離し、ミス・抑制 (RTT 連動を含む)・重複・期限切れ・件数超過・padding・折り返しを踏む",
     () => {
       // Assert: 各 oracle の分岐をどれかの seed が通っている
       for (const [name, count] of Object.entries(senderCoverage)) {

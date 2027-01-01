@@ -75,7 +75,7 @@ server.on("connection", async (socket) => {
   // Connection-wide GCC: new RTCPeerConnection({ bandwidthEstimator: "gcc" })
   //   or disable with bandwidthEstimator: false.
   // Per-sender: senderTransceiver.sender.setBandwidthEstimator(new GccBandwidthEstimator()).
-  // Prefer rtpSender.onAvailableBitrate (survives estimator swap); unit is bps, change-only.
+  // Choose layers from rtpSender.onAvailableBitrate (survives estimator swap); unit is bps, change-only.
   const rtpSender = senderTransceiver.sender;
   rtpSender.onAvailableBitrate.subscribe((bitrate) => console.log({ bitrate }));
   // onCongestionScore / onCongestion are lightweight-only (not on BandwidthEstimator).

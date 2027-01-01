@@ -61,13 +61,17 @@ server.on("connection", async (socket) => {
   const senderTransceiver = sender.addTransceiver("video", {
     direction: "sendonly",
   });
-  // Prefer rtpSender.onAvailableBitrate (bps, change-only; survives estimator swap).
+  // Set an encoder from rtpSender.onTargetBitrate; onAvailableBitrate is the estimate itself
+  // (both bps, change-only; survive an estimator swap).
   // onCongestion is LightweightBandwidthEstimator-only (the default BWE).
   // Connection-wide GCC: new RTCPeerConnection({ bandwidthEstimator: "gcc" }).
   // Per-sender: rtpSender.setBandwidthEstimator(new GccBandwidthEstimator()).
   const rtpSender = senderTransceiver.sender;
   rtpSender.onAvailableBitrate.subscribe((bps) =>
     console.log("availableBitrate", bps),
+  );
+  rtpSender.onTargetBitrate.subscribe((bps) =>
+    console.log("targetBitrate", bps),
   );
   const lightweightBwe = rtpSender.senderBWE as LightweightBandwidthEstimator;
   lightweightBwe.onCongestion.subscribe((b) => console.log("congestion", b));

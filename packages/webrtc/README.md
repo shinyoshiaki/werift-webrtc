@@ -217,7 +217,9 @@ local description then carries every TURN relay and the server-reflexive
 candidates of the representative sockets (`iceGatheringCompletion:
 "blocking"`, werift's own behavior). A slow or unreachable STUN / TURN
 server therefore delays it by up to `iceStunGatherTimeout` /
-`iceTurnConnectTimeout` (or a UDP TURN transaction timeout). With
+`iceTurnConnectTimeout` (or a UDP TURN transaction timeout, about 6.4 s; see
+[below](#networks-that-block-udp-the-turn-tcp-fallback) to
+shorten it where UDP is blocked). With
 `iceGatheringCompletion: "standard"` it behaves as W3C webrtc-pc and Trickle
 ICE (RFC 8838) define and browsers do: it resolves as soon as the
 description is applied and gathering started, without waiting for any
@@ -332,6 +334,65 @@ before its `setRemoteDescription(offer)` resolves and adds them then, as
 `onmessage` for the offer, another for the candidates set up later) may be
 the server-reflexive or relay candidate a NAT needs.
 
+### Networks that block UDP: the TURN TCP fallback
+
+A `turn:` URL without `?transport=tcp` allocates over UDP and falls back to
+TCP on the same server. Where UDP is dropped without an answer it fails only
+after about 6.4 seconds, so TCP starts while UDP is still running, 500 ms
+after it. `iceTurnTcpFallbackDelayMs` changes that delay:
+
+```ts
+const pc = new RTCPeerConnection({
+  iceServers: [{ urls: "turn:turn.example.com", username, credential }],
+  iceTurnTcpFallbackDelayMs: 1000, // default: 500; false: only after UDP failed
+});
+```
+
+- The value is the time in milliseconds from the start of the UDP allocation;
+  `0` starts both at once, and UDP failing earlier starts TCP at once.
+- UDP succeeding first gives the server's only relay candidate. When TCP
+  succeeds first, its candidate is used at once and UDP goes on: a UDP relay
+  that succeeds later is trickled with a higher priority, and the connection
+  moves to it without an ICE restart.
+- An authenticated allocation takes at least two round trips, so a delay below
+  twice the round-trip time to the server makes a TCP allocation although UDP
+  works; the default avoids it up to a round trip of about 240 ms. Raise the
+  value for slower networks.
+- `false` starts TCP only once UDP failed. Gathering (with
+  `iceGatheringCompletion: "blocking"` also `setLocalDescription()`) then
+  waits for that failure.
+- After such a move the TURN server holds two allocations for the URL until the
+  connection closes or restarts ICE. The TCP one stays as a failover backup.
+- The connection stays on TCP when the controlling peer does not replace its
+  selection (regular nomination) or a peer is ICE-lite.
+- With `iceNomination: "regular"` the default is `false`: while werift is
+  controlling it never moves a selection, so a TCP relay selected first would
+  stay. (While controlled it follows the peer's nominations, and negotiated
+  `iceRenomination` moves selections too, but neither is certain when gathering
+  starts.) With a number the first allocation that
+  succeeds is the only one.
+- `iceGatheringState` becomes `complete`, and the end-of-candidates `null`
+  comes, only once UDP succeeded or failed (about 6.4 seconds where it is
+  blocked). `setLocalDescription()` with `iceGatheringCompletion: "blocking"`
+  returns with the first relay and does not wait for that. An application that
+  waits for `complete` before it sends its description still waits.
+- The TURN server may keep the allocation of an attempt cancelled before its
+  Allocate response was processed until its lifetime ends (600 seconds
+  requested).
+- Configuring the same server and credential with both `turn:host` and
+  `turn:host?transport=tcp` is no substitute: the TCP relay comes early, but
+  gathering still waits for UDP to fail. While TCP starts early (not with `false`, or
+  undefined with `iceNomination: "regular"`), such a UDP URL has
+  no fallback of its own (the TCP URL already allocates over TCP), and
+  `icecandidateerror` reports 701 for it when UDP is blocked. The two are
+  matched by the host as written, so a host name and its IP address count as
+  different servers.
+- `setConfiguration()` changes it for ICE transports created afterwards.
+
+Relay candidates rank by the transport actually used to reach the TURN server,
+UDP above TCP above TLS, whatever this option says (`?transport=tcp` and
+`turns:` URLs).
+
 ## Diagnosing STUN / TURN failures
 
 When a configured STUN or TURN server cannot be used while gathering (a wrong
@@ -388,6 +449,10 @@ Ports to reserve per ICE transport:
 This is the safe size: sockets bound to different addresses can share a port
 number, so fewer ports may do. The range is not reserved as a whole; when it
 runs out, the sockets opened last lose their candidates.
+
+`node:cluster` workers can use the same `icePortRange`: every socket takes a port
+of its own, never one shared with another worker. The range must hold the ports of
+all workers together; splitting it per worker is not necessary.
 
 `iceWildcardStunSocket` selects what happens to the extra IPv4 socket werift
 opens to query STUN from the wildcard address (Issue #940).
@@ -644,7 +709,7 @@ The upstream WPT runner (`npm run wpt`) creates every `RTCPeerConnection` with t
 
 - [Website](https://shinyoshiaki.github.io/werift-webrtc/website/build/)
 - [API Reference](https://shinyoshiaki.github.io/werift-webrtc/website/build/docs/api)
-- [Examples](../../examples)
+- [Examples](https://github.com/shinyoshiaki/werift-webrtc/tree/develop/examples)
 - [Polyfill guide](../../docs/polyfill/README.md)
 - [Browser API compatibility differences](../../docs/browser-api-compatibility.md) (intentional differences from W3C, such as accepting a modified local offer — SDP munging — as Chrome does)
 
@@ -661,14 +726,16 @@ The receiver rounds each arrival relative to the time reconstructed from the pre
 | `new RTCPeerConnection({ bandwidthEstimator })` | Per-sender default: `"lightweight"` (default), `"gcc"`, `false` / `"none"` (disabled), or `() => BandwidthEstimator` |
 | `RTCRtpSender.senderBWE` | **Getter** for active `BandwidthEstimator`. Replace only via setter. |
 | `RTCRtpSender.setBandwidthEstimator(impl)` | Swap algorithm instance on one sender (e.g. `new GccBandwidthEstimator()`) |
-| **`sender.onAvailableBitrate`** | **bps**; fires only when the recommended bitrate **changes**. Survives estimator swap — prefer this for apps. |
+| **`sender.onAvailableBitrate`** | **bps**; fires only when the recommended bitrate **changes**. Survives estimator swap. The capacity of the path, e.g. to choose a simulcast layer. |
+| **`sender.onTargetBitrate`** / `sender.targetBitrate` | **bps**; what an encoder should produce now: the estimate, lowered while the GCC send queue is long. Set the bitrate of an encoder from this. |
+| `sender.getSendQueueStats()` / `sender.onSendQueueOverflow` | State of the GCC send queue, and its memory guard ([below](#gcc-send-queue)) |
 | `sender.pacingBitrateBps` | Effective send rate including active GCC probe target. Lightweight / disabled do not pace. |
 | `sender.onProbeClusterConfig` | Probe cluster targets (GCC fires; lightweight / disabled never do) |
 
 GCC send-path hooks (`process`, `setRoundTripTime`, probe padding, pacing) live on `BandwidthEstimator`. `LightweightBandwidthEstimator` and `DisabledBandwidthEstimator` implement them as no-ops so `RTCRtpSender` does not import GCC. Transport-wide sequence is a monotonic counter on `RTCDtlsTransport` (`transportSequenceNumber` is the 16-bit wire view). `RTCDtlsTransport.sendRtp` still returns `Promise<number>`; use `sendRtpWithMeta` for ICE-enqueue time.
 
 - Lightweight / disabled (the default) write RTP straight through, as before the abstraction: no send FIFO, no pacing, no padding.
-- GCC uses a bounded per-sender send FIFO (stale video drop / audio latency cap). Probe padding yields to queued media.
+- GCC uses a per-sender send FIFO that sends faster instead of dropping when it grows long ([below](#gcc-send-queue)). Probe padding yields to queued media.
 - Padding is padding-only RTP on the **RTX** SSRC, so media sequence numbers are never shifted. Without negotiated RTX, no padding is sent and probes use media only (`GCC_KNOWN_DIFFERENCES`).
 - Every estimator reads TWCC through `TwccFeedbackAdapter`. Each sent packet is counted as received at most once, including duplicate and reordered feedback.
 
@@ -686,8 +753,11 @@ const pc = new RTCPeerConnection({
 });
 
 // Recommended: sender-level event (survives setBandwidthEstimator).
+sender.onTargetBitrate.subscribe((bps) => {
+  // set the encoder bitrate (bps, change-only)
+});
 sender.onAvailableBitrate.subscribe((bps) => {
-  // drive encoder / simulcast layer selection (bps, change-only)
+  // choose a simulcast layer (bps, change-only)
 });
 
 // Optional: switch one sender to Google Congestion Control.
@@ -710,10 +780,34 @@ Until TWCC is negotiated and enough samples arrive, `availableBitrate` may stay 
 
 **Scope notes (ticket constraints / known differences):**
 
+- A late arrival can correct a missing status once within the last 256 reported transport sequence numbers. The receiver groups consecutive corrections and keeps the next regular report at its original position. The default lightweight estimator measures only packets reported in order, so corrections do not lower its estimate, also when the report of the loss did not arrive. GCC counts a corrected packet for loss and the acknowledged bitrate, not for probes or delay. The lightweight estimator of a werift sender without this change does not know corrections: its `availableBitrate` drops temporarily, to less than half of the real rate, whenever packets arrive late at an updated receiver (or a libwebrtc one). Update the sending side as well.
 - Transport-wide sequence numbers, `ReceiverTWCC`, and TWCC RTCP delivery are **per DTLS transport**. Each `RTCRtpSender` still has its own `BandwidthEstimator`; feedback is fanned out and each estimator matches only its own `SentInfo`. Transport-level GCC/pacer allocation is a non-goal.
 - `sender.senderBWE.onCongestion` / `onCongestionScore` remain a **one-release TypeScript compatibility surface**. They fire only on `LightweightBandwidthEstimator`; GCC/disabled expose no-op Events. Prefer `sender.senderBWE as LightweightBandwidthEstimator` or `isLightweightBandwidthEstimator`.
 - GCC follows libwebrtc goog_cc as a reference, but does not aim for a 1:1 match. Tests check GCC behavior in a simulated bottleneck: it backs off under congestion and loss, ramps up with probes, and backs off when feedback stops. They do not pin libwebrtc's exact order of operations or boundary values. `GCC_KNOWN_DIFFERENCES` (`GccBandwidthEstimator.knownDifferences`) lists known gaps (no REMB, lightweight pacer, float/clock drift, etc.) for reference.
 - Bottleneck simulations are **CI-excluded**: `cd packages/webrtc && npm run test:sim`, and `cd e2e && npm run test:sim` (Chrome). Run them before merging GCC/TWCC changes.
+
+### GCC send queue
+
+With GCC, each sender queues its RTP and writes it at the pacing rate (1.1 × the estimate, more while probing). The queue does not drop packets for their number or age, so a key frame larger than the rate arrives whole. Instead, it reacts in two steps (the lightweight / disabled estimators have no queue):
+
+1. **The encoder is told first.** When the queue needs more than 300 ms to drain, `sender.onTargetBitrate` fires in the same turn with a lower value: the estimate minus what drains the excess in one second, at least half of the estimate. It falls again only by 10 % or more, and returns to the estimate when less than 100 ms is queued. `onAvailableBitrate`, the pacing rate and the retransmission budget do not change. While packets wait behind a write that takes longer than 300 ms, which happens when a TCP or TLS connection to a TURN server stops moving, it falls to 10 % of the estimate and stays there until the queue is short again.
+2. **Then the queue is sent faster than the estimate**, just enough that packets wait at most `maxQueueTimeMs` on average. This can overload the path for as long as more is sent than the estimate, so make the encoder follow `onTargetBitrate`; then it should be rare and short. An application that cannot lower its input (for example an SFU that forwards it) should send less another way, such as switching to a lower layer.
+
+```ts
+const pc = new RTCPeerConnection({
+  bandwidthEstimator: "gcc",
+  sendQueue: { maxQueueTimeMs: 1000 }, // default 2000 for video; audio uses at most 200
+});
+sender.onTargetBitrate.subscribe((bps) => encoder.setBitrate(bps));
+sender.onSendQueueOverflow.subscribe(({ packets, bytes }) => encoder.requestKeyFrame());
+sender.getSendQueueStats(); // { packets, bytes, oldestWaitMs, drainMs, overflowPackets, overflowBytes }
+```
+
+- A shorter `maxQueueTimeMs` means less delay and more bursts over the estimate. It is also a `RTCRtpSenderOptions.sendQueue` option, and applies to senders created afterwards.
+- `onSendQueueOverflow` is a memory guard (16 MiB for video, 1 MiB for audio): everything waiting is dropped at once. It needs writing to stall, or far more data than the path carries.
+- **On ICE-TCP or TURN over TCP / TLS**, a connection that stops for seconds makes media late instead of lost, so following `onTargetBitrate` matters more. With TURN over TCP and a 1.2 Mbps stream on a 2 Mbps link that stopped for 3 / 8 seconds, the receiver had only video older than 1 second for about 4 / 10 seconds when the encoder follows `onTargetBitrate`, and for about 7 / more than 18 seconds when it follows `onAvailableBitrate`. An application that cannot lower its bitrate can watch `getSendQueueStats().oldestWaitMs` and stop writing. The operating system buffers some data of the connection before the queue grows; werift cannot see that part.
+- Packets of a replaced source, a stopped sender or expired retransmissions still leave the queue without being sent.
+- On a simulated 300 kbps link with a 30 kB key frame every 2 seconds and 1% loss, 92% of the frames could be decoded within 500 ms when the encoder follows `onTargetBitrate`, and 57% when it follows `onAvailableBitrate` (`simulations/send-queue`, `npm run test:sim`). An encoder that ignores both and keeps sending 10 % over the capacity sees a median send delay of about 0.9 s.
 
 ## Forwarding RTP header extensions
 
@@ -777,7 +871,8 @@ Each `RTCRtpSender` keeps the media packets it sent (as sent on the wire: SSRC, 
 | `durationMs` | a packet sent longer ago is not retransmitted | no age limit |
 | `maxPackets` | packets kept (at most 32768) | 128, or 4096 with `durationMs` |
 | `maxBytes` | logical bytes kept (RTP header + every payload an entry holds: with RED both the RED payload and the payload before RED encoding; a payload shared by several senders counts for each) | unlimited, or 8 MiB with `durationMs` |
-| `minRetransmitIntervalMs` | a repeated NACK for a packet retransmitted less than this long ago is ignored | 0 (always retransmit) |
+| `minRetransmitIntervalMs` | a repeated NACK for a packet retransmitted less than this long ago is ignored | 0 (always retransmit, except while one waits in the GCC send queue) |
+| `minRetransmitIntervalRtt` | the same interval as a multiple of the round-trip time | 0 (off) |
 
 ```ts
 // SFU / relay of 1080p60 (about 8 Mbps / 1200 B ≈ 830 packets/s): 2 s ≈ 1700 packets ≈ 2 MB per sender.
@@ -793,6 +888,63 @@ sender.getRetransmissionHistoryStats(); // { packets, bytes, hits, misses, suppr
 ```
 
 The setting applies to senders created afterwards (`setConfiguration()` does not change existing senders). The history is emptied, and retransmissions still waiting to be written are dropped, when the sender's source changes (`replaceTrack(track)`, `replaceTrack(null)`, `onSourceChanged`), when a negotiation changes the send codec, its primary codec, RED or the header extension IDs (a change of the RTX payload type alone keeps the history), and when the sender stops. Budget memory per viewer: N senders count at most N × `maxBytes` of payload and header bytes. Payloads relayed from one track are shared, so the memory actually used can be lower; per-packet bookkeeping (about one small object per kept packet) comes on top.
+
+The retransmit interval counts from the time the last retransmission was actually written. With either interval option set, or with GCC, a packet whose retransmission is still waiting to be written is not sent again either. The RTT is the smoothed one of the RTCP reception reports; the first report takes about a second, and after a transport change the RTT counts as unmeasured until a report about the new transport arrives.
+
+| RTT | Effective interval |
+| --- | --- |
+| measured | `max(minRetransmitIntervalMs, minRetransmitIntervalRtt × RTT)` |
+| not measured | `minRetransmitIntervalMs` (0 when omitted) |
+
+### Retransmission budget
+
+On a narrow link, retransmissions can crowd out new media: with GCC they wait in the same first-in-first-out queue ahead of newer frames, and with the lightweight / disabled estimators every NACKed packet is written at once. `retransmissionBudget` (werift extension, `PeerConfig` or `RTCRtpSenderOptions`, off by default) limits them:
+
+| Option | Meaning |
+| --- | --- |
+| `bitrateRatio` | limit as a share of the estimator's `availableBitrate`, e.g. `0.2` |
+| `maxBitrateBps` | absolute limit (bps), also the limit while there is no estimate |
+| `maxPacketAgeMs` | a retransmission is dropped once this long passed since the packet was first sent, also while it waits in the queue or for pacing |
+| `priority` | with a bitrate limit, what leaves the GCC send queue first: `"retransmission"` (default) or `"media"` |
+
+| Bandwidth estimate | only `bitrateRatio` | only `maxBitrateBps` | both |
+| --- | --- | --- | --- |
+| available (> 0) | estimate × ratio | absolute value | the smaller |
+| none (0) | **no limit** | absolute value | absolute value |
+
+There is no estimate without TWCC, with the disabled estimator, right after the start, and right after the estimator or the transport changed. Set `maxBitrateBps` too when a limit must always apply.
+
+```ts
+const pc = new RTCPeerConnection({
+  bandwidthEstimator: "gcc",
+  retransmissionHistory: { minRetransmitIntervalRtt: 1 },
+  retransmissionBudget: {
+    bitrateRatio: 0.2,
+    maxBitrateBps: 300_000,
+    maxPacketAgeMs: 500,
+  },
+});
+sender.getRetransmissionBudgetStats(); // { allowedPackets, allowedBytes, droppedPackets, droppedBytes, expiredPackets, discardedPackets, limitBps }
+```
+
+With `bitrateRatio` or `maxBitrateBps` set:
+
+- Retransmissions in any period stay within `limit × period + burst`, where the burst is 500 ms of the limit in effect at the start of the period, or one packet if that is larger (so even a very low limit lets one packet through in time). When the limit falls, retransmissions still waiting that do not fit the new burst are dropped, the newest first; if the new burst is smaller than one packet, one packet can still pass. The bytes counted are the RTP header and payload, including the 2 bytes RTX adds, without the SRTP tag and the UDP / IP headers. Retransmissions over the budget are dropped when the NACK arrives (counted in `droppedPackets`, as are those a falling limit drops); a later NACK for the same packet is judged again.
+- `priority` decides the order of the GCC send queue (the lightweight / disabled estimators have no queue). One packet already waiting for pacing stays ahead. `maxPacketAgeMs` alone keeps the arrival order.
+  - `"retransmission"` (default, the order libwebrtc uses for video): lost packets arrive sooner. New media waits for about the time the pacer needs for the burst, about 100 ms with `bitrateRatio: 0.2`. With `bitrateRatio` alone and no estimate there is no limit, so the arrival order is kept.
+  - `"media"`: the lowest send delay for new media, but behind a large frame retransmissions wait until they expire. A frame that refers to a missing packet cannot be decoded either, so this rarely helps video.
+
+Things to know when choosing values:
+
+- The limit is **per sender**. Several senders on one BUNDLE transport each have their own, so their sum is not limited, and media of another sender (for example audio) is not put first.
+- An application that keeps sending more than the estimate fills the pacer whatever the priority: new media waits, up to about 1.5 s for video, until the queue is sent faster than the estimate. With `"media"` nearly no retransmission gets through, with `"retransmission"` they delay new media further. Set the encoder from `onTargetBitrate`.
+- `maxBitrateBps` alone does not follow the estimate. If it is near or above the pacing rate, retransmissions sent first can hold back new media for long; set `bitrateRatio` too.
+- The lightweight estimate is the smaller of the actual send and receive rates, not the link capacity. While little is sent (a still screen share) `bitrateRatio` alone can be too strict.
+- Set an interval (`minRetransmitIntervalRtt` or `minRetransmitIntervalMs`) together with a bitrate limit. Without one, repeated NACKs for one packet spend the budget and other lost packets are refused (in the simulation, recovery on a normal link with burst loss was 96–98%, against 99–100% without a budget).
+- When losses come together on a narrow link, the limit refuses many retransmissions and recovery can fall a lot. In the simulation with the lightweight estimator on a 300 kbps link with a 30 kB key frame every 2 seconds, about 14–15% of the lost packets were recovered with a budget, against 34% without one. The lightweight estimator does not pace, so such key frames overflow the link; GCC or smaller key frames avoid that.
+- A receiver stops asking after a while. werift's receiver sends about 10 NACKs within about 50 ms, so a retransmission refused by the budget, or by an interval longer than that, may never be asked for again. With werift receivers use a shorter interval (for example `minRetransmitIntervalRtt: 0.5`).
+- `expiredPackets` counts retransmissions dropped by `maxPacketAgeMs`, and `discardedPackets` those not written for any other reason: a failed write, a source switch, a renegotiation, a swap, or an overflow of the GCC send queue.
+- `simulations/retransmission-budget` (`npm run test:sim`) compares the settings on simulated links. On a 300 kbps link with GCC, 2% loss and a 10 kB key frame every 2 seconds (24 seeds, `minRetransmitIntervalRtt: 1`), 96.7% of the frames could be decoded within 500 ms with `"retransmission"` and 72.0% with `"media"`, at a p95 send delay of 198 ms for both. An interval alone, without a budget, gave 93–99%: the budget bounds the amount of retransmissions, it does not improve recovery.
 
 ## Demos
 

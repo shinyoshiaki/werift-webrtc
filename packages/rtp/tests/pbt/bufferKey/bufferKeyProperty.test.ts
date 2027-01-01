@@ -48,8 +48,8 @@ describe(
       }));
       vi.resetModules();
       // hoist-imports-allow: evaluated again after the mock above
-    const reloaded = await import("../../../src/srtp/cipher/nodeAes");
-    bufferAes = reloaded.nodeSrtpAes;
+      const reloaded = await import("../../../src/srtp/cipher/nodeAes");
+      bufferAes = reloaded.nodeSrtpAes;
     });
     afterAll(() => {
       vi.doUnmock("crypto");

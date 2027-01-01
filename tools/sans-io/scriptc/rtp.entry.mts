@@ -5,6 +5,7 @@ import { assertRtpCodecPayloadLength } from "../../../packages/rtp/src/codec/ass
 import {
   Av1Packetizer,
   createAv1AggregationHeader,
+  parseAv1FrameHeader,
   splitAv1Obus,
 } from "../../../packages/rtp/src/codec/av1.ts";
 import {
@@ -58,7 +59,7 @@ import {
   VP8_PAYLOAD_DESCRIPTOR_LENGTH,
   Vp8Packetizer,
 } from "../../../packages/rtp/src/codec/vp8.ts";
-import { Vp9Packetizer } from "../../../packages/rtp/src/codec/vp9.ts";
+import { parseVp9FrameHeader, Vp9Packetizer } from "../../../packages/rtp/src/codec/vp9.ts";
 import { MTU } from "../../../packages/rtp/src/const.ts";
 import ExpGolomb from "../../../packages/rtp/src/extra/container/mp4/exp-golomb.ts";
 import {
@@ -704,7 +705,12 @@ export function av1Summary(data: Uint8Array): number {
   });
   const obus = splitAv1Obus(buf);
   const packets = new Av1Packetizer().packetize(buf, 0, { isKeyframe: true });
-  return header.length + obus.length + packets.length;
+  // No keyframe option: the N bit is decided from the frame header
+  const detected = new Av1Packetizer().packetize(buf, 0);
+  const isKey = parseAv1FrameHeader(data)?.frameType === "key" ? 1 : 0;
+  return (
+    header.length + obus.length + packets.length + detected.length + isKey
+  );
 }
 
 /** Depacketization codec list and OPUS depacketization smoke. */
@@ -807,9 +813,12 @@ export function vp8CodecSummary(data: Uint8Array): number {
 
 /** VP9 packetizer. */
 export function vp9CodecSummary(data: Uint8Array): number {
-  return new Vp9Packetizer().packetize(Buffer.from(data), 0, {
-    isKeyframe: true,
-  }).length;
+  const buf = Buffer.from(data);
+  const packets = new Vp9Packetizer().packetize(buf, 0, { isKeyframe: true });
+  // No keyframe option: the P bit is decided from the frame header
+  const detected = new Vp9Packetizer().packetize(buf, 0);
+  const isKey = parseVp9FrameHeader(data)?.frameType === "key" ? 1 : 0;
+  return packets.length + detected.length + isKey;
 }
 
 /** MP4 H.264 configuration and Annex-B sample helpers. */

@@ -54,6 +54,13 @@ vectors in `telephoneEvent.test.ts` and the existing `rtp_dtmf.bin` fixture.
 Generation always writes a **synthetic baseline** first (package packetizers),
 then overwrites with GStreamer captures when plugins succeed.
 
+## Raw frames
+
+`generateFrameVectors.ts` (needs `ffmpeg` with libvpx-vp9 and libaom-av1) writes
+`tests/data/frames_vp9_profile{0..3}.bin` and `frames_av1.bin`: encoder output
+without RTP, for the VP9 / AV1 frame header tests. It is independent of
+`generate.ts`.
+
 ## Notes
 
 - Pipelines are short (`num-buffers` limited) so generation finishes quickly.

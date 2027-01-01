@@ -29,9 +29,16 @@ import {
   HostAddressBind,
   normalizeIp,
 } from "./internal/resolveHostAddresses";
+import {
+  raceTurnTcpFallback,
+  resolveTurnTcpFallbackDelay,
+} from "./internal/turnTcpFallback";
 import { StunProtocol } from "./stun/protocol";
 import { TcpActiveProtocol, TcpPassiveProtocol } from "./stun/tcpProtocol";
-import { createStunOverTurnClient } from "./turn/protocol";
+import {
+  createStunOverTurnClient,
+  type StunOverTurnProtocol,
+} from "./turn/protocol";
 import type { Protocol } from "./types/model";
 
 const log = debug("werift-ice : packages/ice/src/candidateGatherer.ts : log");
@@ -94,6 +101,8 @@ export type GatherHost = {
   isGathering: (generation: number) => boolean;
   /** Aborted by close(): a TURN allocation still running is released. */
   closing: () => AbortSignal;
+  /** Aborted when an ICE restart replaces the current generation, or by close(). */
+  generationEnd: () => AbortSignal;
   /** The remote candidates known so far. */
   remoteCandidates: () => readonly Candidate[];
   /** No pair is selected yet: another socket may still help to connect. */
@@ -167,10 +176,12 @@ export class CandidateGatherer {
    *   the default-route address (every host socket when the family has
    *   neither).
    * - `background`: the server-reflexive queries of the other host sockets,
-   *   complete once `primary` has settled. Their candidates trickle after
-   *   gathering returns; end-of-candidates (`localCandidatesEnd`) waits for
-   *   them. A network interface whose address cannot reach the STUN server
-   *   so no longer delays gathering.
+   *   and the UDP allocations that go on after their TCP fallback succeeded
+   *   (`IceOptions.turnTcpFallbackDelayMs`), complete once `primary` has
+   *   settled. Their candidates trickle after gathering returns;
+   *   end-of-candidates (`localCandidatesEnd`) waits for them. A network
+   *   interface whose address cannot reach the STUN server so no longer
+   *   delays gathering.
    */
   candidatePromises(
     hostAddresses: HostAddress[],
@@ -179,11 +190,11 @@ export class CandidateGatherer {
     defaultRoutes: Promise<string[]> = Promise.resolve([]),
   ): {
     primary: Promise<unknown>[];
-    background: { query: Promise<unknown>; settled: boolean }[];
+    background: BackgroundQuery[];
   } {
     const primary: Promise<unknown>[] = [];
     // Filled while the primary work runs; complete once it has settled.
-    const background: { query: Promise<unknown>; settled: boolean }[] = [];
+    const background: BackgroundQuery[] = [];
     // Each continuation below runs after an await: a socket or allocation it
     // opened for a replaced generation (or a closed agent) is closed, and
     // nothing is added to the current one.
@@ -810,14 +821,9 @@ export class CandidateGatherer {
       // (the default-route address; every socket when the family has neither
       // a wildcard socket nor a default-route socket) are waited for, the
       // others run in the background.
-      type HostQuery = { protocol: StunProtocol; query: Promise<unknown> };
-      const track = (protocol: StunProtocol, query: Promise<unknown>) => {
-        const entry = { protocol, query, settled: false };
-        void query.finally(() => {
-          entry.settled = true;
-        });
-        return entry;
-      };
+      type HostQuery = { protocol: StunProtocol } & BackgroundQuery;
+      const track = (protocol: StunProtocol, query: Promise<unknown>) =>
+        Object.assign(trackQuery(query), { protocol });
       const reusedHosts: HostQuery[] = reusedStunProtocols
         .filter((protocol) => isIPv4(protocol.localCandidate!.host))
         .map((protocol) => track(protocol, reflexiveOfReused(protocol)));
@@ -857,7 +863,7 @@ export class CandidateGatherer {
           const queries = [
             ...reusedHosts,
             ...(await newHosts).filter((entry) => entry !== undefined),
-          ] as (HostQuery & { settled: boolean })[];
+          ] as HostQuery[];
           const routes = (await defaultRoutes).map(normalizeIp);
           const defaultRouteQueries = queries.filter(({ protocol }) =>
             routes.includes(normalizeIp(protocol.localCandidate!.host)),
@@ -888,6 +894,9 @@ export class CandidateGatherer {
           server,
           gatherRelayOnly,
           stale,
+          // Called before this allocation settles: gatherCandidates() reads
+          // the background work then.
+          (query) => background.push(trackQuery(query)),
           generation,
         ).catch((error) => {
           log("query TURN server", server.address, error);
@@ -1161,15 +1170,19 @@ export class CandidateGatherer {
 
   /**
    * Allocate on one TURN server and add its relay candidate. A UDP
-   * allocation that fails falls back to TCP on the same server. An
-   * allocation that completes for a replaced generation (or a closed agent)
-   * is released. A failed allocation (both attempts, for the fallback) is
+   * allocation that fails falls back to TCP on the same server; unless
+   * `IceOptions.turnTcpFallbackDelayMs` turns it off, TCP starts earlier (see
+   * allocateWithEarlyFallback), and a UDP allocation still running when TCP
+   * succeeded is handed to `continueInBackground` and adds a second relay
+   * candidate. An allocation that completes for a replaced generation (or a
+   * closed agent) is released. A failed allocation (both attempts, for the fallback) is
    * reported once (onIceCandidateError) before it rejects.
    */
   private async gatherRelayCandidate(
     server: NormalizedTurnServer,
     relayOnly: boolean,
     stale: () => boolean,
+    continueInBackground: (query: Promise<unknown>) => void,
     generation = this.host.generation(),
   ) {
     const { address, username, password, transport } = server;
@@ -1199,80 +1212,126 @@ export class CandidateGatherer {
       transport,
       ...(server.urls ? { urls: [...server.urls] } : {}),
     };
+    const attempt = (
+      attemptTransport: "udp" | "tcp" | "tls",
+      signal: AbortSignal,
+    ) => {
+      const options = this.host.options();
+      return createStunOverTurnClient(
+        { address, username, password },
+        {
+          portRange: options.portRange,
+          interfaceAddresses: options.interfaceAddresses,
+          transport: attemptTransport,
+          tlsOptions: options.turnTlsOptions,
+          connectTimeoutMs: (options.turnConnectTimeout ?? 8) * 1000,
+          udpFamily: options.turnUdpFamily,
+          udpRecvBufferSize: options.udpRecvBufferSize,
+          udpSendBufferSize: options.udpSendBufferSize,
+          signal,
+        },
+      );
+    };
     // With a port range the previous generation's allocation occupies one of
     // its ports until it is deleted on its server (500 ms at most).
     if (transport === "udp" && this.host.options().portRange) {
       await this.host.turnReleased();
       if (stale() || this.host.closing().aborted) return;
     }
-    const protocol = await createStunOverTurnClient(
-      { address, username, password },
-      {
-        portRange: this.host.options().portRange,
-        interfaceAddresses: this.host.options().interfaceAddresses,
-        transport,
-        tlsOptions: this.host.options().turnTlsOptions,
-        connectTimeoutMs: (this.host.options().turnConnectTimeout ?? 8) * 1000,
-        udpFamily: this.host.options().turnUdpFamily,
-        udpRecvBufferSize: this.host.options().udpRecvBufferSize,
-        udpSendBufferSize: this.host.options().udpSendBufferSize,
-        signal: this.host.closing(),
-      },
-    )
-      .catch(async (e) => {
-        recordFailure(e, transport);
-        // close() cancelled the allocation: no TCP fallback.
-        if (transport === "udp" && !this.host.closing().aborted) {
-          return await createStunOverTurnClient(
-            { address, username, password },
-            {
-              portRange: this.host.options().portRange,
-              interfaceAddresses: this.host.options().interfaceAddresses,
-              transport: "tcp",
-              connectTimeoutMs:
-                (this.host.options().turnConnectTimeout ?? 8) * 1000,
-              signal: this.host.closing(),
-            },
-          ).catch((fallbackError) => {
-            recordFailure(fallbackError, "tcp");
-            throw fallbackError;
-          });
-        }
-        throw e;
-      })
-      .catch((error) => {
-        // A cancelled attempt (close) is not a failure of the server.
-        if (
-          error instanceof TransactionCancelled ||
-          this.host.closing().aborted
-        ) {
-          throw error;
-        }
-        const reported = pickReportedGatherError(failures);
-        const reachedServer =
-          answered ||
-          (reported !== undefined &&
-            reported.errorCode !== IceCandidateErrorCode.SERVER_NOT_REACHED);
-        // A server that answered is never reported as 701 (an attempt that
-        // was not answered does not make it unreached).
-        if (
-          reported &&
-          (reported.errorCode !== IceCandidateErrorCode.SERVER_NOT_REACHED ||
-            !reachedServer)
-        ) {
-          this.host.emitCandidateError(stale, generation, ref, reported);
-        }
-        if (reachedServer) this.host.emitServerReached(stale, generation, ref);
+    const fallbackDelayMs =
+      transport === "udp"
+        ? resolveTurnTcpFallbackDelay(this.host.options())
+        : undefined;
+    const allocation: Promise<EarlyFallbackAllocation> =
+      fallbackDelayMs !== undefined
+        ? this.allocateWithEarlyFallback(
+            server,
+            fallbackDelayMs,
+            attempt,
+            recordFailure,
+          )
+        : attempt(transport, this.host.closing())
+            .catch(async (e) => {
+              recordFailure(e, transport);
+              // close() cancelled the allocation, or an ICE restart replaced
+              // its generation: no TCP fallback.
+              if (
+                transport !== "udp" ||
+                this.host.closing().aborted ||
+                stale()
+              ) {
+                throw e;
+              }
+              return await attempt("tcp", this.host.closing()).catch(
+                (fallbackError) => {
+                  recordFailure(fallbackError, "tcp");
+                  throw fallbackError;
+                },
+              );
+            })
+            .then((protocol) => ({ allocation: protocol }));
+    const { allocation: protocol, udp } = await allocation.catch((error) => {
+      // A cancelled attempt (close) is not a failure of the server.
+      if (
+        error instanceof TransactionCancelled ||
+        this.host.closing().aborted
+      ) {
         throw error;
-      });
+      }
+      const reported = pickReportedGatherError(failures);
+      const reachedServer =
+        answered ||
+        (reported !== undefined &&
+          reported.errorCode !== IceCandidateErrorCode.SERVER_NOT_REACHED);
+      // A server that answered is never reported as 701 (an attempt that
+      // was not answered does not make it unreached).
+      if (
+        reported &&
+        (reported.errorCode !== IceCandidateErrorCode.SERVER_NOT_REACHED ||
+          !reachedServer)
+      ) {
+        this.host.emitCandidateError(stale, generation, ref, reported);
+      }
+      if (reachedServer) this.host.emitServerReached(stale, generation, ref);
+      throw error;
+    });
+    if (udp) {
+      // The UDP allocation goes on although TCP already gave a relay: it
+      // adds a second candidate, which outranks the TCP one. Its failure is
+      // not reported, the server gave a relay.
+      continueInBackground(
+        udp
+          .then(async (later) => {
+            if (!later) return;
+            await this.addRelayProtocol(later, transport, relayOnly, stale);
+          })
+          .catch((error) => {
+            log("add the UDP relay after TCP", address, error);
+          }),
+      );
+    }
+    // Reported once for the server, not again for the UDP allocation above.
+    this.host.emitServerReached(stale, generation, ref);
+    return await this.addRelayProtocol(protocol, transport, relayOnly, stale);
+  }
+
+  /**
+   * Add the relay candidate of a completed allocation to its generation, or
+   * release the allocation when the generation was replaced meanwhile.
+   */
+  private async addRelayProtocol(
+    protocol: StunOverTurnProtocol,
+    configuredTransport: "udp" | "tcp" | "tls",
+    relayOnly: boolean,
+    stale: () => boolean,
+  ) {
     if (stale()) {
       // The allocation never joins a generation: release it (and its
       // refresh timer) instead of keeping a second one alive.
       await this.host.releaseTurn(protocol);
       return;
     }
-    this.host.emitServerReached(stale, generation, ref);
-    protocol.configuredTransport = transport;
+    protocol.configuredTransport = configuredTransport;
     this.host.ensureProtocol(protocol);
     this.host.protocols().push(protocol);
 
@@ -1287,11 +1346,15 @@ export class CandidateGatherer {
 
     log("turn candidateAddress", candidateAddress);
 
+    // The transport really used, not the configured one: the TCP fallback of
+    // a UDP server ranks as TCP.
+    const { foundationTransport, localPreference } =
+      RELAY_PREFERENCES[protocol.turn.transport.type as "udp" | "tcp" | "tls"];
     protocol.localCandidate = new Candidate(
-      candidateFoundation("relay", "udp", candidateAddress[0]),
+      candidateFoundation("relay", foundationTransport, candidateAddress[0]),
       1,
       "udp",
-      candidatePriority("relay"),
+      candidatePriority("relay", localPreference),
       candidateAddress[0],
       candidateAddress[1],
       "relay",
@@ -1309,7 +1372,85 @@ export class CandidateGatherer {
 
     return protocol.localCandidate;
   }
+
+  /**
+   * The allocation of a UDP server with `IceOptions.turnTcpFallbackDelayMs`:
+   * UDP and the delayed TCP race for it, and close() or an ICE restart
+   * cancels both. When TCP wins, UDP goes on (`udp`) unless
+   * `nomination: "regular"` keeps the selected pair for good, which makes a
+   * later UDP relay useless. A server also configured with
+   * `transport: "tcp"` and the same credential gets no fallback: that entry
+   * allocates over TCP already.
+   */
+  private async allocateWithEarlyFallback(
+    { address, username, password }: NormalizedTurnServer,
+    delayMs: number,
+    attempt: (
+      transport: "udp" | "tcp",
+      signal: AbortSignal,
+    ) => Promise<StunOverTurnProtocol>,
+    recordFailure: (error: unknown, transport: "udp" | "tcp") => void,
+  ): Promise<EarlyFallbackAllocation> {
+    const configuredOverTcp = this.host
+      .turnServers()
+      .some(
+        (other) =>
+          other.transport === "tcp" &&
+          other.address[0] === address[0] &&
+          other.address[1] === address[1] &&
+          other.username === username &&
+          other.password === password,
+      );
+    const result = await raceTurnTcpFallback({
+      attempt,
+      release: (protocol) => void this.host.releaseTurn(protocol),
+      tcpDelayMs: configuredOverTcp ? undefined : delayMs,
+      continueUdp: this.host.options().nomination !== "regular",
+      signal: this.host.generationEnd(),
+    });
+    if (result.type === "allocated") return result;
+    if (result.type === "cancelled") throw new TransactionCancelled();
+    // In this order whichever failed first: pickReportedGatherError() takes
+    // the last of two 701s, as for the fallback after the UDP failure.
+    recordFailure(result.udp, "udp");
+    if (!result.tcp) throw result.udp;
+    recordFailure(result.tcp.error, "tcp");
+    throw result.tcp.error;
+  }
 }
+
+/** Gathering work that goes on after gatherCandidates() returned. */
+type BackgroundQuery = { query: Promise<unknown>; settled: boolean };
+
+const trackQuery = (query: Promise<unknown>): BackgroundQuery => {
+  const entry = { query, settled: false };
+  const settle = () => {
+    entry.settled = true;
+  };
+  query.then(settle, settle);
+  return entry;
+};
+
+/** `udp`: the UDP allocation still running after TCP gave `allocation`. */
+type EarlyFallbackAllocation = {
+  allocation: StunOverTurnProtocol;
+  udp?: Promise<StunOverTurnProtocol | undefined>;
+};
+
+/**
+ * How a relay candidate ranks by the transport to its TURN server, UDP above
+ * TCP above TLS: a stream delays the packets behind a lost one, and TLS
+ * encrypts twice. Only the local preference differs, so every relay stays
+ * below the host, server-reflexive and peer-reflexive candidates. Relays of
+ * one address over different transports have their own foundation
+ * (RFC 8445 §5.1.1.3).
+ * @see tests/ice/turn-tcp-then-udp.test.ts "explicit udp / tcp / tls entries (fallback delay %s): UDP ranks above TCP above TLS, each with its own foundation"
+ */
+const RELAY_PREFERENCES = {
+  udp: { foundationTransport: "udp", localPreference: 65535 },
+  tcp: { foundationTransport: "udp/tcp", localPreference: 32767 },
+  tls: { foundationTransport: "udp/tls", localPreference: 16383 },
+} as const;
 
 const socketTypeOf = (address: string) => (isIPv4(address) ? "udp4" : "udp6");
 const stripZoneId = (address: string) => address.split("%")[0];

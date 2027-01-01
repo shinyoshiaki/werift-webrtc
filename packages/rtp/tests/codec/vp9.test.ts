@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 
-import { dePacketizeRtpPackets, Vp9Packetizer, Vp9RtpPayload } from "../../src";
+import {
+  dePacketizeRtpPackets,
+  parseVp9FrameHeader,
+  type Vp9PacketizeOptions,
+  Vp9Packetizer,
+  type Vp9PacketizerOptions,
+  Vp9RtpPayload,
+} from "../../src";
 import { loadPayloadVector } from "../utils";
 
 const kMaxOneBytePictureId = 0x7f; // 7 bits
@@ -197,5 +204,219 @@ describe("packages/rtp/tests/codec/vp9.test.ts", () => {
     // Assert
     expect(restored).toEqual(expected);
     expect(restored.length).toBeGreaterThan(0);
+  });
+});
+
+/** "10 00 ..." のようなビット列を、末尾を 0 で埋めた Buffer にする */
+function bits(text: string): Buffer {
+  const b = text.replaceAll(" ", "");
+  const bytes: number[] = [];
+  for (let i = 0; i < b.length; i += 8) {
+    bytes.push(Number.parseInt(b.slice(i, i + 8).padEnd(8, "0"), 2));
+  }
+  return Buffer.from(bytes);
+}
+
+const SYNC = "01001001 10000011 01000010"; // 0x49 0x83 0x42
+
+/** ffmpeg (libvpx-vp9) が出力した key フレームと inter フレーム */
+const loadVp9Frames = (profile: number) => {
+  const [key, inter] = loadPayloadVector(`frames_vp9_profile${profile}.bin`);
+  return { key, inter };
+};
+
+// marker(2) profile_low/high(2) [reserved(1)] show_existing(1)
+// frame_type(1) show_frame(1) error_resilient(1) ...
+const vp9Headers = {
+  intraOnly: bits(`10 00 0 1 0 0 1 00 ${SYNC}`),
+  intraOnlyErrorResilient: bits(`10 00 0 1 0 1 1 ${SYNC}`),
+  hiddenInter: bits("10 00 0 1 0 0 0"),
+  showExisting: bits("10 00 1 000"),
+};
+
+describe("codec/vp9 parseVp9FrameHeader", () => {
+  it.each([0, 1, 2, 3])("実フレーム (profile %i) の種別を返す", (profile) => {
+    // Arrange
+    const { key, inter } = loadVp9Frames(profile);
+    // Act / Assert: key と inter、profile を区別する
+    expect(parseVp9FrameHeader(key)).toEqual({ profile, frameType: "key" });
+    expect(parseVp9FrameHeader(inter)).toEqual({ profile, frameType: "inter" });
+    // Assert: Buffer ではない Uint8Array でも同じ
+    expect(parseVp9FrameHeader(new Uint8Array(key))).toEqual({
+      profile,
+      frameType: "key",
+    });
+  });
+
+  it.each([
+    // libvpx のテストベクタの先頭バイト
+    ["84c9306840", 0, "intra-only"], // vp90-2-16-intra-only.webm
+    ["88", 0, "show-existing"], // vp90-2-10-show-existing-frame.webm
+    ["89", 0, "show-existing"],
+  ])("libvpx のベクタ %s を判定する", (hex, profile, frameType) => {
+    // Act / Assert
+    expect(parseVp9FrameHeader(Buffer.from(hex, "hex"))).toEqual({
+      profile,
+      frameType,
+    });
+  });
+
+  it.each([
+    ["intra-only", vp9Headers.intraOnly, 0, "intra-only"],
+    [
+      "intra-only (error_resilient_mode=1)",
+      vp9Headers.intraOnlyErrorResilient,
+      0,
+      "intra-only",
+    ],
+    [
+      "profile 3 の intra-only",
+      bits(`10 11 0 0 1 0 0 1 11 ${SYNC}`),
+      3,
+      "intra-only",
+    ],
+    ["show_frame=0 の inter", vp9Headers.hiddenInter, 0, "inter"],
+    ["show_frame=0 の key", bits(`10 00 0 0 0 0 ${SYNC}`), 0, "key"],
+    ["profile 0 の show-existing", vp9Headers.showExisting, 0, "show-existing"],
+    ["profile 3 の show-existing", bits("10 11 0 1 111"), 3, "show-existing"],
+  ])("%s を区別する", (_, frame, profile, frameType) => {
+    // Act / Assert
+    expect(parseVp9FrameHeader(frame)).toEqual({ profile, frameType });
+  });
+
+  it.each([
+    ["profile 0 の key", loadVp9Frames(0).key, 4],
+    ["profile 3 の key", loadVp9Frames(3).key, 5],
+    ["profile 0 の show-existing", vp9Headers.showExisting, 1],
+    ["profile 3 の show-existing", bits("10 11 0 1 111"), 2],
+    ["show_frame=0 の inter", vp9Headers.hiddenInter, 2],
+    ["intra-only", vp9Headers.intraOnly, 5],
+    [
+      "intra-only (error_resilient_mode=1)",
+      vp9Headers.intraOnlyErrorResilient,
+      5,
+    ],
+  ])("%s: 必要な長さ未満なら undefined", (_, frame, required) => {
+    // Act / Assert: 0 バイトから必要長 - 1 まで判定不能
+    for (let length = 0; length < required; length++) {
+      expect(parseVp9FrameHeader(frame.subarray(0, length))).toBeUndefined();
+    }
+    // Assert: 必要長ちょうどなら判定できる
+    expect(parseVp9FrameHeader(frame.subarray(0, required))).toBeDefined();
+  });
+
+  it("frame marker 不正、予約ビット、sync code 不一致は undefined", () => {
+    // Arrange
+    const { key } = loadVp9Frames(0);
+    const key3 = loadVp9Frames(3).key;
+    const flip = (frame: Buffer, byte: number, mask: number) => {
+      const copy = Buffer.from(frame);
+      copy[byte] ^= mask;
+      return copy;
+    };
+    // Act / Assert: frame marker が 0b10 以外
+    for (const mask of [0x40, 0x80, 0xc0]) {
+      expect(parseVp9FrameHeader(flip(key, 0, mask))).toBeUndefined();
+    }
+    // Act / Assert: profile 3 の reserved_zero が 1
+    expect(parseVp9FrameHeader(flip(key3, 0, 0x08))).toBeUndefined();
+    // Act / Assert: sync code の各バイト (key / intra-only)
+    for (const byte of [1, 2, 3]) {
+      expect(parseVp9FrameHeader(flip(key, byte, 0x01))).toBeUndefined();
+      expect(parseVp9FrameHeader(flip(key3, byte, 0x10))).toBeUndefined();
+      expect(
+        parseVp9FrameHeader(flip(vp9Headers.intraOnly, byte, 0x10)),
+      ).toBeUndefined();
+    }
+  });
+});
+
+describe("codec/vp9 Vp9Packetizer の P ビットのデフォルト", () => {
+  /** 全パケットの P ビット */
+  const pBits = (
+    frame: Buffer,
+    options?: Vp9PacketizeOptions,
+    packetizerOptions: Vp9PacketizerOptions = {},
+  ) =>
+    new Vp9Packetizer({ maxPayloadSize: 200, ...packetizerOptions })
+      .packetize(frame, 0, options)
+      .map((p) => Vp9RtpPayload.deSerialize(p.payload).pBit);
+  const all = (pBit: number, length: number) => Array(length).fill(pBit);
+
+  it.each([0, 1, 2, 3])(
+    "指定なしなら、key (profile %i) の全パケットが P=0、inter は P=1",
+    (profile) => {
+      // Arrange
+      const { key, inter } = loadVp9Frames(profile);
+      // Act
+      const keyBits = pBits(key);
+      const interBits = pBits(inter);
+      // Assert: 分割された key はどのパケットも P=0
+      expect(keyBits.length).toBeGreaterThan(1);
+      expect(keyBits).toEqual(all(0, keyBits.length));
+      expect(interBits).toEqual([1]);
+    },
+  );
+
+  it("指定なしなら、key 以外と判定不能なデータは P=1 で送る", () => {
+    // Act / Assert: intra-only / 非表示の inter / show-existing
+    for (const frame of Object.values(vp9Headers)) {
+      expect(pBits(frame)).toEqual([1]);
+    }
+    // Act / Assert: 判定不能 (ダミー、切り詰めた key) も例外なく送る
+    expect(pBits(Buffer.alloc(300, 0x7b))).toEqual([1, 1]);
+    expect(pBits(loadVp9Frames(0).key.subarray(0, 3))).toEqual([1]);
+    // Act / Assert: 空データは従来どおりパケットなし
+    expect(pBits(Buffer.alloc(0))).toEqual([]);
+  });
+
+  it("frameType > 呼び出しの isKeyframe > コンストラクタ > 自動判定", () => {
+    // Arrange
+    const { key, inter } = loadVp9Frames(0);
+    const first = (...args: Parameters<typeof pBits>) => pBits(...args)[0];
+    // Act / Assert: コンストラクタの指定は自動判定より優先
+    expect(pBits(key, undefined, { isKeyframe: false })).not.toContain(0);
+    expect(first(inter, undefined, { isKeyframe: true })).toBe(0);
+    // Act / Assert: 呼び出しの isKeyframe はコンストラクタより優先
+    expect(first(key, { isKeyframe: false }, { isKeyframe: true })).toBe(1);
+    expect(first(inter, { isKeyframe: true }, { isKeyframe: false })).toBe(0);
+    // Act / Assert: frameType は isKeyframe より優先
+    expect(
+      first(
+        key,
+        { frameType: "delta", isKeyframe: true },
+        { isKeyframe: true },
+      ),
+    ).toBe(1);
+    expect(
+      first(
+        inter,
+        { frameType: "key", isKeyframe: false },
+        { isKeyframe: false },
+      ),
+    ).toBe(0);
+    // Act / Assert: undefined は未指定として次の候補へ進む
+    expect(first(key, { isKeyframe: undefined })).toBe(0);
+    expect(
+      first(key, { isKeyframe: undefined }, { isKeyframe: undefined }),
+    ).toBe(0);
+    expect(first(key, { isKeyframe: undefined }, { isKeyframe: false })).toBe(
+      1,
+    );
+  });
+
+  it("自動判定の P が GStreamer rtpvp9pay の P と一致する", () => {
+    // Arrange: 元の descriptor の P と、B〜E で復元したフレーム
+    const frames: { pBit: number; chunks: Buffer[] }[] = [];
+    for (const payload of loadPayloadVector("vector_vp9.bin")) {
+      const p = Vp9RtpPayload.deSerialize(payload);
+      if (p.bBit) frames.push({ pBit: p.pBit, chunks: [] });
+      frames.at(-1)!.chunks.push(p.payload);
+    }
+    // Act
+    const actual = frames.map((f) => pBits(Buffer.concat(f.chunks))[0]);
+    // Assert: key と delta の両方を含み、すべて一致
+    expect(new Set(actual)).toEqual(new Set([0, 1]));
+    expect(actual).toEqual(frames.map((f) => f.pBit));
   });
 });

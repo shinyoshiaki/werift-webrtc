@@ -14,7 +14,36 @@ export type BottleneckOptions = {
   baseDelayMs: number;
   /** キュー上限 (bytes)。超過分はドロップ。 */
   maxQueueBytes: number;
+  /** a→b の RTP に加える、輻輳と無関係な損失。省略時はなし。 */
+  loss?: BottleneckLoss;
+  /** ICE send に渡されたデータグラムの結末 (キュー溢れ / 損失 / 配送)。 */
+  onOutcome?: (
+    direction: BottleneckDirection,
+    data: Buffer,
+    outcome: "overflow" | "lost" | "delivered",
+  ) => void;
 };
+
+/** シードで再現できる損失。random と burst は併用できる。 */
+export type BottleneckLoss = {
+  seed: number;
+  /** パケットごとの独立な損失率 (0..1)。 */
+  randomRate?: number;
+  /** 1 パケットごとに確率 `startRate` で始まり、`length` 個続けて失う。 */
+  burst?: { startRate: number; length: number };
+};
+
+/** 0 以上 1 未満の乱数列 (mulberry32)。 */
+export function seededUniform(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 export type IcePayloadKind = "rtp" | "rtcp" | "stun" | "dtls" | "other";
 
@@ -32,6 +61,8 @@ export type BottleneckStats = {
   bytesEnqueued: number;
   bytesForwarded: number;
   bytesDropped: number;
+  /** `loss` で失った数 (キュー溢れの `dropped` には含めない)。 */
+  lost: number;
   peakQueueBytes: number;
   /** ICE send を STUN / DTLS / RTP / RTCP に分けた統計。 */
   byKind: Record<IcePayloadKind, BottleneckKindStats>;
@@ -79,6 +110,7 @@ function emptyStats(): BottleneckStats {
     bytesEnqueued: 0,
     bytesForwarded: 0,
     bytesDropped: 0,
+    lost: 0,
     peakQueueBytes: 0,
     byKind: emptyByKind(),
   };
@@ -124,13 +156,18 @@ export class BottleneckLink {
     },
   };
   private closed = false;
+  private readonly uniform: () => number;
+  private burstLeft = 0;
 
   constructor(opts: Partial<BottleneckOptions> = {}) {
     this.opts = {
       capacityBps: opts.capacityBps ?? 250_000,
       baseDelayMs: opts.baseDelayMs ?? 30,
       maxQueueBytes: opts.maxQueueBytes ?? 40_000,
+      loss: opts.loss,
+      onOutcome: opts.onOutcome,
     };
+    this.uniform = seededUniform(opts.loss?.seed ?? 0);
     // 初期バースト: 容量の 50ms 分
     const burst = (this.opts.capacityBps / 8) * 0.05;
     this.dirs.a2b.tokens = burst;
@@ -183,6 +220,7 @@ export class BottleneckLink {
       bytesEnqueued: a.bytesEnqueued + b.bytesEnqueued,
       bytesForwarded: a.bytesForwarded + b.bytesForwarded,
       bytesDropped: a.bytesDropped + b.bytesDropped,
+      lost: a.lost + b.lost,
       peakQueueBytes: Math.max(a.peakQueueBytes, b.peakQueueBytes),
       byKind,
     };
@@ -241,6 +279,12 @@ export class BottleneckLink {
       state.stats.dropped++;
       state.stats.bytesDropped += size;
       state.stats.byKind[kind].dropped++;
+      this.opts.onOutcome?.(direction, data, "overflow");
+      return;
+    }
+    if (direction === "a2b" && kind === "rtp" && this.isLost()) {
+      state.stats.lost++;
+      this.opts.onOutcome?.(direction, data, "lost");
       return;
     }
 
@@ -255,6 +299,25 @@ export class BottleneckLink {
       state.stats.peakQueueBytes = state.queueBytes;
     }
     this.schedule(direction);
+  }
+
+  private isLost(): boolean {
+    const { loss } = this.opts;
+    if (!loss) return false;
+    if (this.burstLeft > 0) {
+      this.burstLeft--;
+      return true;
+    }
+    if (loss.burst && this.uniform() < loss.burst.startRate) {
+      this.burstLeft = loss.burst.length - 1;
+      return true;
+    }
+    return this.uniform() < (loss.randomRate ?? 0);
+  }
+
+  /** 上限帯域 (bps) を途中で変える。溜まっているパケットにも効く。 */
+  setCapacity(capacityBps: number) {
+    this.opts.capacityBps = capacityBps;
   }
 
   private refill(state: DirState, nowMs: number) {
@@ -321,6 +384,7 @@ export class BottleneckLink {
       state.stats.forwarded++;
       state.stats.bytesForwarded += head.data.length;
       state.stats.byKind[classifyIcePayload(head.data)].forwarded++;
+      this.opts.onOutcome?.(direction, head.data, "delivered");
       try {
         await head.originalSend(head.data);
       } catch {
