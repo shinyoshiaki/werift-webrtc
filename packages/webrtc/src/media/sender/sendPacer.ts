@@ -21,19 +21,22 @@ export class MediaPacer {
   }
 
   /**
-   * Wait until the bucket covers `packetBytes` at `rateBps`, then consume it.
+   * Wait until the bucket covers `packetBytes` at the rate, then consume it.
    * Returns false (without consuming) when `alive()` turns false or
    * `signal()` aborts while waiting. A non-positive rate does not pace.
    *
+   * @param rateBps Read again after every sleep: the estimate changes and the
+   *   queue behind this packet grows meanwhile.
    * @param signal Called for every sleep so a replaced abort controller is seen.
    */
   async acquire(
     packetBytes: number,
-    rateBps: number,
+    rateBps: () => number,
     alive: () => boolean,
     signal: () => AbortSignal,
   ): Promise<boolean> {
-    if (rateBps <= 0) {
+    let rate = rateBps();
+    if (rate <= 0) {
       return true;
     }
 
@@ -42,16 +45,14 @@ export class MediaPacer {
       this.lastMs = now;
       this.budgetBytes = 0;
     } else {
-      this.refill(rateBps, now);
+      this.refill(rate, now);
     }
 
     // Wait in a loop until the token bucket can cover this packet.
-    // Cap accumulation so a single large packet is still eventually sendable.
-    const maxBudget = Math.max((rateBps / 8) * 0.1, packetBytes);
     while (this.budgetBytes < packetBytes) {
       if (!alive()) return false;
       const need = packetBytes - this.budgetBytes;
-      const waitMs = Math.max(1, Math.ceil((need * 8 * 1000) / rateBps));
+      const waitMs = Math.max(1, Math.ceil((need * 8 * 1000) / rate));
       try {
         await setTimeout(Math.min(waitMs, kSendWaitSliceMs), undefined, {
           signal: signal(),
@@ -60,7 +61,10 @@ export class MediaPacer {
         return false;
       }
       if (!alive()) return false;
-      this.refill(rateBps, milliTime(), maxBudget);
+      rate = rateBps();
+      if (rate <= 0) return true;
+      // Cap accumulation so a single large packet is still eventually sendable.
+      this.refill(rate, milliTime(), Math.max((rate / 8) * 0.1, packetBytes));
     }
 
     this.budgetBytes -= packetBytes;

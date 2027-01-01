@@ -741,6 +741,21 @@ Disabled by default. Pass `true` or `{ enabled: true, maxLength }` to buffer.
 
 ***
 
+### retransmissionBudget
+
+> **retransmissionBudget**: [`RetransmissionBudgetOptions`](../type-aliases/RetransmissionBudgetOptions.md)
+
+Bitrate and age limits of each new sender's NACK retransmissions (werift
+extension, [RetransmissionBudgetOptions](../type-aliases/RetransmissionBudgetOptions.md)). Default `{}`: no limit.
+The limit is per sender, not per transport. `setConfiguration()` may
+change it; the new value applies to senders created afterwards.
+
+#### See
+
+tests/media/retransmissionBudget.test.ts
+
+***
+
 ### retransmissionHistory
 
 > **retransmissionHistory**: [`RetransmissionHistoryOptions`](../type-aliases/RetransmissionHistoryOptions.md)
@@ -806,6 +821,20 @@ SCTP outbound packet MTU used for DATA chunk fragmentation.
 #### mtu
 
 > **mtu**: `number`
+
+***
+
+### sendQueue
+
+> **sendQueue**: [`SendQueueOptions`](../type-aliases/SendQueueOptions.md)
+
+Limits of each new sender's paced (GCC) send queue (werift extension,
+[SendQueueOptions](../type-aliases/SendQueueOptions.md)). Default `{}`. `setConfiguration()` may change
+it; the new value applies to senders created afterwards.
+
+#### See
+
+tests/media/sendQueue.test.ts
 
 ***
 

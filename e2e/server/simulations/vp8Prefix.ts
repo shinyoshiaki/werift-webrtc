@@ -1,0 +1,4 @@
+/** Tiny VP8 keyframe descriptor so Chrome treats the payload as video RTP. */
+export const VP8_KEYFRAME_PREFIX = Buffer.from([
+  0x10, 0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x02, 0x00, 0x02, 0x00,
+]);

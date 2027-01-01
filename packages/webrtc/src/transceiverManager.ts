@@ -666,6 +666,8 @@ export class TransceiverManager {
       ),
       pendingRtp: this.config.pendingRtp,
       retransmissionHistory: this.config.retransmissionHistory,
+      retransmissionBudget: this.config.retransmissionBudget,
+      sendQueue: this.config.sendQueue,
       rtpHeaderExtensionMode: this.config.rtpHeaderExtensionMode,
       mediaSources: this.mediaSources,
     });
