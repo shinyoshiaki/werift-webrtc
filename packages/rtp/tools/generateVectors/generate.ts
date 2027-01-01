@@ -19,6 +19,7 @@ import { join } from "path";
 
 import { RtpPacket } from "../../src";
 import { buildExpectedFromVectors } from "./buildExpectedFromVectors";
+import { frameVectorSourceDoc } from "./generateFrameVectors";
 import { writeSyntheticVectors } from "./writeSyntheticVectors";
 
 const OUT_DIR = join(import.meta.dirname, "../../tests/data");
@@ -405,7 +406,7 @@ docker run --rm --network host -v "$(pwd)/../..":/workspace -w /workspace/packag
 | vector_av1 | synthetic Av1Packetizer (no rtpav1pay on most distros) |
 | vector_telephone_event | synthetic RFC 4733 |
 | vector_*_expected.bin | depacketized / concatenated media for tests |
-`,
+${frameVectorSourceDoc}`,
   );
 
   // Depacketize / concat payloads → *_expected.bin for test equality

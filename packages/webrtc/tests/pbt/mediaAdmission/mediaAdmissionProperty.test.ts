@@ -1,12 +1,12 @@
 import { describe, expect, test } from "vitest";
+import type { CandidatePair } from "../../../../ice/src";
+import type { IceDatagramContext } from "../../../../ice/src/internal/datagram";
 import {
   propertyOptions,
   propertySeeds,
   type SeededRandom,
   seededRandom,
 } from "../../../../pbt/src";
-import type { CandidatePair } from "../../../../ice/src";
-import type { IceDatagramContext } from "../../../../ice/src/internal/datagram";
 import { isMedia } from "../../../src/imports/rtp";
 import {
   admitIceMedia,

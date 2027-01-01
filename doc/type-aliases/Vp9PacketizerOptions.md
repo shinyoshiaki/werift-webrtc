@@ -14,6 +14,7 @@
 
 > `optional` **isKeyframe?**: `boolean`
 
-When true, set P=0 (not inter-predicted = keyframe).
-When false, set P=1 (inter-predicted / delta). Default false.
-Also accept via packetize(..., { isKeyframe }) override.
+Default for frames packetized without `frameType` / `isKeyframe`.
+true: always P=0 (key). false: always P=1 (delta).
+Omitted: P=0 only for frames whose header says key frame
+(see [parseVp9FrameHeader](../functions/parseVp9FrameHeader.md)), P=1 for all others.

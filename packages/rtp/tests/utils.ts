@@ -53,8 +53,8 @@ export function load(name: string) {
 }
 
 /**
- * Decode committed RTP payload vectors from tools/generateVectors:
- * repeated [u16be length][payload] records.
+ * Decode committed vectors from tools/generateVectors (RTP payloads, or raw
+ * frames in frames_*.bin): repeated [u16be length][payload] records.
  */
 export function loadPayloadVector(name: string): Buffer[] {
   const path = join(__dirname, "data", name);

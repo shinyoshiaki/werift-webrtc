@@ -8,13 +8,17 @@
 
 > **Vp9PacketizeOptions** = `object`
 
+P bit of one frame (RFC 9628). Precedence: `frameType`, `isKeyframe`,
+Vp9PacketizerOptions.isKeyframe, then the frame header.
+An explicit value wins even when it contradicts the frame header.
+
 ## Properties
 
 ### frameType?
 
 > `optional` **frameType?**: `"key"` \| `"delta"`
 
-Alias for isKeyframe false / true: "key" | "delta".
+Same as isKeyframe true / false: "key" | "delta". Wins over isKeyframe.
 
 ***
 
@@ -22,4 +26,4 @@ Alias for isKeyframe false / true: "key" | "delta".
 
 > `optional` **isKeyframe?**: `boolean`
 
-Override keyframe (P bit). Key → P=0, delta → P=1 (RFC 9628).
+true → P=0 (key), false → P=1 (delta). undefined counts as omitted.
