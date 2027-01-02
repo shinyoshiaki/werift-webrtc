@@ -38,6 +38,13 @@ const isHopByHopUri = (uri: string) =>
   uri === RTP_EXTENSION_URI.transportWideCC ||
   uri === RTP_EXTENSION_URI.absSendTime;
 
+/** Extensions skipped on forward: hop-by-hop always, stream IDs with `source`, repaired RID otherwise. */
+function isSkippedForwardedUri(uri: string, hasSource: boolean): boolean {
+  if (isHopByHopUri(uri)) return true;
+  if (hasSource) return isStreamIdUri(uri);
+  return uri === RTP_EXTENSION_URI.repairedRtpStreamId;
+}
+
 /** Result of {@link mapForwardedHeaderExtensions}. */
 export type MappedHeaderExtensions = {
   extensions: Extension[];
@@ -74,29 +81,19 @@ export function mapForwardedHeaderExtensions(
   const extensions: Extension[] = [];
   let notNegotiated = 0;
   let idCollision = 0;
+  const hasSource = source !== undefined;
+  let lookup = negotiated;
+  if (source !== undefined) lookup = source;
+
   for (const { id, payload } of original) {
-    if (source === undefined) {
-      const uri = negotiated.find((e) => e.id === id)?.uri;
-      if (uri !== undefined) {
-        // An application may write its own MID / RID; TWCC and abs-send-time
-        // are always stamped at send time.
-        if (
-          !isHopByHopUri(uri) &&
-          uri !== RTP_EXTENSION_URI.repairedRtpStreamId
-        ) {
-          extensions.push({ id, payload });
-        }
+    const uri = lookup.find((e) => e.id === id)?.uri;
+    if (uri !== undefined) {
+      if (isSkippedForwardedUri(uri, hasSource)) continue;
+      let targetId: number | undefined = id;
+      if (hasSource) targetId = negotiated.find((e) => e.uri === uri)?.id;
+      if (targetId !== undefined) {
+        extensions.push({ id: targetId, payload });
         continue;
-      }
-    } else {
-      const uri = source.find((e) => e.id === id)?.uri;
-      if (uri !== undefined) {
-        if (isStreamIdUri(uri) || isHopByHopUri(uri)) continue;
-        const target = negotiated.find((e) => e.uri === uri);
-        if (target) {
-          extensions.push({ id: target.id, payload });
-          continue;
-        }
       }
     }
     if (!keepUnnegotiated) {
