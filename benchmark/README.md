@@ -153,7 +153,7 @@ npm run pq-peer-auth -- --only cpu                 # loopback | delay | loss | c
 npm run pq-peer-auth -- --only loss --runs 100
 ```
 
-`dtls.peerAuthentication`（実験的）の各方式を、同じ条件（遅延・損失を加える UDP 中継越し）で比べます。初回メディアと DataChannel open までの時間、SDP と DTLS のバイト数、CPU 時間を Markdown の表で出力します。`npm install` は不要です（Node.js 24.7+、リポジトリのルートで `npm ci` 済みであること）。結果と読み方は `docs/security/post-quantum-peer-authentication.ja.md`（英語版: `post-quantum-peer-authentication.md`）にあります。
+`dtls.experimentalPeerAuthentication`（実験的）の各方式を、同じ条件（遅延・損失を加える UDP 中継越し）で比べます。初回メディアと DataChannel open までの時間、SDP と DTLS のバイト数、CPU 時間を Markdown の表で出力します。`npm install` は不要です（Node.js 24.7+、リポジトリのルートで `npm ci` 済みであること）。結果と読み方は `docs/security/post-quantum-peer-authentication.ja.md`（英語版: `post-quantum-peer-authentication.md`）にあります。
 
 ## 結果の出力
 

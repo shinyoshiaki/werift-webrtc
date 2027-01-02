@@ -906,7 +906,7 @@ export class RTCPeerConnection extends EventTarget {
     // Transports only use the first STUN/TURN, but any change in the
     // normalized list (e.g. a second TURN) counts as a configuration change.
     const previousIceServers = structuredClone(this.config.iceServers);
-    const previousPeerAuthentication = this.config.dtls?.peerAuthentication;
+    const previousPeerAuthentication = this.config.dtls?.experimentalPeerAuthentication;
     const normalizedConfig = mergePeerConfiguration(this.config, config, {
       isReconfiguration,
       hasLocalDescription: isReconfiguration && !!this.localDescription,
@@ -918,7 +918,7 @@ export class RTCPeerConnection extends EventTarget {
 
     if (
       this.secureManager &&
-      (this.config.dtls.peerAuthentication ?? "classic") !==
+      (this.config.dtls.experimentalPeerAuthentication ?? "classic") !==
         (previousPeerAuthentication ?? "classic")
     ) {
       this.secureManager.resetPeerAuthentication();
@@ -3083,5 +3083,5 @@ function sameCodecList(
 const hpkePranswerError = () =>
   createWebRtcDomException(
     "NotSupportedError",
-    "pranswer is unsupported with dtls.peerAuthentication sdp-hpke-*",
+    "pranswer is unsupported with dtls.experimentalPeerAuthentication sdp-hpke-*",
   );

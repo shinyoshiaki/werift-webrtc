@@ -608,7 +608,7 @@ Used by an RTCPeerConnection created with `certificateScope: "standard"` (the de
 when `RTCConfiguration.certificates` is not given.
 
 `algorithm` (experimental) creates an ML-DSA-44 certificate instead, for
-`dtls.peerAuthentication` `"ml-dsa-44"` / `"ml-dsa-44-unsigned"`.
+`dtls.experimentalPeerAuthentication` `"ml-dsa-44"` / `"ml-dsa-44-unsigned"`.
 
 #### Parameters
 

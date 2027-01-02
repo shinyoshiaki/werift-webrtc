@@ -132,9 +132,9 @@ const pc = new RTCPeerConnection({
 
 ### Post-quantum peer authentication (experimental)
 
-> **Experimental**: the option, the wire format and the certificates may change in any release. No browser supports these modes, and neither method is adopted by a W3C or IETF working group for WebRTC. Use them only between werift peers, to try them out.
+> **Experimental**: the option, the wire format and the certificates may change in any release, which the `experimental` prefix marks. No browser supports these modes, and neither method is adopted by a W3C or IETF working group for WebRTC. Use them only between werift peers, to try them out.
 
-`dtls.peerAuthentication` replaces the ECDSA / RSA certificate check. The default (`"classic"`, same as omitting it) is unchanged.
+`dtls.experimentalPeerAuthentication` replaces the ECDSA / RSA certificate check. The default (`"classic"`, same as omitting it) is unchanged.
 
 | Value | Peer authentication | When the peer does not support it |
 | --- | --- | --- |
@@ -153,7 +153,7 @@ const pc = new RTCPeerConnection({
   dtls: {
     protocolVersions: [DtlsVersion.V1_3], // DTLS 1.2 would fall back to ECDSA
     keyExchange: "hybrid-required",
-    peerAuthentication: "ml-dsa-44-unsigned",
+    experimentalPeerAuthentication: "ml-dsa-44-unsigned",
   },
 });
 ```

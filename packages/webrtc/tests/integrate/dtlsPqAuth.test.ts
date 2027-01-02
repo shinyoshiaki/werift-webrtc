@@ -18,14 +18,14 @@ import {
 import { transportStatsOf } from "./warpArrange";
 
 /**
- * Experimental `PeerConfig.dtls.peerAuthentication`: one-off sequences that
+ * Experimental `PeerConfig.dtls.experimentalPeerAuthentication`: one-off sequences that
  * need a seam at one exact moment. Everything else is a property in
  * `tests/pbt/`: `peerAuthMatrix` (every pair of modes), `peerAuthConfiguration`
  * (constructor and `setConfiguration()`), `sdpHpkeTampering` (changed
  * descriptions), `sdpHpkeMedia` and `sdpHpkeRenegotiation`. The goals of the
  * feature are in `tests/peerAuthentication/acceptance.test.ts`.
  */
-describe("PeerConfig.dtls.peerAuthentication (experimental)", () => {
+describe("PeerConfig.dtls.experimentalPeerAuthentication (experimental)", () => {
   test("the runtime of this suite supports ML-DSA-44", () => {
     // Assert: 持たない環境では接続テストが構築時エラーで失敗する (skip しない)
     expect(isMlDsa44Supported()).toBe(true);

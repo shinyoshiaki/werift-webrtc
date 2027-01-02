@@ -14,7 +14,7 @@ import {
 } from "../../integrate/dtlsPqAuthArrange";
 
 /**
- * `dtls.peerAuthentication` (experimental) in the constructor and
+ * `dtls.experimentalPeerAuthentication` (experimental) in the constructor and
  * `setConfiguration()`:
  * - a configuration that cannot run the mode (DTLS 1.2, an ECDSA certificate,
  *   no runtime support, no `max-bundle`, SPED, an unknown name) throws for one
@@ -61,7 +61,7 @@ const DEFECTS = {
   name: /must be one of/,
 };
 
-describe("dtls.peerAuthentication configuration (property)", () => {
+describe("dtls.experimentalPeerAuthentication configuration (property)", () => {
   test.each(cases)(
     title("a configuration throws exactly when it cannot run the mode"),
     async ({ seed }) => {
@@ -231,7 +231,7 @@ describe("dtls.peerAuthentication configuration (property)", () => {
               peer === a ? pending !== "none" : pending === "received";
             const change = () =>
               peer.pc.setConfiguration({
-                dtls: { peerAuthentication: next },
+                dtls: { experimentalPeerAuthentication: next },
               });
             const label = `${peer.mode} -> ${next}\n${log.join("\n")}`;
             if (next === peer.mode) {

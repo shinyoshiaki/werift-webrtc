@@ -2,7 +2,7 @@
 
 [English](./post-quantum-peer-authentication.md)
 
-このレポートは、WebRTC の ECDSA / RSA によるピア認証を置き換える 2 つの方式を比較します。どちらも、werift の `dtls.peerAuthentication` の**実験的**なモードとして使えます。本番環境での設定については、[耐量子暗号への移行ガイド](./post-quantum.ja.md)を参照してください。
+このレポートは、WebRTC の ECDSA / RSA によるピア認証を置き換える 2 つの方式を比較します。どちらも、werift の `dtls.experimentalPeerAuthentication` の**実験的**なモードとして使えます。本番環境での設定については、[耐量子暗号への移行ガイド](./post-quantum.ja.md)を参照してください。
 
 > どちらの方式も、WebRTC 向けに W3C や IETF のワーキンググループで採択されたものではなく、対応するブラウザもありません。werift のデフォルトは変わりません。このオプション、証明書、SDP の行は、どのリリースでも変更または削除される可能性があります。
 
@@ -188,7 +188,7 @@ ML-DSA の署名は、条件を満たす候補が得られるまで繰り返す�
 - *answer の到着前や DTLS transport の開始前に届いた SRTP*:WARP の早期メディアと同じ上限付きのキューに保持し、鍵がそろった時点で順番どおりに渡します。`"sdp-hpke-preferred"` が証明書にフォールバックした場合は、`warp.earlyMediaPolicy` が `"buffer"` でない限り、DTLS の開始時にキューを破棄します。
 - *上限*:SDP HPKE のモードでは、`a=hpke` の行が 16 を超える SDP と、4096 文字を超える値を含む SDP を拒否します。他のモードは、これらの行を無視します。
 - *answer が失われた場合や開けない場合*:answerer はすでに自分の鍵を使っていますが、offerer には鍵がなく、鍵を更新する手段もありません。その後の両者間の offer は拒否されるので、新しい `RTCPeerConnection` を作ってください。
-- *`peerAuthentication` の変更*:DTLS transport ができるまでは、`setConfiguration()` で変更できます。ただし、offer が保留中の間は変更できません。その offer には、現在のモードの鍵または証明書が入っているためです。
+- *`experimentalPeerAuthentication` の変更*:DTLS transport ができるまでは、`setConfiguration()` で変更できます。ただし、offer が保留中の間は変更できません。その offer には、現在のモードの鍵または証明書が入っているためです。
 - *SRTP が流れている間に DTLS が失敗した場合*:transport は `"failed"` になり、SRTP は止まります。
 - *非対応*:既存の transport での新しい鍵交換、`pranswer`、forking、SPED、early data、DTLS 1.2、RFC 9258 の PSK importer。
 - *メディアだけのセッション*:草案では DTLS は不要ですが、werift では DTLS も実行します。

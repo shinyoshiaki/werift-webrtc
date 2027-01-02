@@ -5,11 +5,11 @@ import { peerConfigWithDtls } from "../../fixture";
 import { collectWeriftDtlsDiagnostics } from "./diagnostics";
 
 type PeerAuthentication = NonNullable<
-  NonNullable<PeerConfig["dtls"]>["peerAuthentication"]
+  NonNullable<PeerConfig["dtls"]>["experimentalPeerAuthentication"]
 >;
 
 /**
- * werift with an experimental `dtls.peerAuthentication`, as offerer (`init`
+ * werift with an experimental `dtls.experimentalPeerAuthentication`, as offerer (`init`
  * without a description) or answerer. An error of applying or creating a
  * description is returned as `error`: the test checks that werift refuses.
  */
@@ -51,7 +51,7 @@ export class dtls_peer_authentication {
     const { peerAuthentication, description } = payload;
     this.pc = new RTCPeerConnection({
       ...config,
-      dtls: { ...dtls, peerAuthentication },
+      dtls: { ...dtls, experimentalPeerAuthentication: peerAuthentication },
     });
     if (description) {
       this.pc.onDataChannel.subscribe((dc) => {

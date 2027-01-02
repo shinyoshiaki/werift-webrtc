@@ -17,7 +17,7 @@ import { createDataChannelPair, waitUntil } from "../utils";
 /**
  * Acceptance test of ticket fe858420: the DTLS peer could only be
  * authenticated with ECDSA / RSA certificates; now an explicit
- * `dtls.peerAuthentication` authenticates it with ML-DSA-44 or with a PSK from
+ * `dtls.experimentalPeerAuthentication` authenticates it with ML-DSA-44 or with a PSK from
  * SDP HPKE, never falls back silently, and omitting it changes nothing.
  * Two PeerConnections on real sockets.
  */

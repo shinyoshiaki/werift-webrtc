@@ -24,7 +24,7 @@ import { transportStatsOf } from "../../integrate/warpArrange";
 import { waitUntil } from "../../utils";
 
 /**
- * Renegotiation of the experimental `dtls.peerAuthentication` modes between two
+ * Renegotiation of the experimental `dtls.experimentalPeerAuthentication` modes between two
  * PeerConnections on real sockets:
  * - a mode set by `setConfiguration()` after any `createOffer()` calls is the
  *   mode the connection then uses, also when `setLocalDescription()` without
@@ -357,7 +357,7 @@ describe("SDP HPKE renegotiation (property)", () => {
             const offer = pc.createOffer();
             if (random.chance(0.5)) await offer;
             else unawaited.push(offer);
-            pc.setConfiguration({ dtls: { peerAuthentication: next } });
+            pc.setConfiguration({ dtls: { experimentalPeerAuthentication: next } });
             log.push(`${pc === pc1 ? "a" : "b"} createOffer, then ${next}`);
             coverage.modeChanged++;
           }

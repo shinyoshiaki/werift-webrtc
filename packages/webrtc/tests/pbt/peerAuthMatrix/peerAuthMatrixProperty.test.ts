@@ -29,7 +29,7 @@ import {
 } from "../../utils";
 
 /**
- * Every pair of `dtls.peerAuthentication` modes (experimental) between two
+ * Every pair of `dtls.experimentalPeerAuthentication` modes (experimental) between two
  * PeerConnections on real sockets, plus the ML-DSA modes against a peer that
  * only has DTLS 1.2. {@link expectedOf} is the whole compatibility rule:
  * - both use SDP HPKE: connected with the PSK; the first offer has
@@ -107,7 +107,7 @@ const coverage: Record<string, number> = {
   "mode changed": 0,
 };
 
-describe("dtls.peerAuthentication mode pairs (property)", () => {
+describe("dtls.experimentalPeerAuthentication mode pairs (property)", () => {
   test.each(cases)(
     title("a pair connects with the expected authentication, or not at all"),
     async ({ seed }) => {
@@ -135,7 +135,7 @@ describe("dtls.peerAuthentication mode pairs (property)", () => {
         log.push(`${pcs.length - 1} was ${first}`);
         const offer = pc.createOffer();
         if (random.chance(0.5)) await offer;
-        pc.setConfiguration({ dtls: { peerAuthentication: side } });
+        pc.setConfiguration({ dtls: { experimentalPeerAuthentication: side } });
         await offer;
       }
       let [offerer, answerer] = pcs;

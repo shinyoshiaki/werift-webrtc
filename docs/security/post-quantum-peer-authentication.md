@@ -4,7 +4,7 @@
 
 This report compares two ways to replace the ECDSA / RSA peer authentication
 of WebRTC, both available in werift as **experimental** modes of
-`dtls.peerAuthentication`. For what to configure in production, read the
+`dtls.experimentalPeerAuthentication`. For what to configure in production, read the
 [post-quantum migration guide](./post-quantum.md) instead.
 
 > Neither method is adopted by a W3C or IETF working group for WebRTC, and no
@@ -269,7 +269,7 @@ decisions as provisional.
 - *An answer that is lost or cannot be opened*: the answerer already uses its
   keys, the offerer has none, and there is no re-keying. Later offers between
   the two are rejected; create a new `RTCPeerConnection`.
-- *Changing `peerAuthentication`* with `setConfiguration()` works until a DTLS
+- *Changing `experimentalPeerAuthentication`* with `setConfiguration()` works until a DTLS
   transport exists, but not while an offer is pending: that offer carries the
   keys or certificate of the current mode.
 - *DTLS fails while SRTP runs*: the transport becomes `"failed"` and SRTP

@@ -6,7 +6,7 @@ import {
 } from "../fixture";
 
 /**
- * werift's experimental `dtls.peerAuthentication` against the browser under
+ * werift's experimental `dtls.experimentalPeerAuthentication` against the browser under
  * test, which implements neither ML-DSA certificates nor SDP HPKE. The
  * connection must fail; werift must not continue with ECDSA or DTLS-SRTP.
  * Only `"sdp-hpke-preferred"` allows the certificate fingerprint explicitly.

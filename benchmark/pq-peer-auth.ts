@@ -1,6 +1,6 @@
 /**
  * Compares the experimental post-quantum peer authentication methods of
- * `PeerConfig.dtls.peerAuthentication` between two werift peers in one process:
+ * `PeerConfig.dtls.experimentalPeerAuthentication` between two werift peers in one process:
  * time to media / DataChannel, SDP and DTLS bytes, and CPU time.
  * Results and their reading: docs/security/post-quantum-peer-authentication.md.
  *
@@ -238,7 +238,7 @@ async function connect(
       keyExchange: method.keyExchange,
       hybridKeyShares: "auto" as const,
       ...(method.peerAuthentication
-        ? { peerAuthentication: method.peerAuthentication }
+        ? { experimentalPeerAuthentication: method.peerAuthentication }
         : {}),
     },
   };

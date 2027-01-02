@@ -132,7 +132,7 @@ export class SessionDescription {
   /**
    * @internal Values of the session-level `a=hpke:` lines (experimental SDP
    * HPKE, see transport/sdp-hpke.ts). Emptied unless
-   * `dtls.peerAuthentication` uses it.
+   * `dtls.experimentalPeerAuthentication` uses it.
    */
   hpke: string[] = [];
   /** @internal `a=hpke` lines were left out of {@link hpke} by {@link SDP_PARSE_LIMITS}. */

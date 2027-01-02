@@ -400,7 +400,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   private get bufferEarlyMedia(): boolean {
     return (
       this.config.warp?.earlyMediaPolicy === "buffer" ||
-      (usesSdpHpke(this.config.peerAuthentication) && !this.startedClassic)
+      (usesSdpHpke(this.config.experimentalPeerAuthentication) && !this.startedClassic)
     );
   }
 
@@ -508,7 +508,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
    * when `RTCConfiguration.certificates` is not given.
    *
    * `algorithm` (experimental) creates an ML-DSA-44 certificate instead, for
-   * `dtls.peerAuthentication` `"ml-dsa-44"` / `"ml-dsa-44-unsigned"`.
+   * `dtls.experimentalPeerAuthentication` `"ml-dsa-44"` / `"ml-dsa-44-unsigned"`.
    */
   static async generateCertificate(
     algorithm?: "ml-dsa-44" | "ml-dsa-44-unsigned",
@@ -739,7 +739,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     }
     // Whatever led here, "required" never authenticates with a certificate
     if (
-      this.config.peerAuthentication === "sdp-hpke-required" &&
+      this.config.experimentalPeerAuthentication === "sdp-hpke-required" &&
       !this.usesHpke
     ) {
       throw new Error("sdp-hpke-required: the transport has no SDP HPKE keys");
@@ -1116,7 +1116,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     if (this.hpkeKeys) return this.hpkeSocketOptions(addressValidation);
     return {
       // ML-DSA-44 from both sides; an ECDSA / RSA peer fails the handshake
-      signatureSchemes: usesMlDsaCertificate(this.config.peerAuthentication)
+      signatureSchemes: usesMlDsaCertificate(this.config.experimentalPeerAuthentication)
         ? [SignatureScheme13.mldsa44]
         : undefined,
       cert: this.localCertificate?.certPem,

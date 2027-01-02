@@ -119,7 +119,7 @@ export function isHybridDtlsKeyExchange(
 }
 
 /**
- * Peer authentication of `PeerConfig.dtls.peerAuthentication`.
+ * Peer authentication of `PeerConfig.dtls.experimentalPeerAuthentication`.
  * @experimental
  * - `"classic"` (default): ECDSA / RSA certificate matched against the SDP
  *   `a=fingerprint` (unchanged).
@@ -171,8 +171,8 @@ export interface DtlsTransportConfig {
   keyExchange?: DtlsKeyExchange;
   /** PeerConfig.dtls.hybridKeyShares (first-ClientHello shares of "hybrid-preferred"). Default `"auto"`. */
   hybridKeyShares?: DtlsHybridKeyShares;
-  /** PeerConfig.dtls.peerAuthentication. Default `"classic"`. @experimental */
-  peerAuthentication?: DtlsPeerAuthentication;
+  /** PeerConfig.dtls.experimentalPeerAuthentication. Default `"classic"`. @experimental */
+  experimentalPeerAuthentication?: DtlsPeerAuthentication;
   /** PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites in preference order). */
   cipherSuites?: readonly CipherSuites[];
   /** @internal PeerConfig.dtls.isX25519MLKEM768Supported (test seam of the hybrid runtime check). */

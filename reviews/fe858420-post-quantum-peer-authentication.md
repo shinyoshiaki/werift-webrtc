@@ -6,34 +6,21 @@ ide:
   dock: right
   baseCommit: "09e274a6dbc65b53cf7ca1e3894723f21c9428f0"
   lineBase:
-    ".": "6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/src/cipher/hpke.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/src/cipher/tls13/mlDsa.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/src/engine/v1_3/flight/psk.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/src/handshake/extensions/preSharedKey.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/src/socket.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/tests/e2e/self13_psk.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/tests/pbt/mlDsa/mlDsaProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/tests/pbt/peerAuthHandshake/peerAuthHandshakeProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/dtls/tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/src/api/peerConfig.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/src/peerConnection.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/src/sdp.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/src/secureTransportManager.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/src/transport/dtls.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/src/transport/sdp-hpke.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/tests/pbt/sdpHpke/sdpHpkeProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/tests/pbt/sdpHpkeMedia/sdpHpkeMediaProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
-    "packages/webrtc/tests/peerAuthentication/acceptance.test.ts": "working@6ce0219e894f3ed4f6f89ebf9d4c76c0dc297434"
+    ".": "e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/src/api/peerConfig.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/src/peerConnection.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/src/sdp.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/src/secureTransportManager.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/src/transport/dtls.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
+    "packages/webrtc/tests/peerAuthentication/acceptance.test.ts": "working@e60080af6bad4cd3c8579c155470bf28167a69d7"
 ---
 # 耐量子ピア認証の実験モード（ML-DSA-44 証明書 / SDP HPKE + PSK）
 
 ## 1. 概要
 
-`dtls.peerAuthentication` を追加し、ピア認証を耐量子にする 2 方式を、**明示的に指定したときだけ動く実験モード**として試作・比較しました。A は証明書と CertificateVerify を ML-DSA-44 にする方式、B は offer / answer で鍵をカプセル化し、SRTP 鍵と DTLS 1.3 の外部 PSK を導く方式です。省略時（`"classic"`）の SDP、ハンドシェイク、証明書は変えていません。比較レポートの推奨は「**A2（無署名証明書 + ML-DSA-44）を継続し、B は試作のまま置く**」です。
+`dtls.experimentalPeerAuthentication` を追加し、ピア認証を耐量子にする 2 方式を、**明示的に指定したときだけ動く実験モード**として試作・比較しました。A は証明書と CertificateVerify を ML-DSA-44 にする方式、B は offer / answer で鍵をカプセル化し、SRTP 鍵と DTLS 1.3 の外部 PSK を導く方式です。省略時（`"classic"`）の SDP、ハンドシェイク、証明書は変えていません。比較レポートの推奨は「**A2（無署名証明書 + ML-DSA-44）を継続し、B は試作のまま置く**」です。
 
 | 値 | 認証 | SRTP 鍵 | SDP の変化 |
 | --- | --- | --- | --- |
@@ -80,8 +67,8 @@ cd packages/webrtc && npx vitest run tests/peerAuthentication/acceptance.test.ts
 </style>
 <svg class="map" viewBox="0 0 760 270" role="img" aria-label="変更したコンポーネントのつながり">
   <defs><marker id="m-map" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:2056" tabindex="0"><rect x="10" y="20" width="220" height="46" rx="6"/><text x="20" y="40">設定の検証（章 6）</text><text x="20" y="56">peerConfig.ts</text></g>
-  <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:1072" tabindex="0"><rect x="270" y="20" width="220" height="46" rx="6"/><text x="280" y="40">RTCPeerConnection（章 4）</text><text x="280" y="56">peerConnection.ts</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/api/peerConfig.ts:2057" tabindex="0"><rect x="10" y="20" width="220" height="46" rx="6"/><text x="20" y="40">設定の検証（章 6）</text><text x="20" y="56">peerConfig.ts</text></g>
+  <g class="box" data-review-link="review-diff:packages/webrtc/src/peerConnection.ts:1073" tabindex="0"><rect x="270" y="20" width="220" height="46" rx="6"/><text x="280" y="40">RTCPeerConnection（章 4）</text><text x="280" y="56">peerConnection.ts</text></g>
   <g class="box new" data-review-link="review-diff:packages/webrtc/src/transport/sdp-hpke.ts:253" tabindex="0"><rect x="530" y="20" width="220" height="46" rx="6"/><text x="540" y="40">SdpHpkeSession（章 4）</text><text x="540" y="56">sdp-hpke.ts（新規）</text></g>
   <g class="box" data-review-link="review-diff:packages/webrtc/src/transport/dtls.ts:564" tabindex="0"><rect x="270" y="110" width="220" height="46" rx="6"/><text x="280" y="130">RTCDtlsTransport（章 5）</text><text x="280" y="146">dtls.ts</text></g>
   <g class="box new" data-review-link="review-diff:packages/dtls/src/cipher/hpke.ts:144" tabindex="0"><rect x="530" y="110" width="220" height="46" rx="6"/><text x="540" y="130">HPKE export（章 4）</text><text x="540" y="146">hpke.ts（新規）</text></g>
@@ -99,8 +86,8 @@ cd packages/webrtc && npx vitest run tests/peerAuthentication/acceptance.test.ts
 
 緑の枠と線は今回追加した部分です。
 
-- [packages/webrtc/src/api/peerConfig.ts:1890](review-diff:packages/webrtc/src/api/peerConfig.ts:2056)
-- [packages/webrtc/src/peerConnection.ts:1061](review-diff:packages/webrtc/src/peerConnection.ts:1072)
+- [packages/webrtc/src/api/peerConfig.ts:1890](review-diff:packages/webrtc/src/api/peerConfig.ts:2057)
+- [packages/webrtc/src/peerConnection.ts:1061](review-diff:packages/webrtc/src/peerConnection.ts:1073)
 - [packages/webrtc/src/transport/sdp-hpke.ts:248](review-diff:packages/webrtc/src/transport/sdp-hpke.ts:253)
 - [packages/webrtc/src/transport/dtls.ts:562](review-diff:packages/webrtc/src/transport/dtls.ts:564)
 - [packages/dtls/src/cipher/hpke.ts:144](review-diff:packages/dtls/src/cipher/hpke.ts:144)
@@ -229,17 +216,17 @@ offerer の公開鍵と answerer のカプセル化結果を SDP で交換し、
 
 ② offer ごとに 1 回だけカプセル化し、PSK と SRTP 鍵を導出します。answer には fingerprint を載せません（[packages/webrtc/src/transport/sdp-hpke.ts:379](review-diff:packages/webrtc/src/transport/sdp-hpke.ts:384)）。HPKE は Node.js に API が無いため、base mode の export-only を `node:crypto` で実装しました（[packages/dtls/src/cipher/hpke.ts:144](review-diff:packages/dtls/src/cipher/hpke.ts:144)、[packages/dtls/src/cipher/hpke.ts:187](review-diff:packages/dtls/src/cipher/hpke.ts:187)）。
 
-③ answer の形式を検査してから秘密鍵を 1 回だけ使います。形式が不正な `enc` では鍵を消費しません（[packages/webrtc/src/transport/sdp-hpke.ts:475](review-diff:packages/webrtc/src/transport/sdp-hpke.ts:480)）。呼び出し位置は `setRemoteDescription()` の最後の検査です（[packages/webrtc/src/peerConnection.ts:2442](review-diff:packages/webrtc/src/peerConnection.ts:2470)）。
+③ answer の形式を検査してから秘密鍵を 1 回だけ使います。形式が不正な `enc` では鍵を消費しません（[packages/webrtc/src/transport/sdp-hpke.ts:475](review-diff:packages/webrtc/src/transport/sdp-hpke.ts:480)）。呼び出し位置は `setRemoteDescription()` の最後の検査です（[packages/webrtc/src/peerConnection.ts:2442](review-diff:packages/webrtc/src/peerConnection.ts:2471)）。
 
 ④ transport に渡さない鍵は 0 で上書きします。受理した m-line が無い answer では交換を成立させません（[packages/webrtc/src/transport/sdp-hpke.ts:552](review-diff:packages/webrtc/src/transport/sdp-hpke.ts:557)）。
 
-状態は `new` → `established` または `classic`（`preferred` だけ）です。一度 `established` になった接続は、transport を作り直しても証明書認証へ戻りません。全 m-line を止めた後は新しい transport へ移し、鍵交換をやり直します（[packages/webrtc/src/peerConnection.ts:2675](review-diff:packages/webrtc/src/peerConnection.ts:2705)）。
+状態は `new` → `established` または `classic`（`preferred` だけ）です。一度 `established` になった接続は、transport を作り直しても証明書認証へ戻りません。全 m-line を止めた後は新しい transport へ移し、鍵交換をやり直します（[packages/webrtc/src/peerConnection.ts:2675](review-diff:packages/webrtc/src/peerConnection.ts:2706)）。
 
 SDP は、`a=hpke` を session レベルで最大 16 行、値 4096 文字まで保持します（[packages/webrtc/src/sdp.ts:181](review-diff:packages/webrtc/src/sdp.ts:182)）。
 
 確認方法: [packages/webrtc/tests/pbt/sdpHpke/sdpHpkeProperty.test.ts:125](review-file:packages/webrtc/tests/pbt/sdpHpke/sdpHpkeProperty.test.ts:125)、[packages/webrtc/tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts:103](review-file:packages/webrtc/tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts:133)
 
-読み順: [hpke.ts](review-diff:packages/dtls/src/cipher/hpke.ts:144) → [sdp-hpke.ts](review-diff:packages/webrtc/src/transport/sdp-hpke.ts:253) → [peerConnection.ts](review-diff:packages/webrtc/src/peerConnection.ts:2470) → [secureTransportManager.ts](review-diff:packages/webrtc/src/secureTransportManager.ts:137)
+読み順: [hpke.ts](review-diff:packages/dtls/src/cipher/hpke.ts:144) → [sdp-hpke.ts](review-diff:packages/webrtc/src/transport/sdp-hpke.ts:253) → [peerConnection.ts](review-diff:packages/webrtc/src/peerConnection.ts:2471) → [secureTransportManager.ts](review-diff:packages/webrtc/src/secureTransportManager.ts:137)
 
 ### 章 5: DTLS 完了前の SRTP（方式 B の transport）
 
@@ -290,7 +277,7 @@ B では answer の適用で SRTP 鍵が入り、ICE の経路ができた時点
 | ML-KEM-768 に対応、`bundlePolicy: "max-bundle"`、`sped` なし | B |
 | offer の保留中と、DTLS transport の作成後は変更不可 | 全モード |
 
-検証は [packages/webrtc/src/api/peerConfig.ts:1890](review-diff:packages/webrtc/src/api/peerConfig.ts:2056) にあります。transport 作成前に方式を変えると、前の方式の証明書、HPKE の状態、作成済みの description を破棄します（[packages/webrtc/src/secureTransportManager.ts:106](review-diff:packages/webrtc/src/secureTransportManager.ts:113)、[packages/webrtc/src/peerConnection.ts:912](review-diff:packages/webrtc/src/peerConnection.ts:923)）。
+検証は [packages/webrtc/src/api/peerConfig.ts:1890](review-diff:packages/webrtc/src/api/peerConfig.ts:2057) にあります。transport 作成前に方式を変えると、前の方式の証明書、HPKE の状態、作成済みの description を破棄します（[packages/webrtc/src/secureTransportManager.ts:106](review-diff:packages/webrtc/src/secureTransportManager.ts:113)、[packages/webrtc/src/peerConnection.ts:912](review-diff:packages/webrtc/src/peerConnection.ts:924)）。
 
 確認方法: [packages/webrtc/tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts:54](review-file:packages/webrtc/tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts:54)
 
@@ -337,7 +324,7 @@ B では answer の適用で SRTP 鍵が入り、ICE の経路ができた時点
 - **信頼の前提**: B はメディアを含むすべてが SDP の交換 1 回に依存します。SDP を改ざんできる攻撃者は中間者になれます。`preferred` は offer から `a=hpke` を消されると証明書認証に落ちます。避けるには `required` を使うか、`warpPeerAuthentication` を確認します。
 - **暗号コードの独自実装**: HPKE、PSK binder、RFC 9925 証明書は自前の実装です。**人間の暗号専門家によるレビューは受けていません。**再レビューで使ったのは AI エージェントです。
 - **仮決めの点**: `info` と exporter context の符号化、KEM 名、`0x0904` は標準化で変わる可能性があります。
-- **公開 API の追加**: `PeerConfig.dtls.peerAuthentication`、`RTCDtlsTransport.generateCertificate()` の引数、`isMlDsa44Supported()`、stats の `warpPeerAuthentication`、`SDP_PARSE_LIMITS` の 2 項目です。
+- **公開 API の追加**: `PeerConfig.dtls.experimentalPeerAuthentication`、`RTCDtlsTransport.generateCertificate()` の引数、`isMlDsa44Supported()`、stats の `warpPeerAuthentication`、`SDP_PARSE_LIMITS` の 2 項目です。
 - **既定動作に触れるコード**: 次の共通経路を変更しています。
   - `RTCDtlsTransport.start()` の検査順（[packages/webrtc/src/transport/dtls.ts:716](review-diff:packages/webrtc/src/transport/dtls.ts:718)）
   - DTLS server flight の分割（[packages/dtls/src/engine/v1_3/flight/server/flight4.ts:600](review-diff:packages/dtls/src/engine/v1_3/flight/server/flight4.ts:600)）

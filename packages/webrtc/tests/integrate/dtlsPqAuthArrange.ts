@@ -14,7 +14,7 @@ import { waitForConnectionState, waitUntil } from "../utils";
 import { transportStatsOf } from "./warpArrange";
 
 /**
- * Shared Arrange of the experimental `dtls.peerAuthentication` tests
+ * Shared Arrange of the experimental `dtls.experimentalPeerAuthentication` tests
  * (ML-DSA-44 certificates, SDP HPKE).
  */
 
@@ -31,7 +31,7 @@ export function peerAuthenticationConfig(
     dtls: {
       protocolVersions: [DtlsVersion.V1_3],
       keyExchange: "hybrid-preferred",
-      ...(peerAuthentication ? { peerAuthentication } : {}),
+      ...(peerAuthentication ? { experimentalPeerAuthentication: peerAuthentication } : {}),
       ...extra.dtls,
     },
   };

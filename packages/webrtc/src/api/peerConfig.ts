@@ -617,7 +617,8 @@ export interface PeerConfig {
     /**
      * Experimental: how the DTLS peer is authenticated. The API, the wire
      * format and the certificates may change in any release, and no browser
-     * supports the modes other than `"classic"`. See
+     * supports the modes other than `"classic"`; the name loses its prefix
+     * once the option is stable. See
      * docs/security/post-quantum-peer-authentication.md for the comparison.
      * - `"classic"` (default, same as omitting it): ECDSA / RSA certificate and
      *   `a=fingerprint`, unchanged.
@@ -648,7 +649,7 @@ export interface PeerConfig {
      * @see tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts "a pair connects with the expected authentication, or not at all"
      * @see tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "a configuration throws exactly when it cannot run the mode"
      */
-    peerAuthentication?: DtlsPeerAuthentication;
+    experimentalPeerAuthentication?: DtlsPeerAuthentication;
     /** @internal Test seam: whether this runtime supports ML-DSA-44. */
     isMlDsa44Supported?: () => boolean;
     /**
@@ -1793,13 +1794,13 @@ export function mergePeerConfiguration(
       );
     }
     if (
-      requestedDtls.peerAuthentication !== undefined &&
+      requestedDtls.experimentalPeerAuthentication !== undefined &&
       !DtlsPeerAuthenticationModes.includes(
-        requestedDtls.peerAuthentication as DtlsPeerAuthentication,
+        requestedDtls.experimentalPeerAuthentication as DtlsPeerAuthentication,
       )
     ) {
       throw createWebRtcTypeError(
-        `dtls.peerAuthentication must be one of ${DtlsPeerAuthenticationModes.join(", ")}`,
+        `dtls.experimentalPeerAuthentication must be one of ${DtlsPeerAuthenticationModes.join(", ")}`,
       );
     }
     // Test: tests/integrate/dtlsCipherSuites.test.ts "an invalid cipherSuites (%j) throws a configuration TypeError"
@@ -1912,11 +1913,11 @@ export function mergePeerConfiguration(
   // Test: tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "the mode changes only while stable and without a DTLS transport"
   if (
     hasPendingDescription &&
-    (nextDtls.peerAuthentication ?? "classic") !==
-      (config.dtls.peerAuthentication ?? "classic")
+    (nextDtls.experimentalPeerAuthentication ?? "classic") !==
+      (config.dtls.experimentalPeerAuthentication ?? "classic")
   ) {
     throw new Error(
-      "dtls.peerAuthentication cannot be changed while an offer is pending",
+      "dtls.experimentalPeerAuthentication cannot be changed while an offer is pending",
     );
   }
 
@@ -1952,11 +1953,11 @@ export function mergePeerConfiguration(
     }
     // Test: tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "the mode changes only while stable and without a DTLS transport"
     if (
-      (nextDtls.peerAuthentication ?? "classic") !==
-      (config.dtls.peerAuthentication ?? "classic")
+      (nextDtls.experimentalPeerAuthentication ?? "classic") !==
+      (config.dtls.experimentalPeerAuthentication ?? "classic")
     ) {
       throw new Error(
-        "dtls.peerAuthentication cannot be changed after a DTLS transport is created",
+        "dtls.experimentalPeerAuthentication cannot be changed after a DTLS transport is created",
       );
     }
     // Test: tests/integrate/dtlsCipherSuites.test.ts "cipherSuites cannot be changed after a DTLS transport is created"
@@ -2048,7 +2049,7 @@ export function mergePeerConfiguration(
 }
 
 /**
- * The experimental `dtls.peerAuthentication` modes replace the classic
+ * The experimental `dtls.experimentalPeerAuthentication` modes replace the classic
  * authentication, so a configuration that would quietly use the classic one
  * is an error.
  * @see tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "a configuration throws exactly when it cannot run the mode"
@@ -2062,12 +2063,12 @@ function assertPeerAuthentication(
   }: Partial<Pick<PeerConfig, "bundlePolicy" | "certificates" | "sped">>,
   hasDtls13: boolean,
 ) {
-  const mode = dtls.peerAuthentication;
+  const mode = dtls.experimentalPeerAuthentication;
   const mlDsa = usesMlDsaCertificate(mode);
   const hpke = usesSdpHpke(mode);
   if (!mlDsa && !hpke) return;
   const fail = (requirement: string) =>
-    new Error(`dtls.peerAuthentication "${mode}" requires ${requirement}`);
+    new Error(`dtls.experimentalPeerAuthentication "${mode}" requires ${requirement}`);
 
   const onlyDtls13 = dtls.protocolVersions?.every(
     (version) => String(version) === "1.3",

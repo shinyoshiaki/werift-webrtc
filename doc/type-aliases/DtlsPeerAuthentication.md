@@ -10,7 +10,7 @@
 
 **`Experimental`**
 
-Peer authentication of `PeerConfig.dtls.peerAuthentication`.
+Peer authentication of `PeerConfig.dtls.experimentalPeerAuthentication`.
 
 - `"classic"` (default): ECDSA / RSA certificate matched against the SDP
   `a=fingerprint` (unchanged).

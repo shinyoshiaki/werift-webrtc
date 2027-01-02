@@ -105,7 +105,7 @@ export class SecureTransportManager {
   }
 
   /**
-   * `dtls.peerAuthentication` changed (only possible before the first DTLS
+   * `dtls.experimentalPeerAuthentication` changed (only possible before the first DTLS
    * transport): a certificate or key exchange an earlier `createOffer` made
    * for the previous mode is dropped, also one still being generated.
    * @see tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts "the last configured mode is the one the connection uses"
@@ -119,9 +119,9 @@ export class SecureTransportManager {
   }
 
   private hpkeSession?: SdpHpkeSession;
-  /** The SDP HPKE exchange, when `dtls.peerAuthentication` uses it (experimental). */
+  /** The SDP HPKE exchange, when `dtls.experimentalPeerAuthentication` uses it (experimental). */
   get hpke(): SdpHpkeSession | undefined {
-    const mode = this.config.dtls?.peerAuthentication;
+    const mode = this.config.dtls?.experimentalPeerAuthentication;
     if (!usesSdpHpke(mode)) return undefined;
     this.hpkeSession ??= new SdpHpkeSession(mode === "sdp-hpke-required");
     return this.hpkeSession;
@@ -447,7 +447,7 @@ export class SecureTransportManager {
         keyExchange: this.config.dtls.keyExchange,
         hybridKeyShares: this.config.dtls.hybridKeyShares,
         cipherSuites: this.config.dtls.cipherSuites,
-        peerAuthentication: this.config.dtls.peerAuthentication,
+        experimentalPeerAuthentication: this.config.dtls.experimentalPeerAuthentication,
         isX25519MLKEM768Supported: this.config.dtls.isX25519MLKEM768Supported,
       },
       iceTransport,
@@ -1137,7 +1137,7 @@ export class SecureTransportManager {
   async ensureCerts() {
     // Again when the mode changed while a certificate was being generated
     while (!this.certificate) {
-      const { peerAuthentication } = this.config.dtls;
+      const peerAuthentication = this.config.dtls.experimentalPeerAuthentication;
       // SDP HPKE without the classic fallback has no certificate at all
       if (peerAuthentication === "sdp-hpke-required") return;
       const mlDsa = usesMlDsaCertificate(peerAuthentication);
@@ -1158,7 +1158,7 @@ export class SecureTransportManager {
         }
       } else {
         const certificate = await RTCDtlsTransport.SetupCertificate();
-        if (this.config.dtls.peerAuthentication !== peerAuthentication) {
+        if (this.config.dtls.experimentalPeerAuthentication !== peerAuthentication) {
           continue;
         }
         this.certificate = certificate;
