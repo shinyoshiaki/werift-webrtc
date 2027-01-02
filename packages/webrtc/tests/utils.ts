@@ -335,6 +335,28 @@ export function peerTurnAllocations(pc: RTCPeerConnection) {
   return turnAllocations(firstIceTransport(pc).connection);
 }
 
+/**
+ * Wait until no check of `pc` through a TURN allocation is pending. ICE
+ * connects as soon as a pair is selected, while the checks of its relay
+ * backups go on; their ChannelBind is authenticated with the credential of
+ * the current allocation. Call it before counting TURN authentications.
+ */
+export async function waitForRelayChecks(pc: RTCPeerConnection) {
+  const { connection } = firstIceTransport(pc);
+  const pending: CandidatePairState[] = [
+    CandidatePairState.WAITING,
+    CandidatePairState.IN_PROGRESS,
+  ];
+  await waitUntil(
+    () =>
+      !connection.checkList.some(
+        (pair) =>
+          pair.localCandidate.type === "relay" && pending.includes(pair.state),
+      ),
+    "the relay checks did not settle",
+  );
+}
+
 /** Wait until the current ICE generation of `pc` finished gathering. */
 export async function waitForLocalCandidatesEnd(pc: RTCPeerConnection) {
   const { connection } = firstIceTransport(pc);
@@ -802,6 +824,7 @@ export async function observeConfigurationRestart(
         return close();
       };
     }
+    await waitForRelayChecks(offerer);
     const authenticatedBefore = servers.turn.authenticatedUsernames.length;
     const trickled: string[] = [];
     const trickledRelayRelated: string[] = [];

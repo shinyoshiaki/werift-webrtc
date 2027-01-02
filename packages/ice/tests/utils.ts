@@ -1746,6 +1746,40 @@ export function atFirstSelection<T>(
 }
 
 /**
+ * Shared Arrange / Act for fake timers: start `connection.connect()` and
+ * record when it selects its first pair and when connect() settles.
+ */
+export function recordConnect(connection: Connection) {
+  const record: {
+    selectedAt?: number;
+    settledAt?: number;
+    error?: Error;
+    outcome: "pending" | "connected" | "rejected";
+  } = { outcome: "pending" };
+  void atFirstSelection(connection, () => {
+    record.selectedAt = Date.now();
+  });
+  void connection.connect().then(
+    () => {
+      record.settledAt = Date.now();
+      record.outcome = "connected";
+    },
+    (error: Error) => {
+      record.settledAt = Date.now();
+      record.outcome = "rejected";
+      record.error = error;
+    },
+  );
+  return record;
+}
+
+/** The consent session of `connection` runs (`ConsentFreshness`). */
+export function consentRunning(connection: Connection) {
+  return !!(connection as unknown as { consent: { handle?: unknown } }).consent
+    .handle;
+}
+
+/**
  * Stub dns.promises.lookup so every lookup waits until `release()`, then
  * answers `address` (a request whose lookup outlives its protocol).
  */
@@ -6090,6 +6124,8 @@ export async function createVirtualCheckPair({
   filtered,
   earlyControlling,
   provisional = false,
+  endOfCandidates = true,
+  lateIsLite = false,
   drop,
   options = {},
 }: {
@@ -6097,6 +6133,10 @@ export async function createVirtualCheckPair({
   filtered: { early: boolean; late: boolean };
   earlyControlling: boolean;
   provisional?: boolean;
+  /** false: both live agents still expect remote candidates (trickle). */
+  endOfCandidates?: boolean;
+  /** `late` is an ICE-lite agent, and `early` knows it. */
+  lateIsLite?: boolean;
   drop?: (datagram: { from: "early" | "late"; message: Message }) => boolean;
   options?: Partial<IceOptions>;
 }) {
@@ -6115,6 +6155,7 @@ export async function createVirtualCheckPair({
       useIpv6: false,
       stunServer: undefined,
       ...options,
+      ...(name === "late" && lateIsLite ? { iceLite: true } : {}),
     });
     const [host, port] = addresses[name];
     const protocol = new StunProtocol();
@@ -6180,6 +6221,7 @@ export async function createVirtualCheckPair({
   attach("late", "early");
   const early = agents.early.connection;
   const late = agents.late.connection;
+  early.remoteIsLite = lateIsLite;
   exchangeIceCredentials(early, late);
   const candidateOf = (name: Name) =>
     Candidate.fromSdp(agents[name].protocol.localCandidate!.toSdp());
@@ -6195,10 +6237,10 @@ export async function createVirtualCheckPair({
     await early.addProvisionalRemoteCandidate(undefined);
   } else {
     await early.addRemoteCandidate(candidateOf("late"));
-    await early.addRemoteCandidate(undefined);
+    if (endOfCandidates) await early.addRemoteCandidate(undefined);
   }
   await late.addRemoteCandidate(candidateOf("early"));
-  await late.addRemoteCandidate(undefined);
+  if (endOfCandidates) await late.addRemoteCandidate(undefined);
 
   const outcomes: Record<Name, "pending" | "connected" | "failed"> = {
     early: "pending",

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { CandidatePairState } from "../../src";
 import {
+  atFirstSelection,
   createDelayedPreferredPathPair,
   createNominationHarness,
   expectDataFlows,
@@ -464,6 +465,45 @@ describe("semi-aggressive nomination and renomination over real sockets", () => 
           { timeout: 3000 },
         );
         // Assert: 切り替え後の経路でデータが双方向に届く。
+        await expectDataFlows(a, b, "a to b");
+        await expectDataFlows(b, a, "b to a");
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  test.each(
+    [false, true].flatMap((renomination) =>
+      [0, 5].map((delayMs) => ({
+        mode: renomination ? "renomination" : "semi-aggressive",
+        renomination,
+        delayMs,
+      })),
+    ),
+  )(
+    "($mode) a preferred path that opens $delayMs ms after the first selection still takes over on both agents",
+    async ({ renomination, delayMs }) => {
+      // Arrange: 優先 pair の request は止まっていて、controlled 側が下位の pair を選択した直後に通るようになる。
+      const { a, b, open, selectsPreferred, close } =
+        await createDelayedPreferredPathPair({ renomination });
+      const opened = atFirstSelection(b, () =>
+        delayMs === 0 ? open() : setTimeout(open, delayMs),
+      );
+
+      try {
+        // Act: 両 agent が接続する (connect() の完了処理は優先 pair の check を打ち切る)。
+        await Promise.all([a.connect(), b.connect(), opened]);
+
+        // Assert: 両端とも優先 pair に移り、同じ 5-tuple でデータが届く。
+        await vi.waitFor(
+          () => {
+            expect(selectsPreferred(a)).toBe(true);
+            expect(selectsPreferred(b)).toBe(true);
+            expect(selectSamePath(a, b)).toBe(true);
+          },
+          { timeout: 3000 },
+        );
         await expectDataFlows(a, b, "a to b");
         await expectDataFlows(b, a, "b to a");
       } finally {
