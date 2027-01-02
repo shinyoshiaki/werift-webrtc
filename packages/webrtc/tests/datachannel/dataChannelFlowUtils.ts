@@ -188,9 +188,9 @@ export function holdLowerSends(pc: RTCPeerConnection) {
   };
 }
 
-export function peersBeforeConnect() {
-  const pc1 = new RTCPeerConnection();
-  const pc2 = new RTCPeerConnection();
+export function peersBeforeConnect(config: RTCPeerConnectionConfig = {}) {
+  const pc1 = new RTCPeerConnection(config);
+  const pc2 = new RTCPeerConnection(config);
   const connect = async () => {
     pc1.onIceCandidate.subscribe((c) => c && pc2.addIceCandidate(c));
     pc2.onIceCandidate.subscribe((c) => c && pc1.addIceCandidate(c));
@@ -204,6 +204,49 @@ export function peersBeforeConnect() {
     await pc2.close();
   };
   return { pc1, pc2, connect, close };
+}
+
+/**
+ * pc1 が in-band channel "announced" を作り、pc2 に通知させる準備。
+ * `"before-connect"` は接続前に作った channel、`"after-connect"` は別の channel で
+ * SCTP を確立した後に追加する channel。pc2 のハンドラーは `announce()` の前に
+ * 登録する。`states` などは pc1 側の channel の記録。
+ */
+export async function announcingPeers(
+  timing: "before-connect" | "after-connect",
+  config: RTCPeerConnectionConfig = {},
+) {
+  const peers = peersBeforeConnect(config);
+  if (timing === "after-connect") {
+    const first = peers.pc1.createDataChannel("first");
+    await peers.connect();
+    await vi.waitFor(() => expect(first.readyState).toBe("open"), {
+      timeout: 5_000,
+    });
+  }
+  const announce = async () => {
+    const opener = peers.pc1.createDataChannel("announced");
+    const states: string[] = [opener.readyState];
+    opener.stateChanged.subscribe((state) => states.push(state));
+    const errors: unknown[] = [];
+    opener.addEventListener("error", (e) => errors.push(e));
+    const received: string[] = [];
+    opener.onMessage.subscribe((data) => received.push(data.toString()));
+    if (timing === "before-connect") await peers.connect();
+    return { opener, states, errors, received };
+  };
+  return { ...peers, announce };
+}
+
+/** `channel` の状態・open・close・message の通知を、全経路で順に記録する。 */
+export function recordLifecycle(channel: RTCDataChannel) {
+  const events: string[] = [];
+  channel.stateChange.subscribe((s) => events.push(`stateChange:${s}`));
+  channel.stateChanged.subscribe((s) => events.push(`stateChanged:${s}`));
+  channel.addEventListener("open", () => events.push("open"));
+  channel.addEventListener("close", () => events.push("close"));
+  channel.onMessage.subscribe((data) => events.push(`message:${data}`));
+  return events;
 }
 
 export function negotiatedChannelsBeforeConnect(id = 0) {

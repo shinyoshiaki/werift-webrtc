@@ -504,11 +504,11 @@ W3C [[NegotiationNeeded]].
 
 #### Get Signature
 
-> **get** **ondatachannel**(): `CallbackWithValue`\<[`RTCDataChannelEvent`](../interfaces/RTCDataChannelEvent.md)\>
+> **get** **ondatachannel**(): `CallbackWithValue`\<[`RTCDataChannelEvent`](RTCDataChannelEvent.md)\>
 
 ##### Returns
 
-`CallbackWithValue`\<[`RTCDataChannelEvent`](../interfaces/RTCDataChannelEvent.md)\>
+`CallbackWithValue`\<[`RTCDataChannelEvent`](RTCDataChannelEvent.md)\>
 
 #### Set Signature
 
@@ -518,7 +518,7 @@ W3C [[NegotiationNeeded]].
 
 ###### value
 
-`CallbackWithValue`\<[`RTCDataChannelEvent`](../interfaces/RTCDataChannelEvent.md)\>
+`CallbackWithValue`\<[`RTCDataChannelEvent`](RTCDataChannelEvent.md)\>
 
 ##### Returns
 

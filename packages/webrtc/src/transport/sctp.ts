@@ -826,14 +826,16 @@ export class RTCSctpTransport {
               // Test: tests/datachannel/closeDelivery.test.ts "close() in the datachannel handler: the opener gets the ACK first, no error, both ends close"
               this.sendDataChannelAck(channel);
 
+              // Test: tests/datachannel/remoteOpen.test.ts "a message sent in the handler after checking readyState arrives"
+              channel.openFromRemote();
+
               // Test: tests/issue/815.notification.test.ts "datachannel: later listeners run and the channel opens on both ends"
               this.onDataChannel.executeIsolated(
                 (error) => log("onDataChannel listener failed", error),
                 channel,
               );
-              if (channel.readyState === "connecting") {
-                channel.setReadyStateFromRemote();
-              }
+              // Test: tests/datachannel/remoteOpen.test.ts "pc.close() in the handler fires neither stateChange(open) nor open"
+              if (!this.stopped) channel.announceOpenFromRemote();
               return this.receiveDone;
             } else if (existing.readyState !== "open") {
               // Test: tests/issue/815.reset.test.ts "a DATA_CHANNEL_OPEN on the stream of a closing remote channel is not acknowledged"

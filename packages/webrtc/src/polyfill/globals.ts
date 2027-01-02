@@ -11,6 +11,7 @@ import type {
 } from "../media";
 import type { OverconstrainedError as WeriftOverconstrainedError } from "../overconstrainedError";
 import type {
+  RTCDataChannelEvent as WeriftRTCDataChannelEvent,
   RTCPeerConnection as WeriftRTCPeerConnection,
   RTCPeerConnectionIceErrorEvent as WeriftRTCPeerConnectionIceErrorEvent,
   RTCTrackEvent as WeriftRTCTrackEvent,
@@ -39,6 +40,7 @@ declare global {
   var RTCIceTransport: typeof WeriftRTCIceTransport;
   var RTCDtlsTransport: typeof WeriftRTCDtlsTransport;
   var RTCTrackEvent: typeof WeriftRTCTrackEvent;
+  var RTCDataChannelEvent: typeof WeriftRTCDataChannelEvent;
   var RTCPeerConnectionIceErrorEvent: typeof WeriftRTCPeerConnectionIceErrorEvent;
   var OverconstrainedError: typeof WeriftOverconstrainedError;
   var RTCError: typeof WeriftRTCError;
