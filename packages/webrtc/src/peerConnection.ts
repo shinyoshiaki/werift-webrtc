@@ -906,12 +906,25 @@ export class RTCPeerConnection extends EventTarget {
     // Transports only use the first STUN/TURN, but any change in the
     // normalized list (e.g. a second TURN) counts as a configuration change.
     const previousIceServers = structuredClone(this.config.iceServers);
+    const previousPeerAuthentication = this.config.dtls?.experimentalPeerAuthentication;
     const normalizedConfig = mergePeerConfiguration(this.config, config, {
       isReconfiguration,
       hasLocalDescription: isReconfiguration && !!this.localDescription,
       hasSctpTransport: !!this.sctpManager?.sctpTransport,
       dtlsTransportCreated: this.dtlsTransportCreated,
+      hasPendingDescription:
+        isReconfiguration && this.signalingState !== "stable",
     });
+
+    if (
+      this.secureManager &&
+      (this.config.dtls.experimentalPeerAuthentication ?? "classic") !==
+        (previousPeerAuthentication ?? "classic")
+    ) {
+      this.secureManager.resetPeerAuthentication();
+      // An argument-less setLocalDescription() must not reuse their a=hpke lines
+      this.invalidateLastCreatedDescriptions();
+    }
 
     this.router.keyFrameRequestRouting = this.config.keyFrameRequestRouting;
 
@@ -1057,6 +1070,7 @@ export class RTCPeerConnection extends EventTarget {
       });
       if (sctp && sctpPosition) [sctp.mid, sctp.mLineIndex] = sctpPosition;
     }
+    this.secureManager.hpke?.describeOffer(description);
     const createdOffer = description.toJSON();
     this.lastCreatedOffer = createdOffer;
     this.createdOffer = {
@@ -1782,6 +1796,16 @@ export class RTCPeerConnection extends EventTarget {
       signalingState: this.signalingState,
       type: descriptionType,
     });
+    const { hpke } = this.secureManager;
+    if (!hpke) description.hpke = [];
+    else if (description.type === "pranswer") throw hpkePranswerError();
+    else if (description.type === "offer") hpke.assertLocalOffer(description);
+    else {
+      hpke.assertLocalAnswer(
+        description,
+        this.sdpManager.pendingRemoteDescription,
+      );
+    }
     const offerAssignments =
       description.type === "offer"
         ? this.planOfferAssignments(description)
@@ -2073,6 +2097,10 @@ export class RTCPeerConnection extends EventTarget {
       }
     }
 
+    if (description.type === "answer") {
+      this.secureManager.installHpkeKeys(hpke?.commitLocalAnswer(description));
+    }
+
     // for trickle ice
     this.sdpManager.setLocal(
       description,
@@ -2190,6 +2218,10 @@ export class RTCPeerConnection extends EventTarget {
       log("gatherCandidates failed", e);
     });
     this.assertOpenAfterYield();
+    if (description.type === "answer") {
+      await this.replaceEndedHpkeTransport();
+      this.assertOpenAfterYield();
+    }
 
     // connect transports
     if (description.type === "answer" || description.type === "pranswer") {
@@ -2390,6 +2422,10 @@ export class RTCPeerConnection extends EventTarget {
           signalingState: this.signalingState,
           type: sessionDescription.type,
         });
+        const { hpke } = this.secureManager;
+        if (!hpke) remoteSdp.hpke = [];
+        else if (remoteSdp.type === "pranswer") throw hpkePranswerError();
+        else if (remoteSdp.type === "offer") hpke.assertRemoteOffer(remoteSdp);
         // An answer / pranswer has its codecs judged during validation; the
         // plan validation judged is the plan applied.
         const { newAssociations, answerCodecPlan } =
@@ -2430,6 +2466,9 @@ export class RTCPeerConnection extends EventTarget {
           await this.remoteCandidates.validateQueued(remoteSdp);
           this.assertOpenAfterYield();
         }
+
+        // The last check: opening the encapsulated secret uses up the key
+        if (remoteSdp.type === "answer") hpke?.openRemoteAnswer(remoteSdp);
 
         if (needsImplicitLocalRollback) {
           this.negotiation.retireRemoteGeneration(
@@ -2592,8 +2631,13 @@ export class RTCPeerConnection extends EventTarget {
           this.negotiation.settle();
           this.setSignalingState("have-remote-offer");
         } else if (remoteSdp.type === "answer") {
+          this.secureManager.installHpkeKeys(
+            hpke?.commitRemoteAnswer(remoteSdp),
+          );
           this.sdpManager.applyRemoteDescription(remoteSdp);
           await this.negotiation.commit();
+          this.assertOpenAfterYield();
+          await this.replaceEndedHpkeTransport();
           this.assertOpenAfterYield();
           this.completeEndedCurrentGenerations();
           this.setSignalingState("stable");
@@ -2651,6 +2695,30 @@ export class RTCPeerConnection extends EventTarget {
         this.invalidateLastCreatedDescriptions();
       }),
     );
+  }
+
+  /**
+   * An applied answer left no m-line, which ends the SDP HPKE transport on both
+   * sides. Transceivers and the SCTP transport the application added meanwhile
+   * still share it here; they move to a new one that the next exchange keys.
+   * @see tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts "media added while the last m-line is stopped gets a new exchange"
+   */
+  private async replaceEndedHpkeTransport() {
+    const ended = this.secureManager.endedHpkeTransport;
+    if (!ended) return;
+    // The new transport has not gathered: `iceGatheringState` leaves `complete`
+    await this.secureManager.holdIceGatheringState(async () => {
+      const replacement = this.findOrCreateTransport(true);
+      for (const transceiver of this.transceiverManager.getTransceivers()) {
+        if (transceiver.dtlsTransport === ended && !transceiver.stopped) {
+          transceiver.setDtlsTransport(replacement);
+        }
+      }
+      if (this.sctpTransport?.dtlsTransport === ended) {
+        this.sctpTransport.setDtlsTransport(replacement);
+      }
+      await ended.stop();
+    });
   }
 
   /**
@@ -2798,6 +2866,8 @@ export class RTCPeerConnection extends EventTarget {
       startsNewDtlsAssociation: (transport) =>
         this.negotiation.startsNewDtlsAssociation(transport),
     });
+    const offer = this.sdpManager.pendingRemoteDescription;
+    if (offer) this.secureManager.hpke?.describeAnswer(description, offer);
     const createdAnswer = description.toJSON();
     this.lastCreatedAnswer = createdAnswer;
     return createdAnswer;
@@ -3009,3 +3079,9 @@ function sameCodecList(
     )
   );
 }
+
+const hpkePranswerError = () =>
+  createWebRtcDomException(
+    "NotSupportedError",
+    "pranswer is unsupported with dtls.experimentalPeerAuthentication sdp-hpke-*",
+  );

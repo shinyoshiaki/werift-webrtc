@@ -73,6 +73,18 @@
  *             and of their NACK retransmissions, with or without RTX)
  *   headerExtensionForwarding tests/pbt/headerExtensionForwarding/headerExtensionForwardingProperty.test.ts, 100 seeds x 6 rounds
  *             (received extensions forwarded by URI, upstream with / without BUNDLE and renegotiated)
+ *   sdpHpke tests/pbt/sdpHpke/sdpHpkeProperty.test.ts, 300 seeds x 4 exchanges
+ *             (experimental SDP HPKE: edited `a=hpke` lines never give both sides the same keys; every key is handed over or erased)
+ *   sdpHpkeRenegotiation tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts, 100 seeds x 5 negotiations
+ *             (experimental SDP HPKE: adds, stops and offers from either side; mode changes before the first transport)
+ *   sdpHpkeMedia tests/pbt/sdpHpkeMedia/sdpHpkeMediaProperty.test.ts, 100 seeds x 6 operations
+ *             (experimental SDP HPKE: RTP both ways over ICE restarts, rollbacks and lost DTLS)
+ *   peerAuthMatrix tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts, 200 seeds
+ *             (experimental peer authentication: every pair of modes connects as expected or not at all)
+ *   peerAuthConfiguration tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts, 300 seeds x 8 operations
+ *             (experimental peer authentication: which configurations and mode changes are accepted)
+ *   sdpHpkeTampering tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts, 200 seeds
+ *             (experimental SDP HPKE: changed descriptions are rejected or never connect)
  *   answerCodecs tests/pbt/answerCodecs/answerCodecsProperty.test.ts, 300 seeds x 30 scenarios
  *             (`resolveAnswerCodecs`: send / receive sets, auxiliary codecs, acceptance)
  *   codecHelpers tests/pbt/codecHelpers/codecHelpersProperty.test.ts, 300 seeds x 30 draws
@@ -387,6 +399,37 @@ const config: DeepSearchConfig = {
     remotePlayerSeek: {
       file: "tests/pbt/remotePlayerSeek/remotePlayerSeekProperty.test.ts",
       prefix: "WERIFT_REMOTE_PLAYER_SEEK",
+    },
+    sdpHpke: {
+      file: "tests/pbt/sdpHpke/sdpHpkeProperty.test.ts",
+      prefix: "WERIFT_SDP_HPKE",
+    },
+    sdpHpkeRenegotiation: {
+      file: "tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts",
+      prefix: "WERIFT_SDP_HPKE_RENEGOTIATION",
+      seeds: 100,
+      steps: 5,
+    },
+    sdpHpkeMedia: {
+      file: "tests/pbt/sdpHpkeMedia/sdpHpkeMediaProperty.test.ts",
+      prefix: "WERIFT_SDP_HPKE_MEDIA",
+      seeds: 100,
+      steps: 6,
+    },
+    peerAuthMatrix: {
+      file: "tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts",
+      prefix: "WERIFT_PEER_AUTH_MATRIX",
+      seeds: 200,
+    },
+    sdpHpkeTampering: {
+      file: "tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts",
+      prefix: "WERIFT_SDP_HPKE_TAMPERING",
+      seeds: 200,
+    },
+    peerAuthConfiguration: {
+      file: "tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts",
+      prefix: "WERIFT_PEER_AUTH_CONFIGURATION",
+      steps: 8,
     },
     spedKeyShare: {
       file: "tests/pbt/spedKeyShare/spedKeyShareProperty.test.ts",

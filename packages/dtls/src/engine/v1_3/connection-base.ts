@@ -47,6 +47,7 @@ import {
   EARLY_DATA_LIMITS,
   EPOCH_KEY_TTL_MS,
   EPOCH_PRUNE_INTERVAL_MS,
+  type ExternalPsk,
   MAX_ACCEPTED_HS_RECORDS,
   MAX_PRE_COOKIE_ATTEMPTS,
   MAX_RETAINED_APP_EPOCHS,
@@ -187,6 +188,18 @@ export class Dtls13ConnectionBase {
   certificateRequestSignatureSchemes: number[] = [...DEFAULT_SIGNATURE_SCHEMES];
   /** Schemes we advertise in ClientHello / accept for server CertificateVerify. */
   localOfferedSignatureSchemes: number[] = [...DEFAULT_SIGNATURE_SCHEMES];
+  /** Scheme of the peer's verified CertificateVerify. */
+  peerSignatureScheme?: number;
+  /**
+   * Private copy of `options.externalPsk`, erased once the handshake no longer
+   * needs it or the connection ends. Decide by {@link requiresExternalPsk}, not
+   * by this field, whether the connection authenticates with a PSK.
+   */
+  externalPsk?: ExternalPsk;
+  /** The peer proved the external PSK's selection / binder; no certificates. */
+  pskSelected = false;
+  /** Server: index of {@link externalPsk} among the client's identities. */
+  selectedPskIndex = 0;
   peerFinishedReceived = false;
   localFinishedSent = false;
   flightId = 0;
@@ -462,7 +475,16 @@ export class Dtls13ConnectionBase {
   constructor(options: Dtls13Options, sessionType: SessionTypes) {
     this.options = options;
     this.role = sessionType === SessionType.CLIENT ? "client" : "server";
-    if (this.role === "server") {
+    if (options.signatureSchemes) {
+      this.localOfferedSignatureSchemes = [...options.signatureSchemes];
+    }
+    if (options.externalPsk) {
+      this.externalPsk = {
+        identity: Buffer.from(options.externalPsk.identity),
+        key: Buffer.from(options.externalPsk.key),
+      };
+    }
+    if (this.role === "server" && !this.externalPsk) {
       if (!options.cert || !options.key) {
         throw new Error("DTLS 1.3 server requires cert and key options");
       }
@@ -470,7 +492,7 @@ export class Dtls13ConnectionBase {
       this.certDer = parsed.certDer;
       this.keyPem = parsed.keyPem;
       this.hasLocalIdentity = true;
-    } else if (options.cert && options.key) {
+    } else if (options.cert && options.key && !this.externalPsk) {
       const parsed = parseCertAndKey(options.cert, options.key);
       this.certDer = parsed.certDer;
       this.keyPem = parsed.keyPem;
@@ -944,6 +966,27 @@ export class Dtls13ConnectionBase {
     return this.peerAddr ?? this.pendingFlightReplyTo ?? this.currentPeerAddr;
   }
 
+  /** The PSK is this connection's only authentication, also once it is erased. */
+  get requiresExternalPsk(): boolean {
+    return this.options.externalPsk !== undefined;
+  }
+
+  /**
+   * The PSK while a handshake may use it. Throws once it is erased, so a late
+   * hello can never continue with an empty PSK, which any peer knows.
+   * @see tests/e2e/self13_psk.test.ts "after a failed ServerHello send, a client without the PSK is still rejected"
+   */
+  usableExternalPsk(): ExternalPsk {
+    if (!this.externalPsk) throw new Error("external PSK already erased");
+    return this.externalPsk;
+  }
+
+  /** Erase the external PSK; {@link pskSelected} keeps the outcome. */
+  dropExternalPsk(): void {
+    this.externalPsk?.key.fill(0);
+    this.externalPsk = undefined;
+  }
+
   clearPendingFlight() {
     this.cancelRetransmit?.();
     this.cancelRetransmit = undefined;
@@ -1006,6 +1049,7 @@ export class Dtls13ConnectionBase {
     this.connected = false;
     // Drop ECDHE / ML-KEM private keys of an unfinished key exchange
     this.clientKeyShares = [];
+    this.dropExternalPsk();
     this.clearPendingFlight();
     this.clearEarlyAppData();
     this.cancelEpochPrune?.();
@@ -1217,6 +1261,7 @@ export class Dtls13ConnectionBase {
    * Does not fire onError/onClose (association owns public lifecycle).
    */
   hardDisposeResources(): void {
+    this.dropExternalPsk();
     this.reassembler.clear();
     this.clearPendingFlight();
     this.clearEarlyAppData();
@@ -1241,6 +1286,7 @@ export class Dtls13ConnectionBase {
     log("fail", err.message);
     // Always stop timers / pending retransmits and refuse further 1.3 RX
     this.clientKeyShares = [];
+    this.dropExternalPsk();
     this.clearPendingFlight();
     this.clearEarlyAppData();
     this.cancelEpochPrune?.();

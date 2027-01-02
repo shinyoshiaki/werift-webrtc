@@ -5,7 +5,7 @@ import type { Extension } from "../../typings/domain";
 import { HandshakeType } from "../const";
 import { ClientHello } from "../message/client/hello";
 import { DtlsRandom } from "../random";
-import { EXT_EARLY_DATA, EXT_PADDING } from "./ids";
+import { EXT_EARLY_DATA, EXT_PADDING, EXT_PRE_SHARED_KEY } from "./ids";
 
 /** TLS 1.3 cookie extension type = 44 (RFC 8446) */
 export const COOKIE_EXTENSION_TYPE = 44;
@@ -83,6 +83,7 @@ export function clientHelloMessageHash(clientHelloBody: Buffer): Buffer {
  * Canonical hash of ClientHello fields that must not change after HRR
  * (RFC 8446 §4.1.4), after stripping HRR-mutable extensions:
  * - padding, early_data, cookie always stripped
+ * - pre_shared_key always stripped (its binders cover the changed transcript)
  * - key_share stripped when HRR will/did select a group
  *
  * Enables CH2 consistency checks without storing CH1 body server-side.
@@ -116,7 +117,12 @@ export function clientHelloImmutableFieldsHash(
   parts.push(Buffer.from([ch.compressionMethods.length]));
   parts.push(Buffer.from(ch.compressionMethods));
 
-  const skip = new Set<number>([EXT_PADDING, EXT_EARLY_DATA, EXT_COOKIE]);
+  const skip = new Set<number>([
+    EXT_PADDING,
+    EXT_EARLY_DATA,
+    EXT_COOKIE,
+    EXT_PRE_SHARED_KEY,
+  ]);
   if (opts?.hrrSelectedGroup !== undefined) {
     skip.add(EXT_KEY_SHARE);
   }

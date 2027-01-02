@@ -101,7 +101,18 @@ import { ExtendedMasterSecret } from "../../../packages/dtls/src/handshake/exten
 import {
   EXT_EARLY_DATA,
   EXT_PADDING,
+  EXT_PRE_SHARED_KEY,
+  EXT_PSK_KEY_EXCHANGE_MODES,
 } from "../../../packages/dtls/src/handshake/extensions/ids.ts";
+import {
+  OfferedPsks,
+  PSK_BINDER_LENGTH,
+  PSK_DHE_KE_MODE,
+  parsePskKeyExchangeModes,
+  parseSelectedPsk,
+  pskKeyExchangeModesExtension,
+  selectedPskExtension,
+} from "../../../packages/dtls/src/handshake/extensions/preSharedKey.ts";
 import { RenegotiationIndication } from "../../../packages/dtls/src/handshake/extensions/renegotiationIndication.ts";
 import { Signature } from "../../../packages/dtls/src/handshake/extensions/signature.ts";
 import { SignatureAlgorithms } from "../../../packages/dtls/src/handshake/extensions/signatureAlgorithms.ts";
@@ -416,7 +427,12 @@ export function epoch0SequencePeek(): number {
 }
 
 export function extensionIdsSum(): number {
-  return EXT_PADDING + EXT_EARLY_DATA;
+  return (
+    EXT_PADDING +
+    EXT_EARLY_DATA +
+    EXT_PRE_SHARED_KEY +
+    EXT_PSK_KEY_EXCHANGE_MODES
+  );
 }
 
 export function signatureAlgorithmsLength(): number {
@@ -850,6 +866,26 @@ export function dtlsVersionHelpers(wire: number): number {
     new ProtocolVersionError("x").code.length +
     new DtlsVersionSelected(parsed).code.length +
     dtlsVersionToWire(parsed)
+  );
+}
+
+/** deSerialize -> serialize of a ClientHello pre_shared_key body. */
+export function offeredPsksRoundTrip(data: Uint8Array): Uint8Array {
+  return OfferedPsks.fromData(Buffer.from(data)).serializeData();
+}
+
+/** ClientHello pre_shared_key body of one external PSK (placeholder binder). */
+export function externalPskOffer(identity: Uint8Array): Uint8Array {
+  return OfferedPsks.forExternalPsk(Buffer.from(identity)).extension.data;
+}
+
+/** External PSK helpers: key exchange mode, selected index and binder length. */
+export function pskHelpersSum(index: number): number {
+  const modes = parsePskKeyExchangeModes(pskKeyExchangeModesExtension().data);
+  return (
+    (modes[0] === PSK_DHE_KE_MODE ? 1 : 0) +
+    parseSelectedPsk(selectedPskExtension(index).data) +
+    PSK_BINDER_LENGTH
   );
 }
 

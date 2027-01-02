@@ -29,6 +29,23 @@ The number of m-lines is not bounded here (SEC-06).
  - tests/sdp.test.ts "a=fingerprint は session と m-line それぞれ上限まで受け付け、超えると拒否する"
  - tests/sdp.test.ts "session の fingerprint × m-line の増幅形 (8000 × 8000) を小さいヒープで拒否する"
 
+### maxHpkeLines
+
+> `readonly` **maxHpkeLines**: `16` = `16`
+
+Session-level `a=hpke` lines kept (experimental SDP HPKE). More lines, or
+a longer value, reject the description only where SDP HPKE is enabled.
+
+#### See
+
+tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts "a changed description never gives an unauthenticated connection"
+
+### maxHpkeValueLength
+
+> `readonly` **maxHpkeValueLength**: `4096` = `4096`
+
+Characters of one `a=hpke` value; a `MLKEM768-X25519` key takes about 1.7 K.
+
 ### maxRtcpFeedbackPerDescription
 
 > `readonly` **maxRtcpFeedbackPerDescription**: `262144` = `262144`

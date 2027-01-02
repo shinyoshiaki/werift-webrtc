@@ -72,6 +72,7 @@ export async function onCertificateVerify(
   if (!ok) {
     throw new Error("CertificateVerify signature verification failed");
   }
+  this.peerSignatureScheme = cv.algorithm;
   this.transcript.add(HandshakeType.certificate_verify_15, body);
   if (this.role === "server" && this.expectClientCertificate) {
     this.clientCertificateVerified = true;

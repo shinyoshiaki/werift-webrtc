@@ -7,3 +7,7 @@
  */
 export const EXT_PADDING = 21;
 export const EXT_EARLY_DATA = 42;
+/** pre_shared_key (RFC 8446 §4.2.11). */
+export const EXT_PRE_SHARED_KEY = 41;
+/** psk_key_exchange_modes (RFC 8446 §4.2.9). */
+export const EXT_PSK_KEY_EXCHANGE_MODES = 45;

@@ -196,11 +196,30 @@
 
 > `optional` **warpEarlyServerSendUsed?**: `boolean`
 
+WARP / SPED: the DTLS server sent data or media before the peer was authenticated. Never set by SDP HPKE.
+
 ***
 
 ### warpHandshakeRttMs?
 
 > `optional` **warpHandshakeRttMs?**: `number`
+
+***
+
+### warpPeerAuthentication?
+
+> `optional` **warpPeerAuthentication?**: `string`
+
+**`Experimental`**
+
+werift-specific, experimental: how the DTLS 1.3 peer was authenticated:
+the signature scheme of its CertificateVerify (`"ecdsa_secp256r1_sha256"`,
+`"rsa_pss_rsae_sha256"`, `"mldsa44"`), or `"psk"` with SDP HPKE.
+Undefined on DTLS 1.2 and before authentication.
+
+#### See
+
+tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts "a pair connects with the expected authentication, or not at all"
 
 ***
 

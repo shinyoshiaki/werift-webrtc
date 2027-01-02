@@ -17,6 +17,7 @@ import {
 } from "../../../../handshake/extensions/cookie";
 import { EllipticCurves } from "../../../../handshake/extensions/ellipticCurves";
 import { KeyShare } from "../../../../handshake/extensions/keyShare";
+import { selectedPskExtension } from "../../../../handshake/extensions/preSharedKey";
 import { SignatureAlgorithms } from "../../../../handshake/extensions/signatureAlgorithms";
 import { SupportedVersions } from "../../../../handshake/extensions/supportedVersions";
 import { UseSRTP } from "../../../../handshake/extensions/useSrtp";
@@ -50,6 +51,7 @@ import { serverHelloDatagrams } from "../../flight-tx";
 import type { Dtls13Host } from "../../host";
 import { HandshakeTranscript } from "../../transcript";
 import { assertUniqueExtensions, EXT_EARLY_DATA } from "../extensions";
+import { findOfferedPsk, verifyPskBinder } from "../psk";
 
 /**
  * Flight 4 (server): process ClientHello, then send ServerHello + encrypted flight.
@@ -149,28 +151,34 @@ export async function onClientHello(
   }
 
   // signature_algorithms is mandatory for certificate authentication (RFC 8446 §4.2.3)
+  // but not for a connection that only authenticates with its external PSK.
+  const offeredPsk = this.requiresExternalPsk
+    ? findOfferedPsk(this, ch.extensions)
+    : undefined;
   const sigExt = ch.extensions.find((e) => e.type === SignatureAlgorithms.type);
-  if (!sigExt) {
+  if (!sigExt && !offeredPsk) {
     throw new DtlsProtocolError(
       "missing_extension: ClientHello missing signature_algorithms",
       AlertDesc.MissingExtension,
     );
   }
-  try {
-    const schemes = SignatureAlgorithms.fromData(sigExt.data).schemes;
-    if (!schemes.length) {
+  if (sigExt) {
+    try {
+      const schemes = SignatureAlgorithms.fromData(sigExt.data).schemes;
+      if (!schemes.length) {
+        throw new DtlsProtocolError(
+          "missing_extension: ClientHello signature_algorithms empty",
+          AlertDesc.MissingExtension,
+        );
+      }
+      this.peerSignatureSchemes = schemes;
+    } catch (e) {
+      if (e instanceof DtlsProtocolError) throw e;
       throw new DtlsProtocolError(
-        "missing_extension: ClientHello signature_algorithms empty",
-        AlertDesc.MissingExtension,
+        "decode_error: ClientHello signature_algorithms invalid",
+        AlertDesc.DecodeError,
       );
     }
-    this.peerSignatureSchemes = schemes;
-  } catch (e) {
-    if (e instanceof DtlsProtocolError) throw e;
-    throw new DtlsProtocolError(
-      "decode_error: ClientHello signature_algorithms invalid",
-      AlertDesc.DecodeError,
-    );
   }
 
   // supported_groups is mandatory for (EC)DHE (RFC 8446 §9.2 / §4.2.7)
@@ -462,6 +470,11 @@ export async function onClientHello(
     }
   }
 
+  if (offeredPsk) {
+    const prior = this.awaitingHrr ? this.transcript.bytes : Buffer.alloc(0);
+    verifyPskBinder(this, offeredPsk, prior, body);
+  }
+
   // Transcript after HRR: message_hash(CH1) + HRR already set; else fresh CH
   // Do NOT touch nextReceiveSeq here — enqueueHandshake owns it (avoids double-increment).
   if (this.awaitingHrr) {
@@ -506,6 +519,9 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
       keyExchange: serverShare.keyExchange,
     }).serverExtension,
   ];
+  if (this.pskSelected) {
+    shExtensions.push(selectedPskExtension(this.selectedPskIndex));
+  }
   // use_srtp is carried in EncryptedExtensions (TLS 1.3), not ServerHello
 
   // DTLS 1.3: zero-length legacy_session_id (RFC 9147 — no TLS compatibility mode)
@@ -525,6 +541,7 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
   const hsSecrets = this.keySchedule.deriveHandshakeSecrets(
     serverShare.sharedSecret,
     this.transcript.bytes,
+    this.requiresExternalPsk ? this.usableExternalPsk().key : undefined,
   );
   this.handshakeSecret = hsSecrets.handshakeSecret;
   this.negotiatedGroup = group;
@@ -559,7 +576,7 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
   const encFragsList: FragmentedHandshake[] = [];
 
   // Optional CertificateRequest for mutual auth
-  if (this.options.certificateRequest) {
+  if (this.options.certificateRequest && !this.pskSelected) {
     // RFC 8446 §4.3.2: certificate_request_context MUST be zero-length in
     // the main handshake (non-zero only for post-handshake authentication).
     this.certificateRequestContext = Buffer.alloc(0);
@@ -580,47 +597,7 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
     encFragsList.push(crf);
   }
 
-  // Certificate
-  const cert = new Certificate13(Buffer.alloc(0), [this.certDer]);
-  this.messageSeq += 1;
-  cert.messageSeq = this.messageSeq;
-  const certBody = cert.serialize();
-  this.transcript.add(HandshakeType.certificate_11, certBody);
-  {
-    const f = cert.toFragment();
-    f.message_seq = cert.messageSeq;
-    encFragsList.push(f);
-  }
-
-  // CertificateVerify: peer ClientHello signature_algorithms ∩ local key
-  let serverCvScheme: number;
-  try {
-    serverCvScheme = selectSignatureScheme(
-      this.keyPem,
-      this.peerSignatureSchemes,
-    );
-  } catch (e) {
-    throw new DtlsProtocolError(
-      e instanceof Error ? e.message : String(e),
-      AlertDesc.HandshakeFailure,
-    );
-  }
-  const { algorithm, signature } = signCertificateVerify(
-    this.keyPem,
-    true,
-    this.transcript.bytes,
-    serverCvScheme,
-  );
-  const cv = new CertificateVerify13(algorithm, signature);
-  this.messageSeq += 1;
-  cv.messageSeq = this.messageSeq;
-  const cvBody = cv.serialize();
-  this.transcript.add(HandshakeType.certificate_verify_15, cvBody);
-  {
-    const f = cv.toFragment();
-    f.message_seq = cv.messageSeq;
-    encFragsList.push(f);
-  }
+  if (!this.pskSelected) appendServerCertificate(this, encFragsList);
 
   // Finished
   const verifyData = this.keySchedule.verifyData(
@@ -708,4 +685,55 @@ export async function sendServerFlight(this: Dtls13Host): Promise<void> {
   this.hsPhase = this.expectClientCertificate
     ? "wait_client_cert"
     : "wait_client_finished";
+  // Not before: when a send above fails, the phase still accepts a ClientHello
+  // and its binder has to be checked again.
+  this.dropExternalPsk();
+}
+
+/** Certificate + CertificateVerify of a certificate-authenticated handshake. */
+function appendServerCertificate(
+  host: Dtls13Host,
+  encFragsList: FragmentedHandshake[],
+): void {
+  // Certificate
+  const cert = new Certificate13(Buffer.alloc(0), [host.certDer]);
+  host.messageSeq += 1;
+  cert.messageSeq = host.messageSeq;
+  const certBody = cert.serialize();
+  host.transcript.add(HandshakeType.certificate_11, certBody);
+  {
+    const f = cert.toFragment();
+    f.message_seq = cert.messageSeq;
+    encFragsList.push(f);
+  }
+
+  // CertificateVerify: peer ClientHello signature_algorithms ∩ local key
+  let serverCvScheme: number;
+  try {
+    serverCvScheme = selectSignatureScheme(
+      host.keyPem,
+      host.peerSignatureSchemes,
+    );
+  } catch (e) {
+    throw new DtlsProtocolError(
+      e instanceof Error ? e.message : String(e),
+      AlertDesc.HandshakeFailure,
+    );
+  }
+  const { algorithm, signature } = signCertificateVerify(
+    host.keyPem,
+    true,
+    host.transcript.bytes,
+    serverCvScheme,
+  );
+  const cv = new CertificateVerify13(algorithm, signature);
+  host.messageSeq += 1;
+  cv.messageSeq = host.messageSeq;
+  const cvBody = cv.serialize();
+  host.transcript.add(HandshakeType.certificate_verify_15, cvBody);
+  {
+    const f = cv.toFragment();
+    f.message_seq = cv.messageSeq;
+    encFragsList.push(f);
+  }
 }

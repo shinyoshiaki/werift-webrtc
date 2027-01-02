@@ -247,6 +247,23 @@ export interface Dtls13Options {
    * `CipherSuiteList`.
    */
   dtls12CipherSuites?: readonly CipherSuites[];
+  /**
+   * CertificateVerify schemes offered to and accepted from the peer. Default
+   * `DEFAULT_SIGNATURE_SCHEMES`. Experimental ML-DSA mode: `[mldsa44]` only,
+   * so a peer signing with ECDSA / RSA fails the handshake.
+   */
+  signatureSchemes?: readonly number[];
+  /**
+   * External PSK (experimental SDP HPKE mode). The handshake is PSK-only
+   * (psk_dhe_ke, no certificates): a peer that does not use this PSK fails.
+   */
+  externalPsk?: ExternalPsk;
+}
+
+/** Internal: external PSK of a DTLS 1.3 connection (RFC 8446 §4.2.11, SHA-256). */
+export interface ExternalPsk {
+  identity: Buffer;
+  key: Buffer;
 }
 export type Role = "client" | "server";
 
