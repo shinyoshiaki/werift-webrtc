@@ -1,13 +1,7 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 import "buffer";
 import { Red } from "werift-rtp";
-import {
-  Counter,
-  firefoxUnsupported,
-  itSkipOnFirefox,
-  peer,
-  sleep,
-} from "../fixture";
+import { firefoxUnsupported, itSkipOnFirefox, peer, sleep } from "../fixture";
 
 describe("mediachannel_red", () => {
   const itRed = itSkipOnFirefox(firefoxUnsupported.encodedStreams);
@@ -20,21 +14,26 @@ describe("mediachannel_red", () => {
     const receiverStreams = (receiver as any).createEncodedStreams();
     const readableStream = receiverStreams.readable;
     const writableStream = receiverStreams.writable;
-    const counter = new Counter(2, done);
-    let count = 1;
+    let fullRedundancyFrames = 0;
+    let finished = false;
     const transformStream = new TransformStream({
       transform: (encodedFrame, controller) => {
+        // Assert: 各 RED パケットは 1〜3 ブロック（冗長 0〜2）で、全ブロックが期待する PT を持つ
+        // 到着順は再送で前のパケットが再来することがあるため、連番のブロック数は前提にしない
         const data = encodedFrame.data;
         const red = Red.deSerialize(Buffer.from(data));
-        expect(red.blocks.length).toBe(count);
-        if (count < 3) {
-          count++;
-        }
+        expect(red.blocks.length).toBeGreaterThanOrEqual(1);
+        expect(red.blocks.length).toBeLessThanOrEqual(3);
         for (const payload of red.blocks) {
           expect(payload.blockPT).toBe(expectPT);
         }
-        if (count === 3) {
-          counter.done();
+        // Act: 冗長 2（3 ブロック）のパケットを 2 つ受け取ったら完了する
+        if (red.blocks.length === 3) {
+          fullRedundancyFrames++;
+          if (fullRedundancyFrames === 2 && !finished) {
+            finished = true;
+            done();
+          }
         }
         controller.enqueue(encodedFrame);
       },
