@@ -31,8 +31,10 @@ import {
   EE_KNOWN_ALLOWED_EXTS,
   HRR_ALLOWED_EXTS,
   KNOWN_EXTENSION_TYPES,
+  PSK_SERVER_HELLO_ALLOWED_EXTS,
   SERVER_HELLO_ALLOWED_EXTS,
 } from "../extensions";
+import { assertServerSelectedPsk } from "../psk";
 
 /**
  * Flight 4 receive (client): ServerHello / HRR, EncryptedExtensions, CertificateRequest.
@@ -94,8 +96,11 @@ export async function onServerHello(
   // Detect HRR by random
   const isHrr = DtlsRandom.bytes32(sh.random).equals(HRR_RANDOM);
 
-  // Extension allowlist (PSK not supported)
-  const allowed = isHrr ? HRR_ALLOWED_EXTS : SERVER_HELLO_ALLOWED_EXTS;
+  const allowed = isHrr
+    ? HRR_ALLOWED_EXTS
+    : this.requiresExternalPsk
+      ? PSK_SERVER_HELLO_ALLOWED_EXTS
+      : SERVER_HELLO_ALLOWED_EXTS;
   for (const ext of sh.extensions) {
     if (!allowed.has(ext.type)) {
       throw new DtlsProtocolError(
@@ -200,6 +205,8 @@ export async function onServerHello(
     );
   }
 
+  if (this.requiresExternalPsk) assertServerSelectedPsk(this, sh.extensions);
+
   const ksExt = sh.extensions.find((e) => e.type === KeyShare.type);
   if (!ksExt) {
     throw new DtlsProtocolError(
@@ -245,7 +252,9 @@ export async function onServerHello(
   const hsSecrets = this.keySchedule.deriveHandshakeSecrets(
     shared,
     this.transcript.bytes,
+    this.requiresExternalPsk ? this.usableExternalPsk().key : undefined,
   );
+  this.dropExternalPsk();
   this.handshakeSecret = hsSecrets.handshakeSecret;
   this.negotiatedGroup = localShare.group;
   // The key exchange is done: drop every ECDHE / ML-KEM private key.

@@ -130,6 +130,40 @@ const pc = new RTCPeerConnection({
 
 - Browsers: Chrome 149+ offers X25519MLKEM768 by default in WebRTC DTLS 1.3, and Firefox lists it. Browser E2E (`e2e/tests/dtls/hybridKeyExchange.test.ts`, `e2e/tests/datachannel/hybridKeyExchange.test.ts`) checks that `"hybrid-preferred"` and `"hybrid-required"` with `[1.3]` negotiate it against Chromium 159 and Chrome 158 with werift as DTLS client and as DTLS server, and against Firefox 159 with werift as DTLS server. With Firefox as DTLS server (werift answers Firefox's offer), `"hybrid-preferred"` ends with X25519 (Firefox 158+ uses the X25519 share the client sent and ranks X25519 first); `"hybrid-required"` gets X25519MLKEM768 there too.
 
+### Post-quantum peer authentication (experimental)
+
+> **Experimental**: the option, the wire format and the certificates may change in any release, which the `experimental` prefix marks. No browser supports these modes, and neither method is adopted by a W3C or IETF working group for WebRTC. Use them only between werift peers, to try them out.
+
+`dtls.experimentalPeerAuthentication` replaces the ECDSA / RSA certificate check. The default (`"classic"`, same as omitting it) is unchanged.
+
+| Value | Peer authentication | When the peer does not support it |
+| --- | --- | --- |
+| `"ml-dsa-44"` | ML-DSA-44 signature, self-signed certificate, `a=fingerprint` | The DTLS handshake fails |
+| `"ml-dsa-44-unsigned"` | The same with a certificate without a signature (RFC 9925), about 2.4 KB smaller | The DTLS handshake fails |
+| `"sdp-hpke-required"` | Key encapsulation in the offer / answer (`a=hpke`), which keys SRTP and a DTLS 1.3 PSK; no certificate | The description is rejected |
+| `"sdp-hpke-preferred"` | The same | Continues with the certificate and `a=fingerprint` |
+
+```ts
+import { DtlsVersion, isMlDsa44Supported, RTCPeerConnection } from "werift";
+
+if (!isMlDsa44Supported()) throw new Error("needs Node.js 24.7+ with OpenSSL 3.5+");
+
+const pc = new RTCPeerConnection({
+  bundlePolicy: "max-bundle", // needed by the sdp-hpke modes
+  dtls: {
+    protocolVersions: [DtlsVersion.V1_3], // DTLS 1.2 would fall back to ECDSA
+    keyExchange: "hybrid-required",
+    experimentalPeerAuthentication: "ml-dsa-44-unsigned",
+  },
+});
+```
+
+- A configuration that could end with ECDSA (DTLS 1.2 in `protocolVersions`, an ECDSA certificate, a runtime without ML-DSA or ML-KEM) throws from the constructor and `setConfiguration()`. Only `"sdp-hpke-preferred"` falls back.
+- `RTCDtlsTransport.generateCertificate("ml-dsa-44")` (or `"ml-dsa-44-unsigned"`) creates a certificate for `certificates`.
+- `warpPeerAuthentication` in the transport stats says how the peer was authenticated: `"mldsa44"`, `"psk"`, `"ecdsa_secp256r1_sha256"` or `"rsa_pss_rsae_sha256"`. It is `undefined` before that and with DTLS 1.2.
+- Every mode trusts the signaling path, as `a=fingerprint` does: whoever can rewrite the offer / answer can impersonate the peer.
+- Measurements, compatibility, limits and the open points of the drafts: [comparison of the methods](https://github.com/shinyoshiaki/werift-webrtc/blob/develop/docs/security/post-quantum-peer-authentication.md).
+
 ## DTLS early application-data limits
 
 Application data that arrives before the peer is authenticated is held, never delivered, until authentication completes: DTLS 1.2 records that overtook the peer's Finished (delivered once it verified), DTLS 1.3 early records, and data waiting for the SDP fingerprint check. `dtls.maxEarlyAppDataRecords` / `dtls.maxEarlyAppDataBytes` set how much each DTLS transport holds (default 256 records / 256 KiB; data over the limit is dropped). Each value must be a positive integer or `EARLY_APP_DATA_UNLIMITED` (`Infinity`, no cap; the 2 s retention still applies). Another value (an explicit `null` included) throws from the constructor and `setConfiguration()`, which leave the configuration unchanged. The limits cannot be changed after a DTLS transport is created; passing the effective values again (an omitted limit is the default) is allowed.

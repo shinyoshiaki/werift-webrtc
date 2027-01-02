@@ -30,6 +30,28 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_DTLS_HYBRID_HANDSHAKE",
       seeds: 200,
     },
+    peerAuthHandshake: {
+      file: "tests/pbt/peerAuthHandshake/peerAuthHandshakeProperty.test.ts",
+      prefix: "WERIFT_DTLS_PEER_AUTH",
+      seeds: 200,
+    },
+    peerAuthRejection: {
+      file: "tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts",
+      prefix: "WERIFT_DTLS_PEER_AUTH_REJECTION",
+      seeds: 400,
+    },
+    peerAuthOptions: {
+      file: "tests/pbt/peerAuthOptions/peerAuthOptionsProperty.test.ts",
+      prefix: "WERIFT_DTLS_PEER_AUTH_OPTIONS",
+    },
+    mlDsa: {
+      file: "tests/pbt/mlDsa/mlDsaProperty.test.ts",
+      prefix: "WERIFT_DTLS_ML_DSA",
+    },
+    hpke: {
+      file: "tests/pbt/hpke/hpkeProperty.test.ts",
+      prefix: "WERIFT_DTLS_HPKE",
+    },
     helloVerifyRequest: {
       file: "tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts",
       prefix: "WERIFT_DTLS_HVR",
@@ -41,6 +63,10 @@ const config: DeepSearchConfig = {
     keyShare: {
       file: "tests/pbt/keyShare/keyShareProperty.test.ts",
       prefix: "WERIFT_DTLS_KEY_SHARE",
+    },
+    preSharedKey: {
+      file: "tests/pbt/preSharedKey/preSharedKeyProperty.test.ts",
+      prefix: "WERIFT_DTLS_PRE_SHARED_KEY",
     },
     recordPacking: {
       file: "tests/pbt/recordPacking/recordPackingProperty.test.ts",

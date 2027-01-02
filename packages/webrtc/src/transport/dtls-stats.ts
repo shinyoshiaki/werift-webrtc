@@ -1,3 +1,4 @@
+import { SignatureScheme13 } from "../../../dtls/src/internal";
 import type { Connection } from "../../../ice/src";
 import { getConnectionSpedRuntime } from "../../../ice/src/internal/sped-bind";
 import {
@@ -59,6 +60,22 @@ function formatTlsGroup(socket?: DtlsSocket) {
   }
 }
 
+/** TLS SignatureScheme name of the peer's DTLS 1.3 CertificateVerify, or "psk". */
+function formatPeerAuthentication(socket?: DtlsSocket) {
+  const authentication = socket?.peerAuthentication;
+  if (authentication?.type === "external-psk") return "psk";
+  switch (authentication?.signatureScheme) {
+    case SignatureScheme13.mldsa44:
+      return "mldsa44";
+    case SignatureScheme13.ecdsa_secp256r1_sha256:
+      return "ecdsa_secp256r1_sha256";
+    case SignatureScheme13.rsa_pss_rsae_sha256:
+      return "rsa_pss_rsae_sha256";
+    default:
+      return;
+  }
+}
+
 function formatSrtpCipher(profile?: number) {
   switch (profile) {
     case 0x0001:
@@ -84,6 +101,8 @@ export interface DtlsTransportStatsSource extends DtlsTransportStats {
   role: DtlsRole;
   iceTransport: RTCIceTransport;
   dtls?: DtlsSocket;
+  /** SRTP protection profile of SDP HPKE keys (not negotiated by DTLS). */
+  hpkeSrtpProfile?: number;
   localCertificate?: RTCCertificate;
   /** Only while connected; see RTCDtlsTransport.currentRemoteCertificate. */
   remoteCertificate?: Buffer;
@@ -137,8 +156,11 @@ export function buildDtlsTransportStats(
     dtlsRole: source.role === "auto" ? undefined : source.role,
     tlsVersion: formatDtlsVersion(dtls),
     dtlsCipher: formatDtlsCipher(dtls),
-    srtpCipher: formatSrtpCipher(dtls?.srtp.srtpProfile),
+    srtpCipher: formatSrtpCipher(
+      source.hpkeSrtpProfile ?? dtls?.srtp.srtpProfile,
+    ),
     warpTlsGroup: formatTlsGroup(dtls),
+    warpPeerAuthentication: formatPeerAuthentication(dtls),
     iceRestarts: iceTransport.iceRestarts,
     warpSpedState: spedDiagnostics?.state ?? "disabled",
     warpCarrier: spedDiagnostics?.carrier ?? "direct",

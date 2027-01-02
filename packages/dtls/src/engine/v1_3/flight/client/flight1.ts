@@ -6,6 +6,10 @@ import { CookieExtension } from "../../../../handshake/extensions/cookie";
 import { EllipticCurves } from "../../../../handshake/extensions/ellipticCurves";
 import { ExtendedMasterSecret } from "../../../../handshake/extensions/extendedMasterSecret";
 import { KeyShare } from "../../../../handshake/extensions/keyShare";
+import {
+  OfferedPsks,
+  pskKeyExchangeModesExtension,
+} from "../../../../handshake/extensions/preSharedKey";
 import { RenegotiationIndication } from "../../../../handshake/extensions/renegotiationIndication";
 import { SignatureAlgorithms } from "../../../../handshake/extensions/signatureAlgorithms";
 import { SupportedVersions } from "../../../../handshake/extensions/supportedVersions";
@@ -20,6 +24,7 @@ import {
   WireVersion,
 } from "../../../../version";
 import type { Dtls13Host } from "../../host";
+import { signPskBinder } from "../psk";
 
 /**
  * Flight 1 / 3: ClientHello (index.ts Figure 3).
@@ -66,6 +71,11 @@ export async function sendClientHello(
   // else retransmit: keep messageSeq
   ch.messageSeq = this.messageSeq;
 
+  if (this.requiresExternalPsk) {
+    // CH2: message_hash(CH1) + HRR are in the transcript; CH1: nothing yet
+    const prior = this.awaitingHrr ? this.transcript.bytes : Buffer.alloc(0);
+    signPskBinder(this, ch, prior);
+  }
   const body = ch.serialize();
   // Track offered extension types for EncryptedExtensions allowlist (client)
   this.clientOfferedExtensionTypes = new Set(ch.extensions.map((e) => e.type));
@@ -129,7 +139,10 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
   ) {
     sigSchemes.push(0x0401); // rsa_pkcs1_sha256 for 1.2 peers only
   }
-  exts.push(SignatureAlgorithms.create(sigSchemes).extension);
+  // A PSK-only ClientHello takes no certificate (RFC 8446 §9.2)
+  if (!this.requiresExternalPsk) {
+    exts.push(SignatureAlgorithms.create(sigSchemes).extension);
+  }
 
   // A dual CH is also the ClientHello a DTLS 1.2-only server answers, so it
   // carries the 1.2 extensions the 1.2 association sends (RFC 8446 §4.1.2
@@ -152,6 +165,13 @@ export function buildClientHelloExtensions(this: Dtls13Host): Extension[] {
       UseSRTP.create(this.options.srtpProfiles, this.clientOfferedSrtpMki)
         .extension,
     );
+  }
+
+  if (this.requiresExternalPsk) {
+    exts.push(pskKeyExchangeModesExtension());
+    // MUST be the last extension (RFC 8446 §4.2.11)
+    const { identity } = this.usableExternalPsk();
+    exts.push(OfferedPsks.forExternalPsk(identity).extension);
   }
 
   return exts;

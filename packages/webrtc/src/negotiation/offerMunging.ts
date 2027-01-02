@@ -81,6 +81,9 @@ export function assertApplicableOfferModification(
   ) {
     throw unsupported("the DTLS fingerprint changed");
   }
+  if (!sameStrings(created.hpke, modified.hpke)) {
+    throw unsupported("the a=hpke lines changed");
+  }
 
   created.media.forEach((createdMedia, index) => {
     const media = modified.media[index];

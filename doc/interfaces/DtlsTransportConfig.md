@@ -22,6 +22,16 @@ PeerConfig.dtls.cipherSuites (DTLS 1.2 cipher suites in preference order).
 
 ***
 
+### experimentalPeerAuthentication?
+
+> `optional` **experimentalPeerAuthentication?**: [`DtlsPeerAuthentication`](../type-aliases/DtlsPeerAuthentication.md)
+
+**`Experimental`**
+
+PeerConfig.dtls.experimentalPeerAuthentication. Default `"classic"`.
+
+***
+
 ### handshakeValidation?
 
 > `optional` **handshakeValidation?**: [`HandshakeValidation`](../enumerations/HandshakeValidation.md)

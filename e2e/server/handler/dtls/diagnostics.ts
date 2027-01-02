@@ -8,6 +8,8 @@ export type WeriftDtlsDiagnostics = {
   dtlsCipher?: string;
   /** Negotiated key exchange group (RTCTransportStats warpTlsGroup). */
   tlsGroup?: string;
+  /** How the peer was authenticated (RTCTransportStats warpPeerAuthentication). */
+  peerAuthentication?: string;
   srtpCipher?: string;
   lastError?: { name: string; message: string; code?: string };
   rtpPacketsReceived: number;
@@ -101,6 +103,7 @@ export async function collectWeriftDtlsDiagnostics(
         tlsVersion?: string;
         dtlsCipher?: string;
         warpTlsGroup?: string;
+        warpPeerAuthentication?: string;
         srtpCipher?: string;
         dtlsState?: string;
         dtlsRole?: string;
@@ -120,6 +123,7 @@ export async function collectWeriftDtlsDiagnostics(
     tlsVersion: transport?.tlsVersion,
     dtlsCipher: transport?.dtlsCipher,
     tlsGroup: transport?.warpTlsGroup,
+    peerAuthentication: transport?.warpPeerAuthentication,
     srtpCipher: transport?.srtpCipher,
     lastError: lastError
       ? {

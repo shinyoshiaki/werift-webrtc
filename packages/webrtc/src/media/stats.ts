@@ -244,6 +244,15 @@ export interface RTCTransportStats extends RTCStats {
    * @see tests/integrate/dtlsHybridKeyExchange.test.ts "a default DTLS 1.2 connection reports its ECDHE curve in warpTlsGroup"
    */
   warpTlsGroup?: string;
+  /**
+   * werift-specific, experimental: how the DTLS 1.3 peer was authenticated:
+   * the signature scheme of its CertificateVerify (`"ecdsa_secp256r1_sha256"`,
+   * `"rsa_pss_rsae_sha256"`, `"mldsa44"`), or `"psk"` with SDP HPKE.
+   * Undefined on DTLS 1.2 and before authentication.
+   * @experimental
+   * @see tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts "a pair connects with the expected authentication, or not at all"
+   */
+  warpPeerAuthentication?: string;
   selectedCandidatePairChanges?: number;
   iceRestarts?: number;
   warpSpedState?: "disabled" | "probing" | "active" | "fallback";
@@ -255,6 +264,7 @@ export interface RTCTransportStats extends RTCStats {
   warpEarlyBufferedBytes?: number;
   warpEarlyDroppedPackets?: number;
   warpEarlyDroppedBytes?: number;
+  /** WARP / SPED: the DTLS server sent data or media before the peer was authenticated. Never set by SDP HPKE. */
   warpEarlyServerSendUsed?: boolean;
   /** WARP `sendBeforeNomination`: data or media left on a valid pair before ICE nomination. */
   warpPreNominationSendUsed?: boolean;

@@ -5,7 +5,12 @@ import {
   isX25519MLKEM768Supported,
   NamedCurveAlgorithm,
 } from "../../../src";
+import {
+  createMlDsa44Certificate,
+  isMlDsa44Supported,
+} from "../../../src/cipher/tls13/mlDsa";
 import { HandshakeType } from "../../../src/handshake/const";
+import { SignatureScheme13 } from "../../../src/handshake/extensions/signatureAlgorithms";
 import { ServerHelloVerifyRequest } from "../../../src/handshake/message/server/helloVerifyRequest";
 import { ContentType } from "../../../src/record/const";
 import { serializePlaintextRecord } from "../../../src/record/v1_3/record";
@@ -440,6 +445,84 @@ describeBssl(
     }, 30_000);
   },
 );
+
+/** ML-DSA-44 certificate for werift and one for BoringSSL. */
+const mlDsaCertificates = (unsigned: boolean) => {
+  const { certPem: cert, keyPem: key } = createMlDsa44Certificate({ unsigned });
+  return {
+    weriftOptions: {
+      cert,
+      key,
+      signatureSchemes: [SignatureScheme13.mldsa44],
+    },
+    bsslCertificate: createMlDsa44Certificate({ unsigned }),
+  };
+};
+
+const describeMlDsa =
+  (hasHarness && isMlDsa44Supported()) || requireHarness
+    ? describe
+    : describe.skip;
+
+describeMlDsa("e2e/boringssl ML-DSA-44 certificates (experimental)", () => {
+  const { mldsa44 } = SignatureScheme13;
+
+  test.each([
+    ["self-signed", false],
+    ["unsigned (RFC 9925)", true],
+  ] as const)(
+    "werift client × BoringSSL server: mutual mldsa44, %s certificates",
+    async (_name, unsigned) => {
+      // Act: 双方が ML-DSA-44 の証明書だけを受け入れて接続する
+      const result = await weriftClientToBsslServer({
+        logName: `mldsa44-werift-client-${unsigned}`,
+        echo: { mlDsa44: true },
+        ...mlDsaCertificates(unsigned),
+      });
+
+      // Assert: 相互認証が成立し、BoringSSL も werift の mldsa44 署名を検証した
+      expect(result.received).toBe("hello-bssl");
+      expect(result.bssl.peerSignatureAlgorithm).toBe(mldsa44);
+      expect(result.weriftPeerSignatureScheme).toBe(mldsa44);
+    },
+    25_000,
+  );
+
+  test.each([
+    ["self-signed", false],
+    ["unsigned (RFC 9925)", true],
+  ] as const)(
+    "BoringSSL client × werift server: mutual mldsa44, %s certificates",
+    async (_name, unsigned) => {
+      // Act: 双方が ML-DSA-44 の証明書を持ち、相互認証で接続する
+      const { weriftOptions, bsslCertificate } = mlDsaCertificates(unsigned);
+      const result = await bsslClientToWeriftServer({
+        logName: `mldsa44-werift-server-${unsigned}`,
+        echo: { mlDsa44: true },
+        bsslCertificate,
+        weriftOptions: { ...weriftOptions, certificateRequest: true },
+      });
+
+      // Assert: データが届き、双方が相手の署名を mldsa44 と報告する
+      expect(result.received).toBe("hello-from-bssl");
+      expect(result.bssl.peerSignatureAlgorithm).toBe(mldsa44);
+      expect(result.weriftPeerSignatureScheme).toBe(mldsa44);
+    },
+    25_000,
+  );
+
+  test("a werift ML-DSA client and a BoringSSL server with an RSA certificate do not connect", async () => {
+    // Act: BoringSSL は RSA の証明書しか持たない
+    const { weriftOptions } = mlDsaCertificates(false);
+    const connecting = weriftClientToBsslServer({
+      logName: "mldsa44-werift-client-rsa-server",
+      weriftOptions,
+    });
+
+    // Assert: 共通の署名方式がなく、BoringSSL が handshake_failure で中断する
+    await expect(connecting).rejects.toThrow(/HandshakeFailure/);
+  }, 25_000);
+});
 
 if (!hasHarness && !requireHarness) {
   test("boringssl harness skipped (build tests/e2e/boringssl/dtls13_echo)", () => {

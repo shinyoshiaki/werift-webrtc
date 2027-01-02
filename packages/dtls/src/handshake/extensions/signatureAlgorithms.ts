@@ -16,6 +16,12 @@ export const SignatureScheme13 = {
   rsa_pss_rsae_sha256: 0x0804,
   ecdsa_secp256r1_sha256: 0x0403,
   ed25519: 0x0807,
+  /**
+   * ML-DSA-44 (draft-ietf-tls-mldsa). Experimental: only offered / accepted
+   * when a connection asks for it, never part of
+   * {@link DEFAULT_SIGNATURE_SCHEMES}.
+   */
+  mldsa44: 0x0904,
 } as const;
 
 export type SignatureScheme13Value =

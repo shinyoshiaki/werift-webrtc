@@ -646,7 +646,8 @@ export async function sendWithBudget(
 
 /**
  * Compute association RTO (RFC 9147 §5.8.2).
- * RTT known → 1.5 × RTT; unknown → 1000ms (400ms when DTLS-SRTP profile).
+ * RTT known → 1.5 × RTT; unknown → 1000ms (400ms when DTLS-SRTP profile, and
+ * with the external PSK of SDP HPKE: a WebRTC transport without use_srtp).
  * Exponential backoff on retransmitCount. ICE/SPED feed RTT via
  * carrier.updateRtt (Epic 2).
  */
@@ -654,9 +655,9 @@ export function computeRetransmitRtoMs(this: Dtls13Host): number {
   return computeDtlsRtoMs({
     rttMs: this.carrier.getRtt(),
     retransmitCount: this.retransmitCount,
-    useSrtpProfile: !!(
-      this.options.srtpProfiles && this.options.srtpProfiles.length > 0
-    ),
+    useSrtpProfile:
+      !!this.options.srtpProfiles?.length ||
+      this.options.externalPsk !== undefined,
   });
 }
 

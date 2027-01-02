@@ -33,6 +33,7 @@ Version-neutral helpers used by both DTLS 1.2 and 1.3:
 | `record-rx.ts`                              | Inbound datagrams, reassembly, allowlist, ACK/alert RX         | all `<--------` arrows  |
 | `flight/dispatch.ts`                        | Expected-type state machine + handshake dispatch               | Flight 1–5 routing      |
 | `flight/client/*.ts` / `flight/server/*.ts` | Per-flight send/receive                                        | Flight 1–5              |
+| `flight/psk.ts`                             | External PSK: binder, selection (experimental)                 | Flight 1–4              |
 | `flight/post-hs.ts`                         | Post-handshake KeyUpdate + NewSessionTicket                    | post-HS                 |
 | `connection.ts`                             | Public API; extends Base once; assigns flight/record functions | application edge        |
 
@@ -49,6 +50,14 @@ flights never call `generateKeyPair` / `prfPreMasterSecret` directly. A
 ServerHello larger than the MTU (hybrid key_share) is sent as several epoch-0
 records (`serverHelloDatagrams` in `flight-tx.ts`, `pendingServerHello` holds
 the datagrams).
+
+Peer authentication is a certificate by default. Two experimental, internal
+options replace it (`DtlsInternalOptions`, DTLS 1.3 only, no fallback):
+`signatureSchemes` (`[mldsa44]`: ML-DSA-44 certificates, `cipher/tls13/mlDsa.ts`)
+limits the CertificateVerify schemes offered and accepted; `externalPsk`
+(psk_dhe_ke, `flight/psk.ts`) drops CertificateRequest / Certificate /
+CertificateVerify, and fails unless the peer proves the same PSK. The engine
+erases its PSK copy once the handshake secret is derived.
 
 Cryptographic readiness is monotonic and split into `writeReady`,
 `peerHandshakeAuthenticated`, and `handshakeComplete`. The first means local

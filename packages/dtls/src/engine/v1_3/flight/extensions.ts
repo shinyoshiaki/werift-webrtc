@@ -1,6 +1,11 @@
 import { CookieExtension } from "../../../handshake/extensions/cookie";
 import { EllipticCurves } from "../../../handshake/extensions/ellipticCurves";
-import { EXT_EARLY_DATA, EXT_PADDING } from "../../../handshake/extensions/ids";
+import {
+  EXT_EARLY_DATA,
+  EXT_PADDING,
+  EXT_PRE_SHARED_KEY,
+  EXT_PSK_KEY_EXCHANGE_MODES,
+} from "../../../handshake/extensions/ids";
 import { KeyShare } from "../../../handshake/extensions/keyShare";
 import { SignatureAlgorithms } from "../../../handshake/extensions/signatureAlgorithms";
 import { SupportedVersions } from "../../../handshake/extensions/supportedVersions";
@@ -13,6 +18,11 @@ export { assertUniqueExtensions } from "../../../handshake/extensions/unique";
 export const SERVER_HELLO_ALLOWED_EXTS: ReadonlySet<number> = new Set([
   SupportedVersions.type,
   KeyShare.type,
+]);
+/** ServerHello (final) allowed extensions when the ClientHello offered a PSK. */
+export const PSK_SERVER_HELLO_ALLOWED_EXTS: ReadonlySet<number> = new Set([
+  ...SERVER_HELLO_ALLOWED_EXTS,
+  EXT_PRE_SHARED_KEY,
 ]);
 /** HelloRetryRequest allowed extensions. */
 export const HRR_ALLOWED_EXTS: ReadonlySet<number> = new Set([
@@ -38,4 +48,6 @@ export const KNOWN_EXTENSION_TYPES: ReadonlySet<number> = new Set([
   CookieExtension.type, // 44
   KeyShare.type, // 51
   EXT_EARLY_DATA, // 42
+  EXT_PRE_SHARED_KEY, // 41
+  EXT_PSK_KEY_EXCHANGE_MODES, // 45
 ]);

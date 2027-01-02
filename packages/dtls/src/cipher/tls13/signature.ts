@@ -3,14 +3,18 @@ import {
   createSign,
   createVerify,
   type KeyObject,
+  sign,
+  verify,
   X509Certificate,
 } from "crypto";
 import { normalizePem } from "../../context/cipher";
+import { SignatureScheme13 } from "../../handshake/extensions/signatureAlgorithms";
 import { buildCertificateVerifyContent } from "../../handshake/message/tls13/certificateVerify";
 import { AlertDesc } from "../../record/const";
 import { DtlsProtocolError } from "../../version";
 import { MAX_PEER_RSA_KEY_BITS, SignatureScheme } from "../const";
 import { hashSha256 } from "./hkdf";
+import { isMlDsa44Key } from "./mlDsa";
 
 /** True if OpenSSL/Node namedCurve is NIST P-256 (secp256r1). */
 export function isSecp256r1Curve(namedCurve: string | undefined): boolean {
@@ -43,6 +47,7 @@ export function schemesForKey(keyPem: string): number[] {
     // Missing curve metadata: assume P-256 (Node often omits for some PEM forms)
     return [SignatureScheme.ecdsa_secp256r1_sha256];
   }
+  if (isMlDsa44Key(key)) return [SignatureScheme13.mldsa44];
   return [];
 }
 
@@ -68,7 +73,7 @@ export function selectSignatureScheme(
 /**
  * Sign TLS 1.3 CertificateVerify content with the local private key.
  * RSA uses rsa_pss_rsae_sha256 only (RFC 8446 forbids rsa_pkcs1_* for CV).
- * EC uses ecdsa_secp256r1_sha256. `preferredScheme` must be in peer intersection.
+ * EC uses ecdsa_secp256r1_sha256, ML-DSA-44 mldsa44. `preferredScheme` must be in peer intersection.
  */
 export function signCertificateVerify(
   keyPem: string,
@@ -128,12 +133,24 @@ export function signCertificateVerify(
     return { algorithm, signature };
   }
 
+  if (isMlDsa44Key(key)) {
+    const algorithm = SignatureScheme13.mldsa44;
+    if (preferredScheme !== undefined && preferredScheme !== algorithm) {
+      throw new Error(
+        `ML-DSA-44 key cannot sign CertificateVerify with scheme 0x${preferredScheme.toString(16)}`,
+      );
+    }
+    // Pure ML-DSA with an empty context: no prehash (draft-ietf-tls-mldsa)
+    return { algorithm, signature: sign(null, content, key) };
+  }
+
   throw new Error(`unsupported key type for CertificateVerify: ${type}`);
 }
 
 /**
  * Verify TLS 1.3 CertificateVerify against peer certificate DER.
- * Accepts only RSA-PSS and ECDSA-P-256 schemes (not rsa_pkcs1_*).
+ * Accepts only RSA-PSS, ECDSA-P-256 and ML-DSA-44 schemes (not rsa_pkcs1_*).
+ * The caller limits `algorithm` to the schemes it offered.
  * RFC 8446: ecdsa_secp256r1_sha256 requires a P-256 public key.
  */
 export function verifyCertificateVerify(
@@ -204,6 +221,15 @@ export function verifyCertificateVerify(
     const verifier = createVerify("sha256");
     verifier.update(content);
     return verifier.verify(key, signature);
+  }
+
+  if (algorithm === SignatureScheme13.mldsa44) {
+    if (!isMlDsa44Key(key)) {
+      throw new Error(
+        "illegal_parameter: mldsa44 CertificateVerify but public key is not ML-DSA-44",
+      );
+    }
+    return verify(null, content, key, signature);
   }
 
   throw new Error(

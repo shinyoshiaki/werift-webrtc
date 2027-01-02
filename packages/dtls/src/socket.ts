@@ -22,7 +22,9 @@ import {
   assertDtls13NamedGroups,
   isHybridNamedGroup,
 } from "./cipher/tls13/keyExchange";
-import { CipherContext } from "./context/cipher";
+import { isMlDsa44Supported } from "./cipher/tls13/mlDsa";
+import { schemesForKey } from "./cipher/tls13/signature";
+import { CipherContext, normalizePem } from "./context/cipher";
 import { DtlsContext } from "./context/dtls";
 import { SrtpContext } from "./context/srtp";
 import { TransportContext } from "./context/transport";
@@ -31,6 +33,7 @@ import type { EarlyDataBufferStats } from "./engine/v1_3/early-data-buffer";
 import {
   type DtlsReadiness,
   EARLY_APP_DATA_RETENTION_MS,
+  type ExternalPsk,
   resolveMaxEarlyAppDataBytes,
   resolveMaxEarlyAppDataRecords,
 } from "./engine/v1_3/types";
@@ -40,6 +43,10 @@ import { EllipticCurves } from "./handshake/extensions/ellipticCurves";
 import { ExtendedMasterSecret } from "./handshake/extensions/extendedMasterSecret";
 import { RenegotiationIndication } from "./handshake/extensions/renegotiationIndication";
 import { Signature } from "./handshake/extensions/signature";
+import {
+  DEFAULT_SIGNATURE_SCHEMES,
+  SignatureScheme13,
+} from "./handshake/extensions/signatureAlgorithms";
 import { UseSRTP } from "./handshake/extensions/useSrtp";
 import type { Alert } from "./handshake/message/alert";
 import type { HandshakeValidation } from "./handshake/validation";
@@ -253,6 +260,7 @@ export class DtlsSocket {
       (this.options as DtlsInternalOptions).isX25519MLKEM768Supported,
     );
     assertDtls12CipherSuitesOption(this.options.cipherSuites);
+    assertPeerAuthenticationOptions(this.options, this.protocolVersions);
     assertVerifyHelloVerifyCookieOption(
       this.options.verifyHelloVerifyCookie,
       this.protocolVersions,
@@ -294,6 +302,22 @@ export class DtlsSocket {
       return this.retiredEngine13NegotiatedGroup;
     }
     return this.cipher.localKeyPair?.curve;
+  }
+
+  /**
+   * @internal How the DTLS 1.3 peer was authenticated: its CertificateVerify
+   * scheme, or the external PSK. Undefined before that, and on DTLS 1.2.
+   */
+  get peerAuthentication():
+    | { type: "certificate"; signatureScheme: number }
+    | { type: "external-psk" }
+    | undefined {
+    const engine = this.engine13;
+    if (!engine?.readiness.peerHandshakeAuthenticated) return undefined;
+    if (engine.pskSelected) return { type: "external-psk" };
+    return engine.peerSignatureScheme === undefined
+      ? undefined
+      : { type: "certificate", signatureScheme: engine.peerSignatureScheme };
   }
 
   /**
@@ -2809,7 +2833,82 @@ export type DtlsInternalOptions = Options & {
    * `namedGroups` validation (default `isX25519MLKEM768Supported`).
    */
   isX25519MLKEM768Supported?: () => boolean;
+  /**
+   * Experimental: the CertificateVerify schemes offered and accepted
+   * (`SignatureScheme13`), DTLS 1.3 only. With `[mldsa44]` an ECDSA / RSA
+   * certificate fails the handshake. A server authenticates its client only
+   * with `certificateRequest`, as with every certificate.
+   * @see tests/pbt/peerAuthHandshake/peerAuthHandshakeProperty.test.ts "connects with the expected authentication, or never with another PSK"
+   */
+  signatureSchemes?: readonly number[];
+  /**
+   * Experimental: DTLS 1.3 external PSK (RFC 8446 §4.2.11) instead of
+   * certificates. The peer must use the same PSK, or the handshake fails.
+   * @see tests/pbt/peerAuthHandshake/peerAuthHandshakeProperty.test.ts "connects with the expected authentication, or never with another PSK"
+   */
+  externalPsk?: ExternalPsk;
 };
+
+/**
+ * Constructor check of the experimental peer authentication options. They
+ * replace the DTLS 1.3 authentication, so DTLS 1.2 (which ignores them and
+ * would authenticate with ECDSA / RSA) must not be selectable.
+ * @see tests/pbt/peerAuthOptions/peerAuthOptionsProperty.test.ts "the constructors throw exactly for options with a defect"
+ */
+function assertPeerAuthenticationOptions(
+  options: DtlsInternalOptions,
+  protocolVersions: readonly DtlsVersion[],
+): void {
+  const { signatureSchemes, externalPsk } = options;
+  if (!signatureSchemes && !externalPsk) return;
+  if (protocolVersions.some((version) => version !== DtlsVersion.V1_3)) {
+    throw new Error(
+      "signatureSchemes / externalPsk need protocolVersions [DtlsVersion.V1_3]: a DTLS 1.2 peer would authenticate with ECDSA / RSA",
+    );
+  }
+  if (externalPsk) {
+    if (signatureSchemes || options.certificateRequest) {
+      throw new Error(
+        "externalPsk cannot be combined with signatureSchemes / certificateRequest: a PSK handshake has no certificates",
+      );
+    }
+    if (externalPsk.key.length < 32) {
+      throw new Error("externalPsk: the key must be at least 32 bytes");
+    }
+    if (externalPsk.identity.length < 1 || externalPsk.identity.length > 256) {
+      throw new Error("externalPsk: the identity must be 1-256 bytes");
+    }
+    return;
+  }
+  const supported: readonly number[] = [
+    ...DEFAULT_SIGNATURE_SCHEMES,
+    SignatureScheme13.mldsa44,
+  ];
+  if (
+    !signatureSchemes!.length ||
+    signatureSchemes!.some((scheme) => !supported.includes(scheme))
+  ) {
+    throw new Error("signatureSchemes: empty or unsupported scheme");
+  }
+  if (
+    signatureSchemes!.includes(SignatureScheme13.mldsa44) &&
+    !isMlDsa44Supported()
+  ) {
+    throw new Error(
+      "signatureSchemes: mldsa44 needs ML-DSA in node:crypto (Node.js 24.7+ with OpenSSL 3.5+)",
+    );
+  }
+  if (
+    options.key &&
+    !schemesForKey(normalizePem(options.key)).some((scheme) =>
+      signatureSchemes!.includes(scheme),
+    )
+  ) {
+    throw new Error(
+      "signatureSchemes: the local certificate key cannot sign with any of them",
+    );
+  }
+}
 
 /**
  * Constructor check of `Options.namedGroups`: a hybrid group needs DTLS 1.3
