@@ -288,23 +288,6 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
     state: DCState,
     { notifyClosing = true }: { notifyClosing?: boolean } = {},
   ) {
-    this.transitionReadyState(state, notifyClosing, false);
-  }
-
-  /**
-   * Opens a channel the peer announced and queues its open event as a task.
-   * @internal
-   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
-   */
-  setReadyStateFromRemote() {
-    this.transitionReadyState("open", true, true);
-  }
-
-  private transitionReadyState(
-    state: DCState,
-    notifyClosing: boolean,
-    queueOpenEvent: boolean,
-  ) {
     if (state !== this.readyState) {
       this.readyState = state;
       const onError = (e: unknown) => log("state listener failed", state, e);
@@ -314,13 +297,7 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
 
       switch (state) {
         case "open":
-          if (queueOpenEvent) {
-            this.queuedOpenEvent = setImmediate(() =>
-              this.flushQueuedOpenEvent(),
-            );
-          } else {
-            this.fireEvent("open", onError);
-          }
+          this.fireEvent("open", onError);
           break;
         case "closed":
           this.fireEvent("close", onError);
@@ -333,6 +310,43 @@ export class RTCDataChannel extends EventTarget implements DataChannelStats {
       }
       log("change state", state);
     }
+  }
+
+  /**
+   * W3C webrtc-pc "announcing a data channel instance": a channel the peer
+   * announced is `open` before `datachannel` fires, but nothing is notified
+   * yet; {@link announceOpenFromRemote} does that after the handlers ran.
+   * @internal
+   * @see tests/datachannel/remoteOpen.test.ts "readyState is open and open has not fired yet in every datachannel notification"
+   */
+  openFromRemote() {
+    if (this.readyState === "connecting") this.readyState = "open";
+  }
+
+  /**
+   * W3C webrtc-pc "announcing a data channel as open", after the `datachannel`
+   * handlers: notifies `stateChange` / `stateChanged`, so listeners the
+   * handlers added receive `"open"`, and queues the open event as a task.
+   * Does nothing for a channel closed in the meantime.
+   * @internal
+   * @see tests/datachannel/remoteOpen.test.ts "stateChange / stateChanged listeners added in the handler receive open once"
+   * @see tests/datachannel/remoteOpen.test.ts "close() in the handler fires neither stateChange(open) nor open (sent before: $messages)"
+   * @see tests/datachannel/acceptance.test.ts "the open event of a channel the peer announced reaches a handler set after awaiting datachannel"
+   */
+  announceOpenFromRemote() {
+    if (!this.isOpen()) return;
+    const onError = (e: unknown) => log("state listener failed", "open", e);
+    this.stateChange.executeIsolated(onError, "open");
+    this.stateChanged.executeIsolated(onError, "open");
+    // Test: tests/datachannel/remoteOpen.test.ts "close() in a stateChange(open) listener: open does not fire"
+    if (!this.isOpen()) return;
+    this.queuedOpenEvent = setImmediate(() => this.flushQueuedOpenEvent());
+    log("change state", "open");
+  }
+
+  /** A call, so that TypeScript does not narrow over the listeners. */
+  private isOpen() {
+    return this.readyState === "open";
   }
 
   private queuedOpenEvent?: ReturnType<typeof setImmediate>;

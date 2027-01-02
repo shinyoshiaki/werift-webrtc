@@ -8,6 +8,7 @@ import {
 } from "../media";
 import { OverconstrainedError } from "../overconstrainedError";
 import {
+  RTCDataChannelEvent,
   type RTCPeerConnectionConfig,
   RTCPeerConnectionIceErrorEvent,
   RTCTrackEvent,
@@ -128,6 +129,7 @@ export function installPolyfill(options: InstallPolyfillOptions): () => void {
     RTCIceTransport,
     RTCDtlsTransport,
     RTCTrackEvent,
+    RTCDataChannelEvent,
     RTCPeerConnectionIceErrorEvent,
     OverconstrainedError,
     RTCError,
