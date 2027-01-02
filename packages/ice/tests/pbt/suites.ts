@@ -69,9 +69,24 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_ICE_DECIDE",
       seeds: 5000,
     },
+    turnTcpFallback: {
+      file: "tests/pbt/turnTcpFallback/turnTcpFallbackProperty.test.ts",
+      prefix: "WERIFT_ICE_TURN_TCP_FALLBACK",
+      seeds: 5000,
+    },
     failoverRules: {
       file: "tests/pbt/failoverRules/failoverRulesProperty.test.ts",
       prefix: "WERIFT_ICE_FAILOVER_RULES",
+      seeds: 5000,
+    },
+    lateRelay: {
+      file: "tests/pbt/lateRelay/lateRelayProperty.test.ts",
+      prefix: "WERIFT_ICE_LATE_RELAY",
+      seeds: 5000,
+    },
+    relayLifetime: {
+      file: "tests/pbt/relayLifetime/relayLifetimeProperty.test.ts",
+      prefix: "WERIFT_ICE_RELAY_LIFETIME",
       seeds: 5000,
     },
     keyCache: {

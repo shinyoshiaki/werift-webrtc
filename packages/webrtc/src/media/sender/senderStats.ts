@@ -63,6 +63,10 @@ export class SenderStatistics {
 
   /** EWMA of the raw RR RTT samples (seconds). */
   private rtt?: number;
+  /** The same EWMA over the samples of the current transport only. */
+  private pathRtt?: number;
+  /** SRs sent before this (monotonic seconds) belong to a previous transport. */
+  private pathStartedAtSec = -Infinity;
   private totalRoundTripTime = 0;
   private roundTripTimeMeasurements = 0;
   private remotePacketsLost?: number;
@@ -127,7 +131,32 @@ export class SenderStatistics {
     } else {
       this.rtt = RTT_ALPHA * this.rtt + (1 - RTT_ALPHA) * rawRttSeconds;
     }
+    const reportSentAtSec =
+      nowMonotonicMs / 1000 - report.dlsr / 65536 - rawRttSeconds;
+    if (reportSentAtSec >= this.pathStartedAtSec) {
+      this.pathRtt =
+        this.pathRtt === undefined
+          ? rawRttSeconds
+          : RTT_ALPHA * this.pathRtt + (1 - RTT_ALPHA) * rawRttSeconds;
+    }
     return rawRttSeconds;
+  }
+
+  /**
+   * Smoothed RTT (ms) of the current transport, undefined until a report
+   * about an SR sent on it arrived.
+   */
+  get pathRoundTripTimeMs(): number | undefined {
+    return this.pathRtt === undefined ? undefined : this.pathRtt * 1000;
+  }
+
+  /**
+   * The sender moved to another transport: {@link pathRoundTripTimeMs} starts
+   * over. The values getStats reports are cumulative and stay.
+   */
+  resetPathRoundTripTime(nowMonotonicMs = performance.now()) {
+    this.pathRtt = undefined;
+    this.pathStartedAtSec = nowMonotonicMs / 1000;
   }
 
   /** Forget the sent SRs (the sender stopped). */

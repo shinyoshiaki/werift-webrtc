@@ -208,7 +208,8 @@ describe("iceTransport", () => {
 
       // Assert: 指定値だけが ICE agent の options に渡る。
       expect(
-        firstIceTransport(configured).connection.options.connectivityCheckTiming,
+        firstIceTransport(configured).connection.options
+          .connectivityCheckTiming,
       ).toEqual(timing);
       expect(
         firstIceTransport(unset).connection.options.connectivityCheckTiming,
@@ -591,6 +592,59 @@ describe("iceTransport", () => {
       } finally {
         await pc.close();
         await turnServer.close();
+      }
+    });
+
+    test("iceTurnTcpFallbackDelayMs reaches the ICE agent, survives new iceServers and applies to later transports without a restart", async () => {
+      // Arrange: 既定の PeerConnection と、値を指定して gathering を終えた PeerConnection
+      const unset = createLocalPeerConnection();
+      const pc = createLocalPeerConnection({ iceTurnTcpFallbackDelayMs: 500 });
+      const servers = (username: string) => [
+        { urls: "turn:127.0.0.1:9", username, credential: "pass" },
+      ];
+      try {
+        unset.createDataChannel("fallback-delay");
+        pc.createDataChannel("fallback-delay");
+        const { ice, connection } = firstIceTransport(pc);
+
+        // Assert: 未指定は undefined のまま ICE agent の既定に任せ、指定した値は getConfiguration() と ICE agent に届く
+        expect(
+          unset.getConfiguration().iceTurnTcpFallbackDelayMs,
+        ).toBeUndefined();
+        expect(
+          firstIceTransport(unset).connection.options.turnTcpFallbackDelayMs,
+        ).toBeUndefined();
+        expect(pc.getConfiguration().iceTurnTcpFallbackDelayMs).toBe(500);
+        expect(connection.options.turnTcpFallbackDelayMs).toBe(500);
+
+        // Act: gathering の前に ICE server を置き換える
+        pc.setConfiguration({ iceServers: servers("next") });
+
+        // Assert: server は替わり、値は残る
+        expect(connection.turnServers[0].username).toBe("next");
+        expect(connection.options.turnTcpFallbackDelayMs).toBe(500);
+        expect(pc.getConfiguration().iceTurnTcpFallbackDelayMs).toBe(500);
+
+        // Act: gathering を終えてから、値だけを変える
+        pc.setConfiguration({ iceServers: [] });
+        await gatherUntilComplete(ice);
+        pc.setConfiguration({ iceTurnTcpFallbackDelayMs: false });
+
+        // Assert: ICE restart は要求せず、今の transport の値は変わらない
+        expect(pc.getConfiguration().iceTurnTcpFallbackDelayMs).toBe(false);
+        expect((pc as any).needRestart).toBe(false);
+        expect(connection.options.turnTcpFallbackDelayMs).toBe(500);
+
+        // Act: 以後の transport を作る
+        const later = (pc as any).secureManager.createTransport();
+
+        // Assert: 新しい値で作られる
+        expect(
+          later.iceTransport.connection.options.turnTcpFallbackDelayMs,
+        ).toBe(false);
+        await later.stop();
+      } finally {
+        await Promise.all([unset.close(), pc.close()]);
       }
     });
 

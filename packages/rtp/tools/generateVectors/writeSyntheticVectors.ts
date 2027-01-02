@@ -21,6 +21,7 @@ import {
   writeH265PayloadHeader,
 } from "../../src";
 import { leb128encode } from "../../src/codec/leb128";
+import { frameVectorSourceDoc } from "./generateFrameVectors";
 
 const OUT_DIR = join(import.meta.dirname, "../../tests/data");
 
@@ -256,7 +257,7 @@ wire payloads from package packetizers with non-repeating PRNG media bodies
 | vector_av1.bin + expected | AV1 size-field OBU fragments |
 | vector_opus.bin + expected | Opus single packet |
 | vector_telephone_event.bin | RFC 4733 start + end events |
-`,
+${frameVectorSourceDoc}`,
   );
 
   console.log("[synthetic] wrote vector_*.bin under tests/data/");

@@ -2895,6 +2895,9 @@ export async function createHeldTurnRestartPeers(restarts: number) {
   const offerer = new RTCPeerConnection({
     iceServers: turn.iceServers,
     iceUseDefaultStunServer: false,
+    // The held UDP allocations run to their end: no early TCP fallback, and
+    // a restart does not cancel them.
+    iceTurnTcpFallbackDelayMs: false,
   });
   const answerer = new RTCPeerConnection({
     iceServers: [],

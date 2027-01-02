@@ -1693,6 +1693,12 @@ a later, better pair reliably replaces the selection on both sides
 modified before `setLocalDescription`; as the controlled side it honours
 the attribute regardless. Defaults to false.
 
+Even when false, a controlling agent that moved off a selected pair that
+stopped working (`iceFailover`) sends NOMINATION next to USE-CANDIDATE
+from then on, so that a peer such as Pion follows it to a lower-priority
+pair. A selection, also the first one after an ICE restart, then takes one
+more round trip.
+
 ##### iceServers
 
 > **iceServers**: `object`[]
@@ -1722,6 +1728,39 @@ Gather passive (listening) TCP host candidates. Defaults to true.
 
 Seconds to wait for a TURN TCP/TLS connection to be established.
 Defaults to 8 when undefined.
+
+##### iceTurnTcpFallbackDelayMs
+
+> **iceTurnTcpFallbackDelayMs**: `number` \| `false` \| `undefined`
+
+werift extension. Milliseconds after the start of a `turn:` (UDP) URL's
+allocation at which its TCP fallback starts while UDP has not completed
+(`IceOptions.turnTcpFallbackDelayMs`). Defaults to 500 when undefined;
+`0`: together with UDP; `false`: only once UDP failed, about 6.4 s where
+UDP is blocked. With `iceNomination: "regular"`, which moves no selection
+while werift is controlling (without negotiated renomination), undefined means `false`.
+A negative or non-finite value, or one above 2147483647, counts as
+`undefined`.
+
+UDP succeeding first gives the server's only relay candidate. When TCP
+succeeds first, its candidate is used at once and UDP goes on: a UDP
+relay that succeeds later comes through `icecandidate` with a higher
+priority and the connection moves to it, unless the controlling peer does
+not replace its selection (`iceNomination: "regular"`, an ICE-lite peer).
+The TURN server then holds two allocations per URL until the connection
+closes or restarts ICE, the TCP one as a failover backup. Gathering
+completes only once UDP succeeded or failed (about 6.4 s where UDP is
+blocked); `setLocalDescription()` with
+`iceGatheringCompletion: "blocking"` does not wait for that. With
+`iceNomination: "regular"` here the first allocation is the only one.
+
+The TURN server may keep the allocation of an attempt cancelled before
+its Allocate response was processed until its lifetime ends. While TCP
+starts early, a UDP URL gets no fallback when the same server and
+credential are also configured with `?transport=tcp`; with `false` (also
+undefined with `iceNomination: "regular"`) it still falls back once UDP
+failed, a second TCP allocation. `setConfiguration()` changes it for the ICE transports
+created afterwards.
 
 ##### iceUdpRecvBufferSize
 
@@ -1874,6 +1913,50 @@ Queue RTP until DTLS is connected and a codec is set. Default true when this obj
 
 Max queued packets when enabled. Oldest packets are dropped. Default 256.
 
+##### retransmissionBudget
+
+> **retransmissionBudget**: `object`
+
+###### retransmissionBudget.bitrateRatio?
+
+> `optional` **bitrateRatio?**: `number`
+
+Limit as a share of the estimator's `availableBitrate`, e.g. 0.2. While
+there is no estimate (0) this value alone does not limit.
+
+###### retransmissionBudget.maxBitrateBps?
+
+> `optional` **maxBitrateBps?**: `number`
+
+Absolute limit (bps), also in effect while there is no estimate. With
+`bitrateRatio`, the smaller limit applies.
+
+###### retransmissionBudget.maxPacketAgeMs?
+
+> `optional` **maxPacketAgeMs?**: `number`
+
+A retransmission is dropped once this many ms passed since its packet was
+first sent, also while it waits in the send queue or for pacing. Alone it
+does not change the send order.
+
+###### retransmissionBudget.priority?
+
+> `optional` **priority?**: `"media"` \| `"retransmission"`
+
+What leaves the paced (GCC) send queue first when a bitrate limit is set;
+without one the queue keeps the arrival order. Estimators without pacing
+(lightweight, disabled) have no queue, so it has no effect there.
+- `"retransmission"` (default): retransmissions, as libwebrtc does for
+  video. Lost packets arrive sooner, so more frames can be decoded in time;
+  new media waits for about the time the pacer needs for the burst of the
+  limit (about 100 ms with `bitrateRatio: 0.2`). While the limit does not
+  apply (`bitrateRatio` alone without an estimate) the queue keeps the
+  arrival order.
+- `"media"`: new media, for the lowest send delay. Retransmissions wait as
+  long as media fills the pacer, and may expire there.
+
+Another value counts as omitted.
+
 ##### retransmissionHistory
 
 > **retransmissionHistory**: `object`
@@ -1907,7 +1990,17 @@ Clamped to 1..32768 (half the 16-bit sequence space).
 
 A packet whose last retransmission was written less than this many ms
 ago, or whose retransmission is still waiting to be written, is not
-retransmitted again for a repeated NACK. Default 0 (always retransmit).
+retransmitted again for a repeated NACK. Default 0 (always retransmit,
+except while one waits in the paced send queue of GCC).
+
+###### retransmissionHistory.minRetransmitIntervalRtt?
+
+> `optional` **minRetransmitIntervalRtt?**: `number`
+
+The same interval as a multiple of the round-trip time, e.g. 1. With a
+measured RTT the longer of the two intervals applies; until the RTT is
+measured (and after a transport change, until it is measured again) only
+`minRetransmitIntervalMs` does. Default 0 (off).
 
 ##### rtcpMuxPolicy
 
@@ -1951,6 +2044,20 @@ new value applies to senders created afterwards
 ###### sctp.mtu
 
 > **mtu**: `number`
+
+##### sendQueue
+
+> **sendQueue**: `object`
+
+###### sendQueue.maxQueueTimeMs?
+
+> `optional` **maxQueueTimeMs?**: `number`
+
+Average time (ms) packets may wait. Nothing is dropped for its age: when
+the pacing rate is too low to keep this, the queue is sent faster, above
+the bandwidth estimate. Shorter means less delay and more bursts. Default
+2000 for video; audio uses the smaller of this and 200. An invalid value
+(NaN, ±Infinity, 0, negative, not a number) counts as omitted.
 
 ##### sped?
 

@@ -13,6 +13,11 @@ export const sharedOptimizeDeps: ViteUserConfig["optimizeDeps"] = {
     "vite-plugin-node-polyfills/shims/buffer",
     "vite-plugin-node-polyfills/shims/global",
     "vite-plugin-node-polyfills/shims/process",
+    // Only tests/** imports it. The other configs (simulations, dtls, sped)
+    // share this package's dependency cache and do not: reusing their cache,
+    // Vite would find it mid-run, reload the page and fail the next test file
+    // ("The iframe ... did not become ready").
+    "werift-rtp",
   ],
 };
 

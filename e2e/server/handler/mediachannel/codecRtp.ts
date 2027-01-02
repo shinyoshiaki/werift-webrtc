@@ -4,6 +4,7 @@
  * Scenarios:
  *   A depacketize — Chrome encode → packages/rtp depacketize
  *   B packetize   — fixture demux → packages/rtp Packetizer → Chrome
+ *                   (packetize_auto: VP9 / AV1 without keyframe options)
  *   C repacketize — Chrome → depacketize → re-packetize → Chrome
  *                   (VP8 / H.264 / Opus / VP9 / AV1)
  *
@@ -312,10 +313,12 @@ class DepacketizeHandler {
 /** Scenario B: fixture → packages/rtp Packetizer → Chrome */
 class PacketizeHandler {
   private readonly codec: CodecRtpName;
+  private readonly passKeyframeInfo: boolean;
 
   private state: HandlerState = { stoppers: [] };
-  constructor(codec: CodecRtpName) {
+  constructor(codec: CodecRtpName, passKeyframeInfo = true) {
     this.codec = codec;
+    this.passKeyframeInfo = passKeyframeInfo;
   }
 
   async exec(type: string, payload: any, accept: AcceptFn) {
@@ -392,6 +395,7 @@ class PacketizeHandler {
         track,
         signal: abort.signal,
         loop: true,
+        passKeyframeInfo: this.passKeyframeInfo,
         onFrameSent: ({ packetCount, rtpTimestamp }) => {
           const live = this.state.livePacketize;
           if (!live) return;
@@ -657,7 +661,11 @@ const codecs: CodecRtpName[] = ["vp8", "h264", "opus", "vp9", "av1"];
 export const codecRtpHandlers: Record<
   string,
   { exec: (type: string, payload: any, accept: AcceptFn) => Promise<void> }
-> = Object.assign({}, ...codecs.map(makeHandlers));
+> = Object.assign({}, ...codecs.map(makeHandlers), {
+  // The packetizer reads the keyframes from the frames itself
+  mediachannel_codec_rtp_packetize_auto_vp9: new PacketizeHandler("vp9", false),
+  mediachannel_codec_rtp_packetize_auto_av1: new PacketizeHandler("av1", false),
+});
 
 export const mediachannel_codec_rtp_depacketize_vp8 =
   codecRtpHandlers.mediachannel_codec_rtp_depacketize_vp8;

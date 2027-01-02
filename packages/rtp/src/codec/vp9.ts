@@ -7,7 +7,9 @@
 // Payload Descriptor first octet (RFC 9628):
 //   I|P|L|F|B|E|V|Z
 // Minimal packetizer subset (legal RFC profile):
-//   I=L=F=V=Z=0, P=0 key / P=1 inter, B=start of frame, E=end of frame.
+//   I=L=F=V=Z=0, P=0 key / P=1 everything else, B=start of frame,
+//   E=end of frame. Key or not comes from the caller, or from the frame's
+//   uncompressed header when the caller does not say (parseVp9FrameHeader).
 // Marker: last RTP packet of the frame.
 
 import { BitWriter, getBit, paddingByte } from "../../../common/src/sansio";
@@ -223,32 +225,156 @@ export class Vp9RtpPayload implements DePacketizerBase {
   }
 }
 
+/**
+ * Kind of a VP9 frame, from its uncompressed header.
+ * - `"key"`: key frame. Decoding can start here.
+ * - `"intra-only"`: uses no reference frame itself, but does not reset the
+ *   decoder: later frames may still refer to pictures before it.
+ * - `"inter"`: predicted from reference frames.
+ * - `"show-existing"`: `show_existing_frame=1`, displays an already decoded
+ *   frame again.
+ */
+export type Vp9FrameType = "key" | "intra-only" | "inter" | "show-existing";
+
+export type Vp9FrameHeader = {
+  profile: 0 | 1 | 2 | 3;
+  frameType: Vp9FrameType;
+};
+
+/** frame_sync_code of the VP9 uncompressed header. */
+const VP9_SYNC_CODE = 0x498342;
+
+/** Read up to 24 bits MSB first; undefined when the frame is too short. */
+function readFrameBits(
+  frame: Uint8Array,
+  bitOffset: number,
+  length: number,
+): number | undefined {
+  if (bitOffset + length > frame.length * 8) {
+    return undefined;
+  }
+  let value = 0;
+  for (let i = bitOffset; i < bitOffset + length; i++) {
+    value = value * 2 + getBit(frame[i >> 3], i & 7);
+  }
+  return value;
+}
+
+/**
+ * Read profile and frame type from a raw VP9 frame (no RTP payload
+ * descriptor). Returns undefined when they cannot be determined (too short,
+ * broken or encrypted data); never throws.
+ *
+ * Only the uncompressed header of the first frame is read, also when `frame`
+ * is a superframe.
+ *
+ * The frame type is not the P bit of the RTP payload descriptor.
+ * {@link Vp9Packetizer} sends P=0 for `"key"` and P=1 for all others,
+ * `"intra-only"` included: receivers take P=0 for a position where decoding
+ * can start.
+ *
+ * SVC: the header does not tell inter-layer prediction (same picture) from
+ * inter-picture prediction, so an upper spatial layer of a key picture passed
+ * on its own is reported as `"inter"`.
+ */
+export function parseVp9FrameHeader(
+  frame: Uint8Array,
+): Vp9FrameHeader | undefined {
+  // frame_marker
+  if (readFrameBits(frame, 0, 2) !== 0b10) {
+    return undefined;
+  }
+  // profile_low_bit comes before profile_high_bit
+  const profile = (getBit(frame[0], 3) * 2 + getBit(frame[0], 2)) as
+    | 0
+    | 1
+    | 2
+    | 3;
+  let offset = 4;
+  if (profile === 3) {
+    // reserved_zero
+    if (getBit(frame[0], offset) !== 0) {
+      return undefined;
+    }
+    offset++;
+  }
+
+  // show_existing_frame, followed by frame_to_show_map_idx (3 bits) or by
+  // frame_type, show_frame and error_resilient_mode (1 bit each)
+  const flags = readFrameBits(frame, offset, 4);
+  if (flags === undefined) {
+    return undefined;
+  }
+  offset += 4;
+  if ((flags & 0b1000) !== 0) {
+    return { profile, frameType: "show-existing" };
+  }
+  const isKey = (flags & 0b0100) === 0;
+  const showFrame = (flags & 0b0010) !== 0;
+  const errorResilientMode = (flags & 0b0001) !== 0;
+
+  if (!isKey) {
+    if (showFrame) {
+      // intra_only is not sent and inferred to be 0
+      return { profile, frameType: "inter" };
+    }
+    const intraOnly = readFrameBits(frame, offset, 1);
+    if (intraOnly === undefined) {
+      return undefined;
+    }
+    offset++;
+    if (intraOnly === 0) {
+      return { profile, frameType: "inter" };
+    }
+    if (!errorResilientMode) {
+      offset += 2; // reset_frame_context
+    }
+  }
+
+  if (readFrameBits(frame, offset, 24) !== VP9_SYNC_CODE) {
+    return undefined;
+  }
+  return { profile, frameType: isKey ? "key" : "intra-only" };
+}
+
 export type Vp9PacketizerOptions = PacketizerBaseOptions & {
   /**
-   * When true, set P=0 (not inter-predicted = keyframe).
-   * When false, set P=1 (inter-predicted / delta). Default false.
-   * Also accept via packetize(..., { isKeyframe }) override.
+   * Default for frames packetized without `frameType` / `isKeyframe`.
+   * true: always P=0 (key). false: always P=1 (delta).
+   * Omitted: P=0 only for frames whose header says key frame
+   * (see {@link parseVp9FrameHeader}), P=1 for all others.
    */
   isKeyframe?: boolean;
 };
 
+/**
+ * P bit of one frame (RFC 9628). Precedence: `frameType`, `isKeyframe`,
+ * {@link Vp9PacketizerOptions.isKeyframe}, then the frame header.
+ * An explicit value wins even when it contradicts the frame header.
+ */
 export type Vp9PacketizeOptions = {
-  /** Override keyframe (P bit). Key → P=0, delta → P=1 (RFC 9628). */
+  /** true → P=0 (key), false → P=1 (delta). undefined counts as omitted. */
   isKeyframe?: boolean;
-  /** Alias for isKeyframe false / true: "key" | "delta". */
+  /** Same as isKeyframe true / false: "key" | "delta". Wins over isKeyframe. */
   frameType?: "key" | "delta";
 };
 
 /**
  * Packetize one VP9 frame with the minimal 1-byte descriptor (RFC 9628).
  * Picture ID / layer / SS extensions are not sent (legal optional subset).
+ *
+ * Without an explicit `frameType` / `isKeyframe` the P bit is taken from the
+ * header of the frame. That is meant for single-layer streams: when spatial
+ * layers are passed one by one, set it explicitly, because the header cannot
+ * tell inter-layer from inter-picture prediction.
  */
 export class Vp9Packetizer extends PacketizerBase<Vp9PacketizeOptions, Buffer> {
-  private readonly defaultIsKeyframe: boolean;
+  /** undefined: decide from the frame header. */
+  private readonly defaultIsKeyframe: boolean | undefined;
 
   constructor(options: Vp9PacketizerOptions = {}) {
     super(options);
-    this.defaultIsKeyframe = options.isKeyframe ?? false;
+    this.defaultIsKeyframe = options.isKeyframe;
   }
 
   packetize(
@@ -266,12 +392,14 @@ export class Vp9Packetizer extends PacketizerBase<Vp9PacketizeOptions, Buffer> {
       );
     }
 
-    let isKeyframe = this.defaultIsKeyframe;
+    let isKeyframe = options.isKeyframe ?? this.defaultIsKeyframe;
     if (options.frameType === "key") isKeyframe = true;
     else if (options.frameType === "delta") isKeyframe = false;
-    else if (options.isKeyframe !== undefined) isKeyframe = options.isKeyframe;
+    if (isKeyframe === undefined) {
+      isKeyframe = parseVp9FrameHeader(data)?.frameType === "key";
+    }
 
-    // P=1 when inter-predicted (delta), P=0 for key (RFC 9628)
+    // P=0 for key, P=1 for everything else (RFC 9628)
     const pBit = isKeyframe ? 0 : 1;
 
     const packets: RtpPacket[] = [];

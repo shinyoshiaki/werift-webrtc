@@ -55,6 +55,8 @@ Bridged from the active [BandwidthEstimator](../interfaces/BandwidthEstimator.md
 [setBandwidthEstimator](#setbandwidthestimator) without re-subscribing.
 
 Prefer this over `senderBWE.onAvailableBitrate` for application adaptation.
+It is the capacity of the path (e.g. to choose a simulcast layer); set the
+bitrate of an encoder from [onTargetBitrate](#ontargetbitrate).
 
 ***
 
@@ -105,6 +107,38 @@ Probe cluster configs (target bps / min packets). Bridged from the active
 ### onRtcp
 
 > `readonly` **onRtcp**: [`Event`](Event.md)\<\[[`RtcpPacket`](../type-aliases/RtcpPacket.md)\]\>
+
+***
+
+### onSendQueueOverflow
+
+> `readonly` **onSendQueueOverflow**: [`Event`](Event.md)\<\[[`SendQueueOverflow`](../type-aliases/SendQueueOverflow.md)\]\>
+
+Werift extension: the paced (GCC) send queue reached its memory guard and
+everything waiting was dropped (writing stalled, or far more is sent than
+the path carries). Lower the bitrate and send a key frame: the dropped
+packets cannot be retransmitted. A throwing listener is logged.
+
+#### See
+
+tests/media/sendQueue.test.ts
+
+***
+
+### onTargetBitrate
+
+> `readonly` **onTargetBitrate**: [`Event`](Event.md)\<\[`number`\]\>
+
+Werift extension: the bitrate (**bps**, change-only) an encoder should
+produce now. It equals the estimate ([onAvailableBitrate](#onavailablebitrate)) unless
+packets pile up in the paced (GCC) send queue: when the queue needs more
+than 300 ms, the target falls at once, to as low as half of the estimate,
+before the sender has to exceed the estimate to keep the delay bounded.
+Not fired while there is no estimate. A throwing listener is logged.
+
+#### See
+
+tests/media/sendQueue.test.ts
 
 ***
 
@@ -319,6 +353,20 @@ Prefer `sender.senderBWE as LightweightBandwidthEstimator` (or
 
 ***
 
+### targetBitrate
+
+#### Get Signature
+
+> **get** **targetBitrate**(): `number`
+
+Werift extension: the last value of [onTargetBitrate](#ontargetbitrate); 0 without an estimate or after stop.
+
+##### Returns
+
+`number`
+
+***
+
 ### transport
 
 #### Get Signature
@@ -401,6 +449,18 @@ new object on every call.
 
 ***
 
+### getRetransmissionBudgetStats()
+
+> **getRetransmissionBudgetStats**(): [`RetransmissionBudgetStats`](../type-aliases/RetransmissionBudgetStats.md)
+
+Werift extension: counters and current limit of the retransmission budget.
+
+#### Returns
+
+[`RetransmissionBudgetStats`](../type-aliases/RetransmissionBudgetStats.md)
+
+***
+
 ### getRetransmissionHistoryStats()
 
 > **getRetransmissionHistoryStats**(): [`RetransmissionHistoryStats`](../type-aliases/RetransmissionHistoryStats.md)
@@ -410,6 +470,18 @@ Werift extension: counters of the NACK retransmission history.
 #### Returns
 
 [`RetransmissionHistoryStats`](../type-aliases/RetransmissionHistoryStats.md)
+
+***
+
+### getSendQueueStats()
+
+> **getSendQueueStats**(): [`SendQueueStats`](../type-aliases/SendQueueStats.md)
+
+Werift extension: state and counters of the paced (GCC) send queue.
+
+#### Returns
+
+[`SendQueueStats`](../type-aliases/SendQueueStats.md)
 
 ***
 

@@ -803,8 +803,8 @@ describe("media/sender bandwidth estimator", () => {
       expect(sendSpy).not.toHaveBeenCalled();
     });
 
-    test("outgoing FIFO 超過時は古い video を落とす", async () => {
-      // Arrange: DTLS を遅くし、キュー上限を超える
+    test("outgoing FIFO に 60 個待っても video を捨てない", async () => {
+      // Arrange: DTLS を遅くし、以前の個数上限 (48) を超えて待たせる
       const gcc = new GccBandwidthEstimator(100_000);
       const { sender, dtls } = await prepareConnectedSender(gcc);
       settleGccProbe(gcc);
@@ -823,11 +823,14 @@ describe("media/sender bandwidth estimator", () => {
       release();
       await Promise.all(pending);
 
-      // Assert: 上限 48 + 実行中 1 を超えて送らない
-      const writes = (dtls.sendRtp as ReturnType<typeof vi.fn>).mock.calls
-        .length;
-      expect(writes).toBeLessThanOrEqual(49);
-      expect(writes).toBeGreaterThan(1);
+      // Assert: 61 個すべてを順番どおりに送る
+      const sent = (dtls.sendRtp as ReturnType<typeof vi.fn>).mock.calls
+        .map(([, header]) => header as RtpHeader)
+        .filter(({ ssrc }) => ssrc === sender.ssrc);
+      expect(sent.map(({ timestamp }) => timestamp)).toEqual(
+        sent.map((_, i) => sent[0].timestamp + i * 1000),
+      );
+      expect(sent).toHaveLength(61);
     });
 
     test("probe padding は待ち media に譲る", async () => {

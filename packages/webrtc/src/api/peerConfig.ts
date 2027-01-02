@@ -43,8 +43,10 @@ import {
   type RtpHeaderExtensionMode,
 } from "../media/rtpHeaderExtensionMode";
 import type {
+  RetransmissionBudgetOptions,
   RetransmissionHistoryOptions,
   RTCRtpSenderOptions,
+  SendQueueOptions,
 } from "../media/rtpSender";
 import type { BandwidthEstimatorOption } from "../media/sender/createBandwidthEstimator";
 import type { BundlePolicy } from "../sdp";
@@ -279,6 +281,37 @@ export interface PeerConfig {
    */
   iceTurnConnectTimeout: number | undefined;
   /**
+   * werift extension. Milliseconds after the start of a `turn:` (UDP) URL's
+   * allocation at which its TCP fallback starts while UDP has not completed
+   * (`IceOptions.turnTcpFallbackDelayMs`). Defaults to 500 when undefined;
+   * `0`: together with UDP; `false`: only once UDP failed, about 6.4 s where
+   * UDP is blocked. With `iceNomination: "regular"`, which moves no selection
+   * while werift is controlling (without negotiated renomination), undefined means `false`.
+   * A negative or non-finite value, or one above 2147483647, counts as
+   * `undefined`.
+   *
+   * UDP succeeding first gives the server's only relay candidate. When TCP
+   * succeeds first, its candidate is used at once and UDP goes on: a UDP
+   * relay that succeeds later comes through `icecandidate` with a higher
+   * priority and the connection moves to it, unless the controlling peer does
+   * not replace its selection (`iceNomination: "regular"`, an ICE-lite peer).
+   * The TURN server then holds two allocations per URL until the connection
+   * closes or restarts ICE, the TCP one as a failover backup. Gathering
+   * completes only once UDP succeeded or failed (about 6.4 s where UDP is
+   * blocked); `setLocalDescription()` with
+   * `iceGatheringCompletion: "blocking"` does not wait for that. With
+   * `iceNomination: "regular"` here the first allocation is the only one.
+   *
+   * The TURN server may keep the allocation of an attempt cancelled before
+   * its Allocate response was processed until its lifetime ends. While TCP
+   * starts early, a UDP URL gets no fallback when the same server and
+   * credential are also configured with `?transport=tcp`; with `false` (also
+   * undefined with `iceNomination: "regular"`) it still falls back once UDP
+   * failed, a second TCP allocation. `setConfiguration()` changes it for the ICE transports
+   * created afterwards.
+   */
+  iceTurnTcpFallbackDelayMs: number | false | undefined;
+  /**
    * Whether `setLocalDescription()` waits for ICE candidate gathering. A
    * compatibility option: `compatibility: "standard"` (and so
    * `werift/polyfill`) sets `"standard"` unless it is given;
@@ -361,6 +394,12 @@ export interface PeerConfig {
    * (`IceOptions.renomination`). Chrome advertises it only when its SDP is
    * modified before `setLocalDescription`; as the controlled side it honours
    * the attribute regardless. Defaults to false.
+   *
+   * Even when false, a controlling agent that moved off a selected pair that
+   * stopped working (`iceFailover`) sends NOMINATION next to USE-CANDIDATE
+   * from then on, so that a peer such as Pion follows it to a lower-priority
+   * pair. A selection, also the first one after an ICE restart, then takes one
+   * more round trip.
    */
   iceRenomination: boolean;
   /**
@@ -653,6 +692,23 @@ export interface PeerConfig {
   retransmissionHistory: NonNullable<
     RTCRtpSenderOptions["retransmissionHistory"]
   >;
+  /**
+   * Bitrate and age limits of each new sender's NACK retransmissions (werift
+   * extension, {@link RetransmissionBudgetOptions}). Default `{}`: no limit.
+   * The limit is per sender, not per transport. `setConfiguration()` may
+   * change it; the new value applies to senders created afterwards.
+   * @see tests/media/retransmissionBudget.test.ts
+   */
+  retransmissionBudget: NonNullable<
+    RTCRtpSenderOptions["retransmissionBudget"]
+  >;
+  /**
+   * Limits of each new sender's paced (GCC) send queue (werift extension,
+   * {@link SendQueueOptions}). Default `{}`. `setConfiguration()` may change
+   * it; the new value applies to senders created afterwards.
+   * @see tests/media/sendQueue.test.ts
+   */
+  sendQueue: NonNullable<RTCRtpSenderOptions["sendQueue"]>;
   /**
    * How each new sender sends the header extensions of packets given to
    * `sendRtp()` or received on its track (werift extension,
@@ -1079,6 +1135,7 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     iceTcpPassive: true,
     iceStunGatherTimeout: undefined,
     iceTurnConnectTimeout: undefined,
+    iceTurnTcpFallbackDelayMs: undefined,
     iceGatheringCompletion: "blocking",
     iceIncomingCheckTimeout: undefined,
     iceConnectivityCheckTiming: undefined,
@@ -1118,6 +1175,8 @@ export function generateDefaultPeerConfig(): Required<PeerConfig> {
     sctp: { mtu: DEFAULT_SCTP_MTU },
     pendingRtp: false,
     retransmissionHistory: {},
+    retransmissionBudget: {},
+    sendQueue: {},
     rtpHeaderExtensionMode: "standard",
     mLineReuse: "standard",
     transceiverPairing: "byKind",
@@ -1147,6 +1206,18 @@ function normalizePeerConfiguration(
       input.retransmissionHistory == undefined
         ? {}
         : { ...input.retransmissionHistory };
+  }
+
+  if ("sendQueue" in input) {
+    normalizedConfig.sendQueue =
+      input.sendQueue == undefined ? {} : { ...input.sendQueue };
+  }
+
+  if ("retransmissionBudget" in input) {
+    normalizedConfig.retransmissionBudget =
+      input.retransmissionBudget == undefined
+        ? {}
+        : { ...input.retransmissionBudget };
   }
 
   if (input.bundlePolicy === "balanced") {
@@ -1286,6 +1357,8 @@ export function clonePeerConfiguration(config: PeerConfig) {
         ? { ...config.pendingRtp }
         : config.pendingRtp,
     retransmissionHistory: { ...config.retransmissionHistory },
+    retransmissionBudget: { ...config.retransmissionBudget },
+    sendQueue: { ...config.sendQueue },
   };
 }
 

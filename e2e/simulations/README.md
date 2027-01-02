@@ -45,6 +45,7 @@ npm run chrome:sim
 | ---------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `../packages/webrtc/simulations/helpers/bottleneckLink.ts` | 帯域上限・遅延・キュー溢れロス（werift 側。package の peer 間 sim と共有） |
 | `server/simulations/gccTwccChrome.ts`                      | protoo ハンドラ（GCC + TWCC + 合成 RTP）                                   |
+| `server/simulations/retransmissionBudgetChrome.ts`         | protoo ハンドラ（NACK + RTX。再送予算の有無を同時に測る）                  |
 | `simulations/tests/*.sim.test.ts`                          | Chrome ブラウザ側シナリオ                                                  |
 | `simulations/run-sim.js`                                   | サーバ + vitest 起動（`PLAYWRIGHT_BROWSERS_PATH` 引き継ぎ）                |
 | `ensure-browser.js`                                        | 共有: ローカルキャッシュ path 解決 + install                               |
@@ -59,7 +60,7 @@ npm run chrome:sim
 
 ### 補足
 
-- 本 sim では **NACK を交渉しない**（輻輳期の損失に対する Chrome NACK/RTX 再送嵐が、適応後のドロップ緩和検証を隠すため）。
+- `gccTwccChrome` では **NACK を交渉しない**（輻輳期の損失に対する Chrome NACK/RTX 再送嵐が、適応後のドロップ緩和検証を隠すため）。
 - 適応計測は probe abort / キュー排水の settle 後に開始する（`markAdaptStart`）。
 - ブラウザは `npm run install:browsers`（= `ensure-browser.js`）で `e2e/.playwright-browsers/` に取得する（git 管理外）。`test:sim` / `chrome:sim` / `ci` はこの path を共有する。
 
@@ -82,8 +83,8 @@ npm run test:sim:netns
 
 | パス                          | 内容                                                                                                                                               |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `netns/run-netns-sim.js`      | ホスト側ランナー。イメージを作り、特権コンテナで `in-container.sh`（または引数のスクリプト）を実行する                                                                      |
-| `netns/Dockerfile`            | 公式 Playwright イメージ + `iproute2` / `iptables` + Node 24                                                                                                    |
+| `netns/run-netns-sim.js`      | ホスト側ランナー。イメージを作り、特権コンテナで `in-container.sh`（または引数のスクリプト）を実行する                                             |
+| `netns/Dockerfile`            | 公式 Playwright イメージ + `iproute2` / `iptables` + Node 24                                                                                       |
 | `netns/in-container.sh`       | `chrome` namespace と veth（`vw` ⇔ `vc`）を作り、`vw` の送信に `netem`（遅延）+ `tbf`（帯域・キュー）を掛けて、シナリオを `node --test` で実行する |
 | `netns/chrome-in-netns.sh`    | Playwright の Chromium を `chrome` namespace で起動するラッパー                                                                                    |
 | `netns/netnsSession.ts`       | 共通の準備（`tc` の変更、werift sendonly + GCC ⇔ Chrome recvonly の接続、合成 VP8 の送信と 1 秒ごとの計測）                                        |
@@ -114,23 +115,23 @@ npm run test:sim:netns:ice
 
 werift と相手（既定は werift と Chromium）を別々の network namespace に置き、DataChannel の往復で成否を判定します。NAT は port-restricted（こちらから送った相手の返事だけを通す）です。「除外 NIC」は、werift が候補を集めない `veth*` の NIC です。
 
-| シナリオ                                      | 確かめること                                                                                                          |
-| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| NAT 配下、NIC 1 枚                            | 基本の構成で接続する                                                                                                  |
-| 3 ポート / 6 ポートに 3 transport             | 追加の STUN ソケットで範囲を使い切らない                                                                              |
-| 外への経路が除外 NIC だけ                     | wildcard ソケットを開いて接続する                                                                                     |
-| 除外 NIC へ経路が移って ICE restart           | 同上                                                                                                                  |
-| 経路の分割（相手への経路だけ除外 NIC）        | 相手の候補を見て wildcard ソケットを開く。offer 側で相手が NAT 配下のときだけは、`"always"` でなければ接続**しない** |
-| 経路の分割で失敗した後に ICE restart          | 開いたままのソケットの候補を通知し、相手が NAT 配下でも接続する                                                       |
-| 除外 NIC の出口が別の NAT（VPN など）         | STUN で得た住所と相手から見える住所が違うので、ポリシーによらず接続**しない**                                         |
-| 同上で TURN を使う                            | `eth0` 側の TURN サーバーを経由して接続する                                                                           |
-| 経路の分割で 6 ポートに 3 transport           | 後から開くソケットを含めて範囲に収まる                                                                                |
+| シナリオ                               | 確かめること                                                                                                         |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| NAT 配下、NIC 1 枚                     | 基本の構成で接続する                                                                                                 |
+| 3 ポート / 6 ポートに 3 transport      | 追加の STUN ソケットで範囲を使い切らない                                                                             |
+| 外への経路が除外 NIC だけ              | wildcard ソケットを開いて接続する                                                                                    |
+| 除外 NIC へ経路が移って ICE restart    | 同上                                                                                                                 |
+| 経路の分割（相手への経路だけ除外 NIC） | 相手の候補を見て wildcard ソケットを開く。offer 側で相手が NAT 配下のときだけは、`"always"` でなければ接続**しない** |
+| 経路の分割で失敗した後に ICE restart   | 開いたままのソケットの候補を通知し、相手が NAT 配下でも接続する                                                      |
+| 除外 NIC の出口が別の NAT（VPN など）  | STUN で得た住所と相手から見える住所が違うので、ポリシーによらず接続**しない**                                        |
+| 同上で TURN を使う                     | `eth0` 側の TURN サーバーを経由して接続する                                                                          |
+| 経路の分割で 6 ポートに 3 transport    | 後から開くソケットを含めて範囲に収まる                                                                               |
 
 結果は `[ice-paths] シナリオ | 相手 | 成功数/試行数` の行に出ます。環境変数（別の版の werift、ポリシー、ポート範囲なし、相手、絞り込み、繰り返し回数）は `icePaths.sim.ts` の先頭にあります。`ICE_PATHS_POLICY=always` では、3 ポートに 3 transport のシナリオは失敗します。
 
-| パス                        | 内容                                                                  |
-| --------------------------- | --------------------------------------------------------------------- |
-| `netns/in-container-ice.sh` | コンテナ内でシナリオを `node --test` で実行する                       |
+| パス                        | 内容                                                                          |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `netns/in-container-ice.sh` | コンテナ内でシナリオを `node --test` で実行する                               |
 | `netns/icePathsNet.ts`      | 共通の準備（namespace、NAT、経路、STUN / TURN サーバー、peer プロセスの起動） |
-| `netns/icePathsPeer.ts`     | werift / Chromium の peer プロセス                                    |
-| `netns/icePaths.sim.ts`     | シナリオ                                                              |
+| `netns/icePathsPeer.ts`     | werift / Chromium の peer プロセス                                            |
+| `netns/icePaths.sim.ts`     | シナリオ                                                                      |

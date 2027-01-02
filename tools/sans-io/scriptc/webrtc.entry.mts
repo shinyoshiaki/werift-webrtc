@@ -103,8 +103,10 @@ import {
 } from "../../../packages/webrtc/src/media/sender/estimators/gcc/rttBasedBackoff.ts";
 import { TrendlineEstimator } from "../../../packages/webrtc/src/media/sender/estimators/gcc/trendlineEstimator.ts";
 import { TwccFeedbackAdapter } from "../../../packages/webrtc/src/media/sender/estimators/twccFeedbackAdapter.ts";
+import { RetransmissionBudget } from "../../../packages/webrtc/src/media/sender/retransmissionBudget.ts";
 import { RetransmissionHistory } from "../../../packages/webrtc/src/media/sender/retransmissionHistory.ts";
 import { SenderReportHistory } from "../../../packages/webrtc/src/media/sender/senderReportHistory.ts";
+import { SendQueueTarget } from "../../../packages/webrtc/src/media/sender/sendQueueTarget.ts";
 import { WrittenRtpTimeline } from "../../../packages/webrtc/src/media/sender/writtenTimeline.ts";
 import {
   constraintFitnessDistance,
@@ -352,6 +354,40 @@ export function twccFeedbackAdapterSends(
   });
   adapter.prune(nowMs + 1);
   return extSeq + adapter.size;
+}
+
+export function retransmissionBudgetAllows(
+  bytes: number,
+  estimateBps: number,
+  nowMs: number,
+): number {
+  const budget = new RetransmissionBudget({
+    bitrateRatio: 0.2,
+    maxBitrateBps: 1_000_000,
+    maxPacketAgeMs: 500,
+    priority: "media",
+  });
+  if (budget.firstInQueue(estimateBps) !== "media") return 0;
+  const reservation = budget.reserve(bytes, estimateBps, nowMs);
+  budget.update(estimateBps / 2, nowMs);
+  if (reservation) {
+    budget.startWrite(reservation);
+    budget.settle(reservation, false, nowMs + 1);
+    budget.recordDiscarded();
+  }
+  if (budget.isExpired(0, nowMs)) budget.recordExpired();
+  const stats = budget.getStats(estimateBps);
+  return stats.allowedPackets + (stats.limitBps ?? 0);
+}
+
+export function sendQueueTargetBps(
+  estimateBps: number,
+  queuedBytes: number,
+): number {
+  const target = new SendQueueTarget();
+  return target.update(estimateBps, queuedBytes, estimateBps * 1.1, 0)
+    ? target.bitrateBps
+    : 0;
 }
 
 export function retransmissionHistoryHit(seq: number, nowMs: number): number {

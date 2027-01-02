@@ -84,13 +84,24 @@ import {
 } from "./sender/bandwidthEstimator";
 import { EstimatorBinding } from "./sender/estimatorBinding";
 import { MediaSourceRegistry } from "./sender/mediaSourceRegistry";
-import { type OutgoingMeta, OutgoingQueue } from "./sender/outgoingQueue";
+import {
+  type OutgoingMeta,
+  OutgoingQueue,
+  type SendQueueOptions,
+  type SendQueueOverflow,
+  type SendQueueStats,
+} from "./sender/outgoingQueue";
 import { PaddingInjector } from "./sender/padding";
 import {
   type PendingRtpOptions,
   PendingRtpQueue,
   resolvePendingRtpOptions,
 } from "./sender/pendingRtp";
+import {
+  RetransmissionBudget,
+  type RetransmissionBudgetOptions,
+  type RetransmissionBudgetStats,
+} from "./sender/retransmissionBudget";
 import {
   RetransmissionHistory,
   type RetransmissionHistoryOptions,
@@ -103,6 +114,7 @@ import {
 } from "./sender/senderBWE";
 import { SenderStatistics, senderStatsIds } from "./sender/senderStats";
 import { MediaPacer, waitForProbeSendTime } from "./sender/sendPacer";
+import { SendQueueTarget } from "./sender/sendQueueTarget";
 import { WrittenRtpTimeline } from "./sender/writtenTimeline";
 import {
   buildStatsReport,
@@ -117,7 +129,16 @@ import {
   type MediaStreamTrack,
 } from "./track";
 
+export type {
+  SendQueueOptions,
+  SendQueueOverflow,
+  SendQueueStats,
+} from "./sender/outgoingQueue";
 export type { PendingRtpOptions } from "./sender/pendingRtp";
+export type {
+  RetransmissionBudgetOptions,
+  RetransmissionBudgetStats,
+} from "./sender/retransmissionBudget";
 export type {
   RetransmissionHistoryOptions,
   RetransmissionHistoryStats,
@@ -164,6 +185,14 @@ type SendRtpInternalOptions = {
    * history under; dropped when a negotiation changed it meanwhile.
    */
   sendFormatEpoch?: number;
+  /**
+   * Retransmission only: true once it must not be sent (too old, or its
+   * budget was revoked). Checked when it leaves the queue, while it waits
+   * for pacing and before the write.
+   */
+  isCancelled?: () => boolean;
+  /** Called after the last check, right before the DTLS write. */
+  onWriteStart?: () => void;
 };
 
 /** One packet on its way through the send path. */
@@ -204,6 +233,17 @@ export type RTCRtpSenderOptions = {
    */
   retransmissionHistory?: RetransmissionHistoryOptions;
   /**
+   * Bitrate and age limits of NACK retransmissions (werift extension).
+   * Default: no limit, retransmissions and media are sent in order.
+   * @see tests/media/retransmissionBudget.test.ts
+   */
+  retransmissionBudget?: RetransmissionBudgetOptions;
+  /**
+   * Limits of the paced (GCC) send queue (werift extension).
+   * @see tests/media/sendQueue.test.ts
+   */
+  sendQueue?: SendQueueOptions;
+  /**
    * How the header extensions of given packets are sent. Default
    * `"standard"`. See {@link RtpHeaderExtensionMode}.
    * @see tests/media/rtpSender.test.ts "passthrough モードでは extmap-allow-mixed 未交渉でも one-byte に収まらない転送要素を残し、そのパケットだけ two-byte にする"
@@ -217,15 +257,25 @@ export type RTCRtpSenderOptions = {
   mediaSources?: MediaSourceRegistry;
 };
 
+/** A retransmission from its NACK until it is handed to the transport. */
+type WaitingRetransmission = {
+  /** True once it must not be written: finished, expired or revoked. */
+  isCancelled: () => boolean;
+  /** Settle it once: count why it was not written and return its budget. */
+  finish: () => void;
+};
+
 // RTCRtpSender sends one media stream: negotiation parameters, track binding,
 // the RTP send path, RTCP feedback and stats. Parts with their own state live
 // in ./sender/ (internal, not exported):
 //
 // - estimatorBinding.ts: the bandwidth estimator, its generation and process timer
 // - outgoingQueue.ts / sendPacer.ts: the GCC send FIFO and pacing
+// - sendQueueTarget.ts: encoder bitrate from the estimate and the send FIFO
 // - padding.ts: probe / loss padding drain on the RTX stream
 // - pendingRtp.ts: RTP held until DTLS connects
 // - retransmissionHistory.ts: sent media packets kept for NACK
+// - retransmissionBudget.ts: bitrate / age limits of retransmissions
 // - mediaSourceRegistry.ts: media-source stats IDs, shared by a connection's senders
 // - senderStats.ts: counters, reception reports, Sender Reports, stats
 // - rtpWire.ts: send FIFO size estimate and the DTLS write
@@ -283,8 +333,35 @@ export class RTCRtpSender {
    * {@link setBandwidthEstimator} without re-subscribing.
    *
    * Prefer this over `senderBWE.onAvailableBitrate` for application adaptation.
+   * It is the capacity of the path (e.g. to choose a simulcast layer); set the
+   * bitrate of an encoder from {@link onTargetBitrate}.
    */
   readonly onAvailableBitrate = new Event<[number]>();
+
+  /**
+   * Werift extension: the bitrate (**bps**, change-only) an encoder should
+   * produce now. It equals the estimate ({@link onAvailableBitrate}) unless
+   * packets pile up in the paced (GCC) send queue: when the queue needs more
+   * than 300 ms, the target falls at once, to as low as half of the estimate,
+   * before the sender has to exceed the estimate to keep the delay bounded.
+   * Not fired while there is no estimate. A throwing listener is logged.
+   * @see tests/media/sendQueue.test.ts
+   */
+  readonly onTargetBitrate = new Event<[number]>({
+    onListenerError: (error) => log("onTargetBitrate listener failed", error),
+  });
+
+  /**
+   * Werift extension: the paced (GCC) send queue reached its memory guard and
+   * everything waiting was dropped (writing stalled, or far more is sent than
+   * the path carries). Lower the bitrate and send a key frame: the dropped
+   * packets cannot be retransmitted. A throwing listener is logged.
+   * @see tests/media/sendQueue.test.ts
+   */
+  readonly onSendQueueOverflow = new Event<[SendQueueOverflow]>({
+    onListenerError: (error) =>
+      log("onSendQueueOverflow listener failed", error),
+  });
 
   /**
    * Probe cluster configs (target bps / min packets). Bridged from the active
@@ -316,6 +393,13 @@ export class RTCRtpSender {
    * cluster events always enqueue so they cannot share a DTLS write.
    */
   private readonly outgoing: OutgoingQueue;
+  private readonly queueTarget = new SendQueueTarget();
+  /** The last value {@link onTargetBitrate} fired; 0 again without an estimate. */
+  private notifiedTargetBps = 0;
+  /** When the write of the packet that left {@link outgoing} began; undefined = none runs. */
+  private writeStartedAtMs?: number;
+  /** A refresh of {@link queueTarget} is due at the end of this turn. */
+  private queueTargetScheduled = false;
   /**
    * Set only around post-DTLS {@link maybeInjectProbePadding} so padding can
    * drain on the same FIFO task without deadlock. Must stay false during
@@ -392,6 +476,9 @@ export class RTCRtpSender {
   private readonly writtenTimeline = new WrittenRtpTimeline();
   /** @internal sent media packets for NACK; cleared on source switch and stop. */
   readonly retransmissionHistory: RetransmissionHistory;
+  private readonly retransmissionBudget: RetransmissionBudget;
+  /** Retransmissions in the send queue or waiting for pacing. */
+  private readonly waitingRetransmissions = new Set<WaitingRetransmission>();
   private readonly pendingRtp: PendingRtpQueue<SendRtpOptions>;
   /**
    * Bumped on replaceTrack / detachTrack / onSourceChanged. Media accepted
@@ -466,6 +553,9 @@ export class RTCRtpSender {
     this.retransmissionHistory = new RetransmissionHistory(
       options.retransmissionHistory,
     );
+    this.retransmissionBudget = new RetransmissionBudget(
+      options.retransmissionBudget,
+    );
     if (options.rtpHeaderExtensionMode !== undefined) {
       // Same TypeError as PeerConfig.rtpHeaderExtensionMode.
       this.rtpHeaderExtensionMode = options.rtpHeaderExtensionMode;
@@ -477,7 +567,16 @@ export class RTCRtpSender {
     this.bwe = new EstimatorBinding(
       options?.bandwidthEstimator ?? new LightweightBandwidthEstimator(),
       {
-        onAvailableBitrate: (bps) => this.onAvailableBitrate.execute(bps),
+        onAvailableBitrate: (bps) => {
+          this.syncRetransmissionBudget();
+          // リスナーが読む targetBitrate を先に新しくし、リスナーが例外を投げても通知する
+          this.updateTargetBitrate();
+          try {
+            this.onAvailableBitrate.execute(bps);
+          } finally {
+            this.notifyTargetBitrate();
+          }
+        },
         onProbeClusterConfig: (cfg) => {
           this.onProbeClusterConfig.execute(cfg);
           // pin BitrateProber: no prepaid token-bucket credit. Probe packets
@@ -489,9 +588,15 @@ export class RTCRtpSender {
         isStopped: () => this.stopped,
       },
     );
-    this.outgoing = new OutgoingQueue(this.kind, () =>
-      needsPacedSendPath(this.bwe.estimator),
-    );
+    this.outgoing = new OutgoingQueue(this.kind, {
+      ...options.sendQueue,
+      first: () =>
+        this.retransmissionBudget.firstInQueue(
+          this.bwe.estimator.availableBitrate,
+        ),
+      onChange: () => this.scheduleTargetBitrate(),
+      onOverflow: (dropped) => this.onSendQueueOverflow.execute(dropped),
+    });
     this.padding = this.createPaddingInjector();
     if (typeof trackOrKind !== "string") {
       this.registerTrack(trackOrKind);
@@ -526,6 +631,7 @@ export class RTCRtpSender {
     }
     if (previous && previous !== dtlsTransport) {
       this.resetBweForNewTransport();
+      this.stats.resetPathRoundTripTime();
     }
     this.dtlsDisposer = [
       this.dtlsTransport.onStateChange.subscribe((state) => {
@@ -587,6 +693,84 @@ export class RTCRtpSender {
   private resetBweSendTransientState(): void {
     this.pacer.reset();
     this.pendingUntrackedBytes = 0;
+    this.syncRetransmissionBudget();
+    this.refreshTargetBitrate();
+  }
+
+  /** Once per turn: the packets of one frame are usually queued in one. */
+  private scheduleTargetBitrate(): void {
+    if (this.queueTargetScheduled) return;
+    this.queueTargetScheduled = true;
+    queueMicrotask(() => {
+      this.queueTargetScheduled = false;
+      this.refreshTargetBitrate();
+    });
+  }
+
+  private refreshTargetBitrate(): void {
+    this.updateTargetBitrate();
+    this.notifyTargetBitrate();
+  }
+
+  private updateTargetBitrate(): void {
+    if (this.stopped) return;
+    this.queueTarget.update(
+      this.bwe.estimator.availableBitrate,
+      this.outgoing.queuedBytes,
+      this.pacingBitrateBps,
+      this.writeStartedAtMs === undefined
+        ? 0
+        : performance.now() - this.writeStartedAtMs,
+    );
+    if (this.queueTarget.bitrateBps === 0) this.notifiedTargetBps = 0;
+  }
+
+  private notifyTargetBitrate(): void {
+    const { bitrateBps } = this.queueTarget;
+    if (this.stopped || bitrateBps === this.notifiedTargetBps) return;
+    this.notifiedTargetBps = bitrateBps;
+    this.onTargetBitrate.execute(bitrateBps);
+  }
+
+  /** Werift extension: the last value of {@link onTargetBitrate}; 0 without an estimate or after stop. */
+  get targetBitrate(): number {
+    return this.stopped ? 0 : this.queueTarget.bitrateBps;
+  }
+
+  /** Werift extension: state and counters of the paced (GCC) send queue. */
+  getSendQueueStats(): SendQueueStats {
+    return this.outgoing.getStats(this.pacingBitrateBps);
+  }
+
+  /**
+   * The estimate changed (also by a swap or reset, which fire no event): the
+   * budget refills at the old limit up to now. It uses the estimate itself,
+   * not {@link pacingBitrateBps}, which includes probe targets and factors.
+   */
+  private syncRetransmissionBudget(): void {
+    // 期限切れの分を先に返し、期限内の再送が代わりに取り消されないようにする
+    this.dropCancelledRetransmissions();
+    if (!this.retransmissionBudget.limitsBitrate) return;
+    this.retransmissionBudget.update(
+      this.bwe.estimator.availableBitrate,
+      performance.now(),
+    );
+    this.dropCancelledRetransmissions();
+  }
+
+  /**
+   * Take the retransmissions that will not be written (expired, revoked, or
+   * of a replaced send format) out of the send queue. Their bytes return to
+   * the budget here, not when the queue would reach them.
+   */
+  private dropCancelledRetransmissions(): void {
+    let dropped = false;
+    for (const waiting of this.waitingRetransmissions) {
+      if (!waiting.isCancelled()) continue;
+      waiting.finish();
+      dropped = true;
+    }
+    if (dropped) this.outgoing.dropCancelled();
   }
 
   /** Initial probes wait until DTLS can send; also on a swap onto a connected sender. */
@@ -694,6 +878,7 @@ export class RTCRtpSender {
     this.sendFormatCommitted = snapshot.sendFormatCommitted;
     if (formatChanged) {
       this.retransmissionHistory.clear();
+      this.dropCancelledRetransmissions();
     }
   }
 
@@ -713,6 +898,8 @@ export class RTCRtpSender {
     this.sendFormatKey = key;
     this.sendFormatEpoch = ++this.sendFormatEpochHighWater;
     this.retransmissionHistory.clear();
+    // 書かれない再送が、新しい形式のメディアと再送を待たせないようにする
+    this.dropCancelledRetransmissions();
   }
 
   private currentSendFormatKey() {
@@ -1136,7 +1323,7 @@ export class RTCRtpSender {
 
   /**
    * Lightweight / disabled estimators neither pace nor probe, so RTP is written
-   * straight through as before the BWE abstraction: no FIFO, no queue limit,
+   * straight through as before the BWE abstraction: no FIFO,
    * and no wait before the DTLS write. Pacing estimators (GCC) go through
    * {@link outgoing}. A FIFO still draining after an estimator swap
    * keeps its order by queuing behind it.
@@ -1254,6 +1441,7 @@ export class RTCRtpSender {
     return (
       (await this.outgoing.enqueue(() => this.padding.drainProbe(), {
         kind: "padding",
+        paddingFor: "probe",
         bytes: this.bwe.estimator.probePaddingPacketBytes,
       })) ?? 0
     );
@@ -1270,6 +1458,7 @@ export class RTCRtpSender {
     return (
       (await this.outgoing.enqueue(() => this.padding.drainLoss(), {
         kind: "padding",
+        paddingFor: "loss",
         bytes: this.bwe.estimator.probePaddingPacketBytes,
       })) ?? 0
     );
@@ -1333,7 +1522,12 @@ export class RTCRtpSender {
     if (budget !== true && !(await budget)) return;
     const writing = this.writeOutgoing(out);
     if (!writing) return;
-    this.recordWritten(out, await writing);
+    if (out.paced) this.writeStartedAtMs = performance.now();
+    try {
+      this.recordWritten(out, await writing);
+    } finally {
+      this.writeStartedAtMs = undefined;
+    }
 
     if (
       opts.injectProbePadding &&
@@ -1375,6 +1569,7 @@ export class RTCRtpSender {
     if (this.isStaleSource(opts.sourceEpoch)) {
       return undefined;
     }
+    if (opts.isCancelled?.()) return undefined;
 
     return {
       rtp: packet,
@@ -1412,6 +1607,7 @@ export class RTCRtpSender {
       reservation.nextSendTimeMs,
       out.generation,
       opts.sourceEpoch,
+      opts.isCancelled,
     );
   }
 
@@ -1567,6 +1763,7 @@ export class RTCRtpSender {
         out.constructedBytes,
         out.generation,
         out.opts.sourceEpoch,
+        out.opts.isCancelled,
       );
     }
     return true;
@@ -1597,6 +1794,8 @@ export class RTCRtpSender {
     ) {
       return undefined;
     }
+    if (opts.isCancelled?.()) return undefined;
+    opts.onWriteStart?.();
 
     if (opts.isProbePadding) {
       // RTX owns its sequence space, so padding never shifts media numbers.
@@ -1726,30 +1925,39 @@ export class RTCRtpSender {
     nextSendTimeMs: number,
     generation: number,
     sourceEpoch?: number,
+    isCancelled?: () => boolean,
   ): Promise<boolean> {
     return waitForProbeSendTime(
       nextSendTimeMs,
-      () => this.isSendAlive(generation, sourceEpoch),
+      () => this.isSendAlive(generation, sourceEpoch) && !isCancelled?.(),
       () => this.sendWaitSignal(sourceEpoch),
     );
   }
 
   /**
-   * Token-bucket wait against {@link pacingBitrateBps} for **media**.
+   * Token-bucket wait against {@link pacingBitrateBps} for **media**, or faster
+   * when the queue behind it would wait too long ({@link OutgoingQueue.drainRateBps}).
    * Probe packets use {@link awaitProbeSendTime} instead.
    * Returns false if the sender is stopped, the estimator is swapped
-   * (`generation` changes), or the packet's source is replaced/detached while
-   * waiting (budget is not consumed then).
+   * (`generation` changes), the packet's source is replaced/detached or the
+   * retransmission is cancelled while waiting (budget is not consumed then).
    */
   private awaitPacingBudget(
     packetBytes: number,
     generation: number,
     sourceEpoch?: number,
+    isCancelled?: () => boolean,
   ): Promise<boolean> {
     return this.pacer.acquire(
       packetBytes,
-      this.pacingBitrateBps,
-      () => this.isSendAlive(generation, sourceEpoch),
+      () => {
+        const pacingBps = this.pacingBitrateBps;
+        // 0 はペーシングなし。待たせない
+        return pacingBps > 0
+          ? Math.max(pacingBps, this.outgoing.drainRateBps())
+          : 0;
+      },
+      () => this.isSendAlive(generation, sourceEpoch) && !isCancelled?.(),
       () => this.sendWaitSignal(sourceEpoch),
     );
   }
@@ -1768,23 +1976,66 @@ export class RTCRtpSender {
     return this.retransmissionHistory.getStats();
   }
 
+  /** Werift extension: counters and current limit of the retransmission budget. */
+  getRetransmissionBudgetStats(): RetransmissionBudgetStats {
+    return this.retransmissionBudget.getStats(
+      this.bwe.estimator.availableBitrate,
+    );
+  }
+
+  /** RTP header + payload bytes of the retransmission of `cached`. */
+  private retransmissionBytes(cached: RtpPacket) {
+    if (this.rtxPayloadType == undefined) return cached.serializeSize;
+    const { header, payload } = this.retransmissionHistory.rtxSourceOf(cached);
+    // RTX は元の seq (2 byte) を足し、RFC 3550 padding は運ばない
+    return header.serializeSize + payload.length + 2;
+  }
+
   /**
    * NACKed media packets from the history, through the normal send path
    * (RTX wrap when negotiated, new TWCC seq, pacing, BWE SentInfo).
+   *
+   * A packet too old or over the retransmission budget is dropped before it
+   * takes an RTX sequence number; the next NACK for it is judged again.
    */
   private retransmit(lost: number[]) {
+    const history = this.retransmissionHistory;
+    const budget = this.retransmissionBudget;
+    // 送られない再送の予約を返してから、新しい再送を判定する
+    this.syncRetransmissionBudget();
+    const waitsInQueue = !this.writesDirectly();
     for (const seqNum of lost) {
-      const cached = this.retransmissionHistory.getForRetransmission(
+      const nowMs = performance.now();
+      const cached = history.getForRetransmission(
         seqNum,
-        performance.now(),
+        nowMs,
+        this.stats.pathRoundTripTimeMs,
+        waitsInQueue,
       );
       if (!cached || isPaddingOnlyRtpPacket(cached)) continue;
+      const firstSentAtMs = history.sentAtOf(cached) ?? nowMs;
+      if (budget.isExpired(firstSentAtMs, nowMs)) {
+        budget.recordExpired();
+        history.cancelRetransmission(cached);
+        continue;
+      }
+      const reservation = budget.limitsBitrate
+        ? budget.reserve(
+            this.retransmissionBytes(cached),
+            this.bwe.estimator.availableBitrate,
+            nowMs,
+          )
+        : undefined;
+      if (budget.limitsBitrate && !reservation) {
+        history.cancelRetransmission(cached);
+        continue;
+      }
       // The history entry stays as sent: the send path rewrites the header
       // extensions (TWCC seq, abs-send-time) of the packet it is given.
       let retransmission: RtpPacket;
       if (this.rtxPayloadType != undefined) {
         retransmission = wrapRtx(
-          this.retransmissionHistory.rtxSourceOf(cached),
+          history.rtxSourceOf(cached),
           this.rtxPayloadType,
           this.rtxSequenceNumber,
           this.rtxSsrc,
@@ -1799,6 +2050,39 @@ export class RTCRtpSender {
       const sourceEpoch = this.sourceEpoch;
       const sendFormatEpoch = this.sendFormatEpoch;
       let written = false;
+      let expired = false;
+      let finished = false;
+      const waiting: WaitingRetransmission = {
+        isCancelled: () => {
+          if (
+            finished ||
+            reservation?.revoked ||
+            sendFormatEpoch !== this.sendFormatEpoch
+          ) {
+            return true;
+          }
+          expired ||= budget.isExpired(firstSentAtMs, performance.now());
+          return expired;
+        },
+        finish: () => {
+          if (finished) return;
+          finished = true;
+          this.waitingRetransmissions.delete(waiting);
+          // 送れなかった (失敗・破棄・キャンセル) 再送は抑制の起点にせず、予算を返す
+          if (!written) {
+            history.cancelRetransmission(cached);
+            // 取り消された予約は、予算が droppedPackets に数えている
+            if (!reservation?.revoked) {
+              if (expired) budget.recordExpired();
+              else budget.recordDiscarded();
+            }
+          }
+          if (reservation) {
+            budget.settle(reservation, written, performance.now());
+          }
+        },
+      };
+      this.waitingRetransmissions.add(waiting);
       this.dispatchOutgoing(
         () =>
           this.sendRtpInternal(retransmission, {
@@ -1806,25 +2090,25 @@ export class RTCRtpSender {
             isRetransmission: true,
             sourceEpoch,
             sendFormatEpoch,
+            isCancelled: waiting.isCancelled,
+            onWriteStart: () => {
+              this.waitingRetransmissions.delete(waiting);
+              if (reservation) budget.startWrite(reservation);
+            },
             onWritten: () => {
               written = true;
-              this.retransmissionHistory.retransmissionWritten(
-                cached,
-                performance.now(),
-              );
+              history.retransmissionWritten(cached, performance.now());
             },
           }),
         {
           kind: "rtx",
           bytes: estimateOutgoingBytes(retransmission),
           sourceEpoch,
+          isCancelled: waiting.isCancelled,
         },
       )
         .catch((error) => log("retransmission failed", seqNum, error))
-        .finally(() => {
-          // 送れなかった (失敗・破棄・キャンセル) 再送は抑制の起点にしない
-          if (!written) this.retransmissionHistory.cancelRetransmission(cached);
-        });
+        .finally(waiting.finish);
     }
   }
 

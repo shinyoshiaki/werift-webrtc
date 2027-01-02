@@ -69,7 +69,7 @@ export function createMulticastDns(options: Options = {}) {
   const instance = mdns({
     bind: "0.0.0.0",
     ...options,
-    socket,
+    socket: bindingExclusively(socket),
     multicast: false,
   } as Options);
   if (!multicast) return instance;
@@ -116,6 +116,33 @@ export function createMulticastDns(options: Options = {}) {
   socket.once("close", () => clearInterval(interval));
   return instance;
 }
+
+/**
+ * The view of `socket` handed to multicast-dns, whose `bind(port, address)`
+ * binds exclusively. In a `node:cluster` worker a shared bind gives every
+ * worker the same socket, so responses reach an arbitrary worker, and a second
+ * lookup in one worker throws an uncatchable ERR_INTERNAL_ASSERTION.
+ * `reuseAddr` still lets every socket use port 5353. multicast-dns keeps doing
+ * the bind itself, so it emits "ready" only once the socket is bound, and
+ * "error" instead when the bind fails.
+ * @see packages/ice/tests/ice/cluster.test.ts「two workers with two mDNS lookups each resolve their own .local names」
+ * @see packages/ice/tests/ice/mdns-bind.test.ts「"ready" is emitted only once the socket listens」
+ */
+const bindingExclusively = (socket: dgram.Socket) => ({
+  bind: (port: number, address: string | undefined, listening: () => void) =>
+    socket.bind({ port, address, exclusive: true }, listening),
+  on: socket.on.bind(socket),
+  once: socket.once.bind(socket),
+  removeListener: socket.removeListener.bind(socket),
+  address: socket.address.bind(socket),
+  send: socket.send.bind(socket),
+  close: socket.close.bind(socket),
+  addMembership: socket.addMembership.bind(socket),
+  dropMembership: socket.dropMembership.bind(socket),
+  setMulticastInterface: socket.setMulticastInterface.bind(socket),
+  setMulticastTTL: socket.setMulticastTTL.bind(socket),
+  setMulticastLoopback: socket.setMulticastLoopback.bind(socket),
+});
 
 /**
  * Resolves remote `.local` candidates. Every pending lookup is owned by the

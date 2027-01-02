@@ -4,10 +4,13 @@ import { join } from "path";
 import {
   AV1Obu,
   AV1RtpPayload,
+  type Av1PacketizeOptions,
   Av1Packetizer,
+  type Av1PacketizerOptions,
   createAv1AggregationHeader,
   dePacketizeRtpPackets,
   leb128decode,
+  parseAv1FrameHeader,
   splitAv1Obus,
 } from "../../src";
 import { leb128encode } from "../../src/codec/leb128";
@@ -528,5 +531,278 @@ describe("codec/av1 Av1Packetizer layer boundaries", () => {
     expect(last.obu_or_fragment).toHaveLength(1);
     expect(last.obu_or_fragment[0].data.length).toBe(3);
     expect(packets.length).toBeGreaterThan(2);
+  });
+});
+
+describe("codec/av1 フレームヘッダーの判定", () => {
+  const SEQUENCE_HEADER = 1;
+  const TEMPORAL_DELIMITER = 2;
+  const FRAME_HEADER = 3;
+  const PADDING = 15;
+  const FRAME = 6;
+
+  /** OBU を組み立てる。sizeField=false は末尾の OBU だけで使える */
+  const obu = (
+    type: number,
+    body: number[],
+    { sizeField = true, extension = false } = {},
+  ) =>
+    Buffer.from([
+      (type << 3) | (extension ? 0x04 : 0) | (sizeField ? 0x02 : 0),
+      ...(extension ? [0x28] : []),
+      ...(sizeField ? [body.length] : []),
+      ...body,
+    ]);
+  // show_existing_frame(1) frame_type(2) show_frame(1)
+  const frameBody = (type: number, showFrame: number) => [
+    (type << 5) | (showFrame << 4),
+    0x55,
+  ];
+  const KEY = 0;
+  const INTER = 1;
+  const INTRA_ONLY = 2;
+  const SWITCH = 3;
+  const sequenceHeader = obu(SEQUENCE_HEADER, [0x00, 0x00]);
+  // still_picture=1, reduced_still_picture_header=1
+  const reducedSequenceHeader = obu(SEQUENCE_HEADER, [0x18, 0x00]);
+  const shownKey = obu(FRAME, frameBody(KEY, 1));
+  const shownInter = obu(FRAME, frameBody(INTER, 1));
+  const keyUnit = Buffer.concat([sequenceHeader, shownKey]);
+  const interUnit = Buffer.concat([sequenceHeader, shownInter]);
+
+  /** 全パケットの N ビット */
+  const nBits = (
+    data: Buffer,
+    options?: Av1PacketizeOptions,
+    packetizerOptions: Av1PacketizerOptions = {},
+  ) =>
+    new Av1Packetizer({ maxPayloadSize: 200, ...packetizerOptions })
+      .packetize(data, 0, options)
+      .map(
+        (p) =>
+          AV1RtpPayload.deSerialize(p.payload)
+            .nBit_RtpStartsNewCodedVideoSequence,
+      );
+
+  // frames_av1.bin (libaom, GOP 15) の期待値。FFmpeg の trace_headers で確認済み
+  const K = { frameType: "key", showFrame: true, hasSequenceHeader: true };
+  const I = { frameType: "inter", showFrame: true, hasSequenceHeader: false };
+  const H = { ...I, showFrame: false };
+  const S = { ...I, frameType: "show-existing" };
+  const realHeaders = [
+    ...[K, H, I, S, H, S, I, S, H, I, S, H, S, I, S],
+    ...[K, H, S, I, I],
+  ];
+
+  it("実際の temporal unit の種別を返す", () => {
+    // Act
+    const headers = loadPayloadVector("frames_av1.bin").map((unit) =>
+      parseAv1FrameHeader(unit),
+    );
+    // Assert
+    expect(headers).toEqual(realHeaders);
+  });
+
+  it("SVT-AV1 の open GOP の非表示 intra-only を区別し、N=1 は先頭の key だけ", () => {
+    // Arrange: 期待値は FFmpeg の trace_headers で確認済み
+    const units = loadPayloadVector("frames_av1_opengop.bin");
+    const miniGop =
+      "show-existing inter show-existing inter/hidden ".repeat(3) +
+      "show-existing inter";
+    const laterGop =
+      "show-existing inter show-existing inter/hidden ".repeat(5) +
+      "show-existing inter";
+    const expected =
+      `key+seq intra-only/hidden ${miniGop} show-existing intra-only/hidden ${laterGop}`.split(
+        " ",
+      );
+    // Act
+    const actual = units.map((unit) => {
+      const header = parseAv1FrameHeader(unit)!;
+      const hidden = header.showFrame ? "" : "/hidden";
+      const seq = header.hasSequenceHeader ? "+seq" : "";
+      return `${header.frameType}${hidden}${seq}`;
+    });
+    const startsSequence = units.map((unit) => nBits(unit)[0]);
+    // Assert: 実フレームの種別が一致し、非表示の intra-only は N=0 のまま
+    expect(actual).toEqual(expected);
+    expect(startsSequence).toEqual(units.map((_, i) => (i === 0 ? 1 : 0)));
+  });
+
+  it("libaom の still picture (reduced still picture header) は表示される key", () => {
+    // Arrange
+    const [unit] = loadPayloadVector("frames_av1_still.bin");
+    // Act
+    const header = parseAv1FrameHeader(unit);
+    const bits = nBits(unit);
+    // Assert: frame header に種別がなくても key と判定し、先頭だけ N=1
+    expect(header).toEqual(K);
+    expect(bits[0]).toBe(1);
+  });
+
+  it("Buffer ではない Uint8Array (途中から始まる view) も読める", () => {
+    // Arrange
+    const padded = new Uint8Array([0xff, ...keyUnit, 0xff]);
+    // Act / Assert
+    expect(parseAv1FrameHeader(padded.subarray(1, -1))).toEqual(K);
+  });
+
+  it.each([
+    ["intra-only", frameBody(INTRA_ONLY, 1), "intra-only", true],
+    ["switch", frameBody(SWITCH, 1), "switch", true],
+    ["非表示の key", frameBody(KEY, 0), "key", false],
+    ["非表示の inter", frameBody(INTER, 0), "inter", false],
+    ["show-existing", [0x80], "show-existing", true],
+  ])("%s を、OBU の形式によらず区別する", (_, body, frameType, showFrame) => {
+    // Arrange: Frame Header / Frame OBU、拡張ヘッダー、size field の全組み合わせ
+    for (const type of [FRAME_HEADER, FRAME]) {
+      for (const extension of [false, true]) {
+        for (const sizeField of [false, true]) {
+          const frame = obu(type, body, { extension, sizeField });
+          // Act / Assert
+          expect(parseAv1FrameHeader(frame)).toEqual({
+            frameType,
+            showFrame,
+            hasSequenceHeader: false,
+          });
+          // Act / Assert: 先行する OBU があっても同じ
+          expect(
+            parseAv1FrameHeader(
+              Buffer.concat([
+                obu(TEMPORAL_DELIMITER, []),
+                sequenceHeader,
+                frame,
+              ]),
+            ),
+          ).toEqual({ frameType, showFrame, hasSequenceHeader: true });
+        }
+      }
+    }
+  });
+
+  it("reduced still picture は常に表示される key とみなす", () => {
+    // Arrange: 通常なら show-existing と読める先頭ビット
+    const unit = Buffer.concat([reducedSequenceHeader, obu(FRAME, [0x80])]);
+    // Act / Assert
+    expect(parseAv1FrameHeader(unit)).toEqual(K);
+    expect(nBits(unit)).toEqual([1]);
+  });
+
+  it("最初のフレームだけを見る", () => {
+    // Act / Assert
+    expect(
+      parseAv1FrameHeader(Buffer.concat([shownInter, shownKey])),
+    ).toMatchObject({ frameType: "inter" });
+  });
+
+  it("判定できない入力では undefined を返し、例外を投げない", () => {
+    // Act / Assert: 空、本体のない OBU、フレームを含まない OBU 列
+    expect(parseAv1FrameHeader(Buffer.alloc(0))).toBeUndefined();
+    expect(parseAv1FrameHeader(obu(FRAME, []))).toBeUndefined();
+    expect(
+      parseAv1FrameHeader(obu(FRAME, [], { sizeField: false })),
+    ).toBeUndefined();
+    expect(
+      parseAv1FrameHeader(Buffer.concat([obu(SEQUENCE_HEADER, []), shownKey])),
+    ).toBeUndefined();
+    expect(
+      parseAv1FrameHeader(
+        Buffer.concat([
+          obu(TEMPORAL_DELIMITER, []),
+          sequenceHeader,
+          obu(PADDING, [0x00]),
+        ]),
+      ),
+    ).toBeUndefined();
+    // Act / Assert: 途中で切れた OBU (フレームまで届かない位置と、フレームの途中)
+    for (let length = 0; length < keyUnit.length; length++) {
+      expect(parseAv1FrameHeader(keyUnit.subarray(0, length))).toBeUndefined();
+    }
+    // Act / Assert: 拡張ヘッダーの欠落、終わらない LEB128
+    expect(parseAv1FrameHeader(Buffer.from([0x34]))).toBeUndefined();
+    expect(
+      parseAv1FrameHeader(Buffer.from([0x32, ...Array(9).fill(0xff)])),
+    ).toBeUndefined();
+    // Act / Assert: packetizer の例外は従来どおり
+    expect(() => nBits(keyUnit.subarray(0, -1))).toThrow();
+  });
+
+  it("指定なしなら、表示される key + Sequence Header の先頭パケットだけ N=1", () => {
+    // Act
+    const actual = loadPayloadVector("frames_av1.bin").map((u) => nBits(u));
+    // Assert: 分割された key は先頭だけ N=1、それ以外の temporal unit は N=0
+    expect(actual[0].length).toBeGreaterThan(1);
+    expect(actual).toEqual(
+      actual.map((n, i) =>
+        n.map((_, packet) => (realHeaders[i] === K && packet === 0 ? 1 : 0)),
+      ),
+    );
+  });
+
+  it("指定なしなら、key 以外・非表示の key・Sequence Header なしは N=0", () => {
+    // Act / Assert: Sequence Header があっても表示される key でなければ N=0
+    for (const body of [
+      frameBody(INTER, 1),
+      frameBody(INTRA_ONLY, 1),
+      frameBody(SWITCH, 1),
+      frameBody(KEY, 0),
+      [0x80],
+    ]) {
+      expect(nBits(Buffer.concat([sequenceHeader, obu(FRAME, body)]))).toEqual([
+        0,
+      ]);
+    }
+    // Act / Assert: Sequence Header が帯域外の key
+    expect(nBits(shownKey)).toEqual([0]);
+    // Act / Assert: フレームのない (判定不能な) temporal unit も送る
+    expect(nBits(sequenceHeader)).toEqual([0]);
+  });
+
+  it("N ビットの明示指定 > frameType > isKeyframe > コンストラクタ > 自動判定", () => {
+    // Act / Assert: コンストラクタの指定は自動判定より優先
+    expect(nBits(keyUnit, undefined, { isKeyframe: false })).toEqual([0]);
+    expect(nBits(interUnit, undefined, { isKeyframe: true })).toEqual([1]);
+    // Act / Assert: 呼び出しの isKeyframe はコンストラクタより優先
+    expect(nBits(keyUnit, { isKeyframe: false }, { isKeyframe: true })).toEqual(
+      [0],
+    );
+    expect(
+      nBits(interUnit, { isKeyframe: true }, { isKeyframe: false }),
+    ).toEqual([1]);
+    // Act / Assert: frameType は isKeyframe より優先
+    expect(
+      nBits(
+        keyUnit,
+        { frameType: "delta", isKeyframe: true },
+        { isKeyframe: true },
+      ),
+    ).toEqual([0]);
+    expect(
+      nBits(
+        interUnit,
+        { frameType: "key", isKeyframe: false },
+        { isKeyframe: false },
+      ),
+    ).toEqual([1]);
+    // Act / Assert: startsNewCodedVideoSequence はすべてに優先
+    expect(
+      nBits(keyUnit, { startsNewCodedVideoSequence: false, frameType: "key" }),
+    ).toEqual([0]);
+    expect(
+      nBits(shownInter, {
+        startsNewCodedVideoSequence: true,
+        frameType: "delta",
+      }),
+    ).toEqual([1]);
+    // Act / Assert: undefined は未指定として次の候補へ進む
+    expect(
+      nBits(keyUnit, {
+        startsNewCodedVideoSequence: undefined,
+        isKeyframe: undefined,
+      }),
+    ).toEqual([1]);
+    expect(
+      nBits(keyUnit, { isKeyframe: undefined }, { isKeyframe: false }),
+    ).toEqual([0]);
   });
 });

@@ -8,11 +8,17 @@
 
 > **Av1PacketizeOptions** = `object`
 
+Keyframe precedence: `frameType`, `isKeyframe`,
+Av1PacketizerOptions.isKeyframe, then the frame header.
+An explicit value wins even when it contradicts the frame header.
+
 ## Properties
 
 ### frameType?
 
 > `optional` **frameType?**: `"key"` \| `"delta"`
+
+Same as isKeyframe true / false: "key" | "delta". Wins over isKeyframe.
 
 ***
 
@@ -20,7 +26,8 @@
 
 > `optional` **isKeyframe?**: `boolean`
 
-Keyframe flag. Does NOT by itself set the N bit (see below).
+Keyframe flag; undefined counts as omitted. Does NOT by itself set the
+N bit (see below).
 
 ***
 
@@ -28,9 +35,9 @@ Keyframe flag. Does NOT by itself set the N bit (see below).
 
 > `optional` **startsNewCodedVideoSequence?**: `boolean`
 
-N bit (RFC 9628 §4.4): first packet of a new coded video sequence.
-A keyframe in the middle of a sequence must not set it. When omitted,
-N is set only for a keyframe whose temporal unit contains a Sequence
-Header OBU (a new coded video sequence cannot start without one); pass
-`false` to force it off for in-band repeated headers, `true` to force on
-(e.g. when the sequence header is carried out of band).
+N bit (AV1 RTP §4.4): first packet of a new coded video sequence.
+When omitted, N is set only for a keyframe (given explicitly or detected)
+whose temporal unit contains a Sequence Header OBU, since a new coded
+video sequence cannot start without one. Pass `false` to force it off for
+in-band repeated headers, and `true` to force it on when the sequence
+header is carried out of band (e.g. only in av1C), which is not detected.

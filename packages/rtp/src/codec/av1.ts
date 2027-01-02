@@ -461,6 +461,115 @@ const MAX_W_ELEMENTS = 3;
 const OBU_SEQUENCE_HEADER = 1;
 /** obu_type of a Temporal Delimiter OBU; MUST NOT be sent over RTP (AV1 RTP §5). */
 const OBU_TEMPORAL_DELIMITER = 2;
+/** obu_type of a Frame Header OBU. */
+const OBU_FRAME_HEADER = 3;
+/** obu_type of a Frame OBU (frame header + tile group). */
+const OBU_FRAME = 6;
+
+function getAv1ObuType(obu: Uint8Array): number {
+  return getBit(obu[0], 1, 4);
+}
+
+/**
+ * Kind of an AV1 frame, from its frame header.
+ * `"show-existing"` is `show_existing_frame=1`: it displays an already decoded
+ * frame again.
+ */
+export type Av1FrameType =
+  | "key"
+  | "inter"
+  | "intra-only"
+  | "switch"
+  | "show-existing";
+
+export type Av1FrameHeader = {
+  frameType: Av1FrameType;
+  /** false for a frame that is only decoded for now (e.g. a forward key frame). */
+  showFrame: boolean;
+  /** Whether the same temporal unit contains a Sequence Header OBU. */
+  hasSequenceHeader: boolean;
+};
+
+/**
+ * Read the type of the first frame in a raw AV1 temporal unit (OBU sequence,
+ * no RTP aggregation header). Returns undefined when it cannot be determined
+ * (no frame, truncated or broken OBUs); never throws.
+ *
+ * Only the first Frame Header OBU or Frame OBU is read. A Sequence Header kept
+ * out of band (e.g. in av1C) is not seen: `hasSequenceHeader` is false then.
+ */
+export function parseAv1FrameHeader(
+  temporalUnit: Uint8Array,
+): Av1FrameHeader | undefined {
+  try {
+    const sample = Buffer.from(
+      temporalUnit.buffer,
+      temporalUnit.byteOffset,
+      temporalUnit.byteLength,
+    );
+    return parseFirstFrameHeader(splitAv1Obus(sample));
+  } catch {
+    // splitAv1Obus / leb128decode throw on truncated or broken OBUs
+    return undefined;
+  }
+}
+
+/** Body of an OBU returned by splitAv1Obus, without header and size field. */
+function getAv1ObuBody(obu: Buffer): Buffer {
+  const headerLength = getBit(obu[0], 5) ? 2 : 1;
+  if (!getBit(obu[0], 6)) {
+    return obu.subarray(headerLength);
+  }
+  const [, sizeBytes] = leb128decode(obu.subarray(headerLength));
+  return obu.subarray(headerLength + sizeBytes);
+}
+
+function parseFirstFrameHeader(obus: Buffer[]): Av1FrameHeader | undefined {
+  const hasSequenceHeader = obus.some(
+    (o) => getAv1ObuType(o) === OBU_SEQUENCE_HEADER,
+  );
+  let reducedStillPictureHeader = false;
+
+  for (const obu of obus) {
+    const type = getAv1ObuType(obu);
+    if (
+      type !== OBU_SEQUENCE_HEADER &&
+      type !== OBU_FRAME_HEADER &&
+      type !== OBU_FRAME
+    ) {
+      continue;
+    }
+    const body = getAv1ObuBody(obu);
+    if (body.length === 0) {
+      return undefined;
+    }
+    if (type === OBU_SEQUENCE_HEADER) {
+      // seq_profile(3) still_picture(1) reduced_still_picture_header(1)
+      reducedStillPictureHeader = getBit(body[0], 4) === 1;
+      continue;
+    }
+    if (reducedStillPictureHeader) {
+      // The frame header omits the fields below: always a shown key frame
+      return { frameType: "key", showFrame: true, hasSequenceHeader };
+    }
+    // show_existing_frame(1) frame_type(2) show_frame(1)
+    if (getBit(body[0], 0) === 1) {
+      return { frameType: "show-existing", showFrame: true, hasSequenceHeader };
+    }
+    const showFrame = getBit(body[0], 3) === 1;
+    switch (getBit(body[0], 1, 2)) {
+      case 0:
+        return { frameType: "key", showFrame, hasSequenceHeader };
+      case 1:
+        return { frameType: "inter", showFrame, hasSequenceHeader };
+      case 2:
+        return { frameType: "intra-only", showFrame, hasSequenceHeader };
+      default:
+        return { frameType: "switch", showFrame, hasSequenceHeader };
+    }
+  }
+  return undefined;
+}
 
 /**
  * Convert an OBU to its RTP element form: obu_has_size_field=0 and no LEB128
@@ -490,24 +599,35 @@ function getAv1ObuLayerId(obu: Buffer): number | undefined {
 
 export type Av1PacketizerOptions = PacketizerBaseOptions & {
   /**
-   * Default keyframe flag. Keyframe-ness alone does not set the N bit; see
+   * Default for temporal units packetized without `frameType` / `isKeyframe`.
+   * Omitted: a temporal unit counts as keyframe when its first frame is a
+   * shown key frame (see {@link parseAv1FrameHeader}); false: never.
+   * Keyframe-ness alone does not set the N bit; see
    * {@link Av1PacketizeOptions.startsNewCodedVideoSequence}.
-   * Override per call via packetize(..., { isKeyframe }).
    */
   isKeyframe?: boolean;
 };
 
+/**
+ * Keyframe precedence: `frameType`, `isKeyframe`,
+ * {@link Av1PacketizerOptions.isKeyframe}, then the frame header.
+ * An explicit value wins even when it contradicts the frame header.
+ */
 export type Av1PacketizeOptions = {
-  /** Keyframe flag. Does NOT by itself set the N bit (see below). */
+  /**
+   * Keyframe flag; undefined counts as omitted. Does NOT by itself set the
+   * N bit (see below).
+   */
   isKeyframe?: boolean;
+  /** Same as isKeyframe true / false: "key" | "delta". Wins over isKeyframe. */
   frameType?: "key" | "delta";
   /**
-   * N bit (RFC 9628 §4.4): first packet of a new coded video sequence.
-   * A keyframe in the middle of a sequence must not set it. When omitted,
-   * N is set only for a keyframe whose temporal unit contains a Sequence
-   * Header OBU (a new coded video sequence cannot start without one); pass
-   * `false` to force it off for in-band repeated headers, `true` to force on
-   * (e.g. when the sequence header is carried out of band).
+   * N bit (AV1 RTP §4.4): first packet of a new coded video sequence.
+   * When omitted, N is set only for a keyframe (given explicitly or detected)
+   * whose temporal unit contains a Sequence Header OBU, since a new coded
+   * video sequence cannot start without one. Pass `false` to force it off for
+   * in-band repeated headers, and `true` to force it on when the sequence
+   * header is carried out of band (e.g. only in av1C), which is not detected.
    */
   startsNewCodedVideoSequence?: boolean;
 };
@@ -515,13 +635,18 @@ export type Av1PacketizeOptions = {
 /**
  * Packetize one AV1 access unit (OBU sequence) into RTP packets.
  * Packs OBU elements (W=1..3) and fragments them across packets with Z/Y bits.
+ *
+ * Without explicit options, N=1 is sent for a temporal unit that has both a
+ * shown key frame and a Sequence Header OBU. A stream whose key frames are not
+ * shown (e.g. libaom `enable-keyframe-filtering=2`) needs `frameType: "key"`.
  */
 export class Av1Packetizer extends PacketizerBase<Av1PacketizeOptions, Buffer> {
-  private readonly defaultIsKeyframe: boolean;
+  /** undefined: decide from the frame header. */
+  private readonly defaultIsKeyframe: boolean | undefined;
 
   constructor(options: Av1PacketizerOptions = {}) {
     super(options);
-    this.defaultIsKeyframe = options.isKeyframe ?? false;
+    this.defaultIsKeyframe = options.isKeyframe;
   }
 
   packetize(
@@ -533,11 +658,6 @@ export class Av1Packetizer extends PacketizerBase<Av1PacketizeOptions, Buffer> {
       return [];
     }
 
-    let isKeyframe = this.defaultIsKeyframe;
-    if (options.frameType === "key") isKeyframe = true;
-    else if (options.frameType === "delta") isKeyframe = false;
-    else if (options.isKeyframe !== undefined) isKeyframe = options.isKeyframe;
-
     const allObus = splitAv1Obus(data);
     if (allObus.length === 0) {
       throw new Error("AV1 sample did not contain any OBU data");
@@ -545,11 +665,11 @@ export class Av1Packetizer extends PacketizerBase<Av1PacketizeOptions, Buffer> {
 
     const startsNewSequence =
       options.startsNewCodedVideoSequence ??
-      (isKeyframe &&
-        allObus.some((o) => ((o[0] >> 3) & 0x0f) === OBU_SEQUENCE_HEADER));
+      (allObus.some((o) => getAv1ObuType(o) === OBU_SEQUENCE_HEADER) &&
+        this.isKeyframe(allObus, options));
 
     const obus = allObus
-      .filter((o) => ((o[0] >> 3) & 0x0f) !== OBU_TEMPORAL_DELIMITER)
+      .filter((o) => getAv1ObuType(o) !== OBU_TEMPORAL_DELIMITER)
       .map(toRtpObuElement);
     if (obus.length === 0) {
       return [];
@@ -639,5 +759,14 @@ export class Av1Packetizer extends PacketizerBase<Av1PacketizeOptions, Buffer> {
     // Marker on last packet of the frame (AV1 RTP marker bit semantics)
     packets.at(-1)!.header.marker = true;
     return packets;
+  }
+
+  private isKeyframe(obus: Buffer[], options: Av1PacketizeOptions): boolean {
+    if (options.frameType === "key") return true;
+    if (options.frameType === "delta") return false;
+    const explicit = options.isKeyframe ?? this.defaultIsKeyframe;
+    if (explicit !== undefined) return explicit;
+    const header = parseFirstFrameHeader(obus);
+    return header?.frameType === "key" && header.showFrame;
   }
 }

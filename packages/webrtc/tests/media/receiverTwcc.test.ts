@@ -54,7 +54,7 @@ describe("ReceiverTWCC", () => {
     expect(rx.nextReportTsn).toBe(6);
   });
 
-  test("報告済みの番号に遅れて届いた packet は再報告しない (dumb receiver)", () => {
+  test("未受信と報告した番号の遅着だけを訂正し、次の報告位置を維持する", () => {
     // Arrange
     const { rx, dtls } = makeReceiver();
 
@@ -63,10 +63,8 @@ describe("ReceiverTWCC", () => {
     rx.handleTWCC(102);
     (rx as any).sendTWCC();
     expect(dtls.sendRtcp).toHaveBeenCalledTimes(1);
-    const [twcc1] = sentFeedbacks(dtls);
-    expect(
-      twcc1.packetResults.map((r) => [r.sequenceNumber, r.received]),
-    ).toEqual([
+    // Assert: 101 は最初の報告では未受信
+    expect(reports(dtls)[0]).toEqual([
       [100, true],
       [101, false],
       [102, true],
@@ -79,14 +77,105 @@ describe("ReceiverTWCC", () => {
     rx.handleTWCC(103);
     (rx as any).sendTWCC();
 
-    // Assert: 報告済みの 101 は再報告せず（corrective feedback なし）、
-    //         次の feedback は frontier 103 から始まる
-    expect(dtls.sendRtcp).toHaveBeenCalledTimes(2);
-    const twcc2 = sentFeedbacks(dtls)[1];
-    expect(
-      twcc2.packetResults.map((r) => [r.sequenceNumber, r.received]),
-    ).toEqual([[103, true]]);
+    // Assert: 101 の訂正後も次の通常の報告は 103 から始まる
+    expect(dtls.sendRtcp).toHaveBeenCalledTimes(3);
+    expect(reports(dtls).slice(1)).toEqual([[[101, true]], [[103, true]]]);
     expect(rx.nextReportTsn).toBe(104);
+  });
+
+  const reports = (dtls: { sendRtcp: Mock }) =>
+    sentFeedbacks(dtls).map((f) =>
+      f.packetResults.map((r) => [r.sequenceNumber, r.received]),
+    );
+
+  test("周回をまたぐ遅着を一度だけ訂正し、既受信の番号を欠番に戻さない", () => {
+    // Arrange: 65534, 65535, 1 が未受信
+    const { rx, dtls } = makeReceiver();
+    for (const tsn of [65533, 0, 2]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Act: 遅着と重複を新しい到着と一緒に処理する
+    for (const tsn of [1, 0, 65535, 65534, 4]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+    for (const tsn of [65534, 1, 2]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Assert: 連続する訂正をまとめ、通常の報告では 3 の欠番を保持する
+    expect(reports(dtls).slice(1)).toEqual([
+      [
+        [65534, true],
+        [65535, true],
+      ],
+      [[1, true]],
+      [
+        [3, false],
+        [4, true],
+      ],
+    ]);
+    expect(rx.nextReportTsn).toBe(5);
+  });
+
+  test("訂正窓の外の遅着と報告開始前の番号は無視する", () => {
+    // Arrange: 101 と 102 の欠番を報告し、357 まで進める
+    const { rx, dtls } = makeReceiver();
+    for (const tsn of [100, 103]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+    rx.handleTWCC(357);
+    (rx as any).sendTWCC();
+
+    // Act: 直近 256 番号の境界をまたいで遅着させる
+    for (const tsn of [99, 101, 102]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Assert: 窓に残る 102 のみを訂正する
+    expect(reports(dtls).slice(2)).toEqual([[[102, true]]]);
+    expect(rx.nextReportTsn).toBe(358);
+  });
+
+  test("鍵が入れ替わったら、前の鍵で未受信と報告した番号を訂正しない", () => {
+    // Arrange: 101 を未受信と報告したあと、鍵が入れ替わる
+    const { rx, dtls } = makeReceiver();
+    const transport = dtls as { srtp?: object } & typeof dtls;
+    transport.srtp = {};
+    for (const tsn of [100, 102]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+    transport.srtp = {};
+
+    // Act: 新しい相手の 103 を報告し、続けて 101 が届く
+    rx.handleTWCC(103);
+    (rx as any).sendTWCC();
+    rx.handleTWCC(101);
+    (rx as any).sendTWCC();
+
+    // Assert: 新しい鍵で報告するのは 103 だけになる
+    expect(reports(dtls).slice(1)).toEqual([[[103, true]]]);
+  });
+
+  test("連続する遅着の間が 8.19 秒を超えたら、訂正も基準時刻ごとに分ける", () => {
+    // Arrange: 101 と 102 を未受信と報告する
+    const { rx, dtls } = makeReceiver();
+    for (const tsn of [100, 103]) rx.handleTWCC(tsn);
+    (rx as any).sendTWCC();
+
+    // Act: 101 と 102 が 20 秒離れて届き、103 の次も届く
+    for (const [tsn, ms] of [
+      [101, 960],
+      [102, 20_960],
+      [104, 20_970],
+    ]) {
+      rx.extensionInfo[tsn] = { tsn, timestamp: BigInt(ms * 1000) };
+    }
+    (rx as any).sendTWCC();
+
+    // Assert: 時刻を保った 2 つの訂正と、104 から始まる通常の報告になる
+    expect(
+      sentFeedbacks(dtls)
+        .slice(1)
+        .map((f) =>
+          f.packetResults.map((r) => [r.sequenceNumber, r.receivedAtMs]),
+        ),
+    ).toEqual([[[101, 960]], [[102, 20_960]], [[104, 20_970]]]);
+    expect(rx.nextReportTsn).toBe(105);
   });
 
   test("RunLength は 13bit 上限(8191)を超える run を分割する", () => {
