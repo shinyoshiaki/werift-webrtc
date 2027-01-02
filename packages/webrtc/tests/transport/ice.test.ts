@@ -32,6 +32,7 @@ import {
   restartIceTransportGeneration,
   startIceTransportWaitingForIncomingCheck,
   waitForLocalCandidatesEnd,
+  waitForRelayChecks,
 } from "../utils";
 
 describe("iceTransport", () => {
@@ -835,6 +836,7 @@ describe("iceTransport", () => {
       });
       peers.push(offerer, answerer);
       await connectPeerConnections(offerer, answerer);
+      await waitForRelayChecks(offerer);
       const [staleAllocation] = peerTurnAllocations(offerer);
       expect(staleAllocation).toBeDefined();
       return {
@@ -1004,6 +1006,7 @@ describe("iceTransport", () => {
       });
       peers.push(offerer, answerer);
       await connectPeerConnections(offerer, answerer);
+      await waitForRelayChecks(answerer);
       const [staleAllocation] = peerTurnAllocations(answerer);
       const closeStale = vi.spyOn(staleAllocation, "close");
       const authenticatedBefore = servers.turn.authenticatedUsernames.length;

@@ -1979,9 +1979,9 @@ export async function negotiate(
 
 /**
  * Wait until every live ICE transport has nominated a pair in its SDP
- * generation and the peer connection reports it connected. The nominated
- * pair is set a scheduling round before connect() reports `connected`, so
- * waiting for the pair alone can observe the state before it.
+ * generation and the peer connection reports it connected. connect() reports
+ * `connected` only after the nominated pair is set (a few microtasks later),
+ * so waiting for the pair alone can observe the state before it.
  */
 export async function waitForCommittedNomination(pc: RTCPeerConnection) {
   await withTimeout(

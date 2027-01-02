@@ -9,6 +9,7 @@ import type {
 import { CandidateGatherer } from "./candidateGatherer";
 import {
   CONNECTIVITY_CHECK_REPLAY_CACHE_TTL_MS,
+  CONNECTIVITY_CHECK_TA_MS,
   connectivityCheckTiming,
 } from "./connectivityCheck";
 import { ConsentFreshness } from "./consent";
@@ -308,7 +309,14 @@ export class Connection implements IceConnection {
    * Regression tests: `tests/ice/check-cancel.test.ts`.
    */
   private remoteChecks = new AbortController();
+  /** The live checklist is settled: a pair was selected, or its nomination abandoned. */
   private checkListDone = false;
+  /**
+   * Aborted together with `checkListDone` (`endCheckList`), one per
+   * generation (`reopenCheckList`): connect() stops waiting for the next
+   * check slot (Ta) then.
+   */
+  private checkListEnd = new AbortController();
   /** Aborted by close(): a TURN allocation still running is released. */
   private readonly closing = new AbortController();
   /**
@@ -818,9 +826,7 @@ export class Connection implements IceConnection {
     this.nominationHint = hint;
     this.cancelChecks();
     this.checkList = [];
-    this.checkListDone = false;
-    this.exhaustedEpoch = undefined;
-    this.checkListState = new PQueue<number>();
+    this.reopenCheckList();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
     this.localCandidatesStart = false;
@@ -983,9 +989,7 @@ export class Connection implements IceConnection {
     this.nominationHint = undefined;
     this.cancelChecks();
     this.checkList = [];
-    this.checkListDone = false;
-    this.exhaustedEpoch = undefined;
-    this.checkListState = new PQueue<number>();
+    this.reopenCheckList();
     this.earlyChecks = [];
     this.earlyChecksDone = false;
     this.endedStagedChecks = undefined;
@@ -1007,6 +1011,26 @@ export class Connection implements IceConnection {
     this.switching.stop();
     this.clearRelayProbes();
     this.clearConsentExpiredGrace();
+  }
+
+  /** A restart: nothing of the next generation's checklist is settled yet. */
+  private reopenCheckList() {
+    this.checkListDone = false;
+    this.checkListEnd = new AbortController();
+    this.exhaustedEpoch = undefined;
+    this.checkListState = new PQueue<number>();
+  }
+
+  /**
+   * The live checklist is settled with `result`. connect() goes on in a
+   * later microtask, after the caller's synchronous work.
+   */
+  private endCheckList(
+    result: typeof ICE_COMPLETED | typeof ICE_NOMINATION_ABANDONED,
+  ) {
+    this.checkListState.put(new Promise((r) => r(result)));
+    this.checkListDone = true;
+    this.checkListEnd.abort();
   }
 
   /** Accept provisional checks without changing the selected current pair. */
@@ -2039,6 +2063,7 @@ export class Connection implements IceConnection {
     // of the generation that replaced this one.
     const ended = this.remoteChecks.signal;
     const queue = this.checkListState;
+    const pacing = AbortSignal.any([ended, this.checkListEnd.signal]);
     const untilEnded = this.untilEnded(ended);
     const results = this.checkListResults(queue, untilEnded);
     // テスト: tests/pbt/checkListGrace/checkListGraceProperty.test.ts "猶予の内に相手が check を始めれば接続し、猶予の後か始めなければ猶予の後に失敗する"
@@ -2174,13 +2199,13 @@ export class Connection implements IceConnection {
         // would keep returning true and checking the new generation's pairs.
         if (ended.aborted) throw this.connectError();
         if (this.state === "closed") break scheduling;
-        // A selection that may still be replaced: the checks of the pairs
-        // that outrank it go on in `SelectionReplacement.checkOutrankingPairs`.
-        if (this.nominated && this.iceControlling && this.replacesSelection()) {
-          break scheduling;
-        }
+        // Settled: no further check starts here. `pacing` no longer spaces
+        // them, and the checks of the pairs that outrank a selection that may
+        // still be replaced go on in
+        // `SelectionReplacement.checkOutrankingPairs`.
+        if (this.checkListDone) break scheduling;
         if (!this.schedulingChecks()) break;
-        await timers.setTimeout(20);
+        await this.waitForNextCheckSlot(pacing);
       }
       // No pair to check (the peer offered only active TCP candidates, or
       // none this agent can reach): a check from the peer can still add a
@@ -2244,6 +2269,15 @@ export class Connection implements IceConnection {
     this.queryConsent();
 
     this.setState("connected");
+  }
+
+  /** Wait one Ta, or until `signal` aborts (the checklist settled or ended). */
+  private async waitForNextCheckSlot(signal: AbortSignal) {
+    try {
+      await timers.setTimeout(CONNECTIVITY_CHECK_TA_MS, undefined, { signal });
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
   }
 
   /**
@@ -3191,8 +3225,7 @@ export class Connection implements IceConnection {
         this.failover.refresh();
         if (!this.checkListDone) {
           log("ICE completed");
-          this.checkListState.put(new Promise((r) => r(ICE_COMPLETED)));
-          this.checkListDone = true;
+          this.endCheckList(ICE_COMPLETED);
         }
         if (this.iceControlling && this.replacesSelection()) {
           this.selection.evaluate();
@@ -3890,8 +3923,7 @@ export class Connection implements IceConnection {
   private nominationAbandoned(pair?: CandidatePair) {
     pair?.updateState(CandidatePairState.FAILED);
     if (!this.checkListDone) {
-      this.checkListDone = true;
-      this.checkListState.put(new Promise((r) => r(ICE_NOMINATION_ABANDONED)));
+      this.endCheckList(ICE_NOMINATION_ABANDONED);
     }
     this.setState("failed");
   }
