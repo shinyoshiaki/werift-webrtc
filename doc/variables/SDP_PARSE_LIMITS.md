@@ -38,7 +38,7 @@ a longer value, reject the description only where SDP HPKE is enabled.
 
 #### See
 
-tests/integrate/dtlsPqAuth.test.ts "an offer with %s is rejected with SDP HPKE and ignored without it"
+tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts "a changed description never gives an unauthenticated connection"
 
 ### maxHpkeValueLength
 

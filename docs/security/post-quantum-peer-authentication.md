@@ -160,11 +160,11 @@ An experimental mode never ends with ECDSA or DTLS-SRTP, except for
 
 | Case | Result | Test |
 | --- | --- | --- |
-| DTLS 1.2 also enabled, ECDSA certificate configured, runtime without ML-DSA / ML-KEM | The constructor and `setConfiguration()` throw | `packages/webrtc/tests/integrate/dtlsPqAuth.test.ts` |
-| Peer has only an ECDSA / RSA certificate, or sends such a CertificateVerify | The handshake fails | same; `packages/dtls/tests/e2e/self13_mldsa.test.ts` |
-| Answer without `a=hpke:enc` in `required` mode | `setRemoteDescription()` rejects | `dtlsPqAuth.test.ts` |
-| PSK binder does not match (public key or encapsulated secret changed on the way) | The handshake fails, SRTP stops | same; `packages/dtls/tests/e2e/self13_psk.test.ts` |
-| `a=hpke` lines removed from an HPKE answer in `preferred` mode | `setRemoteDescription()` rejects: that answer has no fingerprint | `dtlsPqAuth.test.ts` |
+| DTLS 1.2 also enabled, ECDSA certificate configured, runtime without ML-DSA / ML-KEM | The constructor and `setConfiguration()` throw | `packages/webrtc/tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts` |
+| Peer has only an ECDSA / RSA certificate, or sends such a CertificateVerify | The handshake fails | `packages/webrtc/tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts`, `packages/dtls/tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts` |
+| Answer without `a=hpke:enc` in `required` mode | `setRemoteDescription()` rejects | `packages/webrtc/tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts` |
+| PSK binder does not match (public key or encapsulated secret changed on the way) | The handshake fails, SRTP stops | `packages/webrtc/tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts`, `packages/dtls/tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts` |
+| `a=hpke` lines removed from an HPKE answer in `preferred` mode | `setRemoteDescription()` rejects: that answer has no fingerprint | `packages/webrtc/tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts` |
 | Every mode against Chromium and Firefox | As in the table above | `e2e/tests/datachannel/peerAuthentication.test.ts` |
 
 `warpPeerAuthentication` in the transport stats reports what was used.

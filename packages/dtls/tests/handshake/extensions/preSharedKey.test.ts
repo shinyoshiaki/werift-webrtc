@@ -4,13 +4,12 @@ import {
   OfferedPsks,
   PSK_DHE_KE_MODE,
   parsePskKeyExchangeModes,
-  parseSelectedPsk,
   pskKeyExchangeModesExtension,
-  selectedPskExtension,
 } from "../../../src/handshake/extensions/preSharedKey";
 
 const valid = () => OfferedPsks.forExternalPsk(Buffer.from("id"));
 
+/** Malformed input is in `tests/pbt/preSharedKey/preSharedKeyProperty.test.ts`. */
 describe("pre_shared_key / psk_key_exchange_modes codec (RFC 8446 §4.2.9, §4.2.11)", () => {
   test("one external PSK is encoded as RFC 8446 lays it out", () => {
     // Act: identity 1 つの拡張を直列化する
@@ -33,49 +32,5 @@ describe("pre_shared_key / psk_key_exchange_modes codec (RFC 8446 §4.2.9, §4.2
     // Assert: 鍵交換なしの psk_ke は提示しない
     expect(type).toBe(45);
     expect(parsePskKeyExchangeModes(data)).toEqual([PSK_DHE_KE_MODE]);
-  });
-
-  test.each([
-    ["empty", ""],
-    ["no modes", "00"],
-    ["longer than the vector", "010101"],
-    ["shorter than the vector", "0201"],
-  ])(
-    "psk_key_exchange_modes: malformed vectors are rejected (%s)",
-    (_n, hex) => {
-      // Act / Assert: 長さの合わない一覧は例外になる
-      expect(() => parsePskKeyExchangeModes(Buffer.from(hex, "hex"))).toThrow();
-    },
-  );
-
-  const binder = `20${"00".repeat(32)}`;
-  test.each([
-    ["empty", ""],
-    ["identities truncated", "0010"],
-    ["identity of length 0", `000600000000000000${"21"}${binder}`],
-    ["identity past the vector", `0008${"0003"}696400000000${"0021"}${binder}`],
-    ["no identities", `0000${"0021"}${binder}`],
-    ["no binders", "000800026964000000000000"],
-    [
-      "two binders for one identity",
-      `0008000269640000000000${"42"}${binder}${binder}`,
-    ],
-    [
-      "binder under 32 bytes",
-      `00080002696400000000${"0020"}1f${"00".repeat(31)}`,
-    ],
-    ["trailing bytes", `00080002696400000000${"0021"}${binder}00`],
-  ])("OfferedPsks: malformed vectors are rejected (%s)", (_name, hex) => {
-    // Act / Assert: 壊れた一覧は、この拡張のエラーとして拒否する
-    expect(() => OfferedPsks.fromData(Buffer.from(hex, "hex"))).toThrow(
-      /pre_shared_key/,
-    );
-  });
-
-  test("selected_identity is exactly two bytes", () => {
-    // Act / Assert: 2 byte は往復し、前後の長さは拒否する
-    expect(parseSelectedPsk(selectedPskExtension(3).data)).toBe(3);
-    expect(() => parseSelectedPsk(Buffer.alloc(1))).toThrow();
-    expect(() => parseSelectedPsk(Buffer.alloc(3))).toThrow();
   });
 });

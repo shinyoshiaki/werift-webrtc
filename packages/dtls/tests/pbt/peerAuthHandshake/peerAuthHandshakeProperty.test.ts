@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import { propertySeeds, seededRandom } from "../../../../pbt/src";
+import { ClientHello } from "../../../src/handshake/message/client/hello";
+import { CLIENT_HELLO, epoch0Messages, groupModes } from "../../hybrid13";
 import {
   closePair,
   createPqAuthPair,
@@ -8,7 +10,7 @@ import {
   PSK,
   pskOptions,
 } from "../../pqAuth13";
-import { observeDtlsPair, waitUntil } from "../../utils";
+import { dtls13Engine, observeDtlsPair, waitUntil } from "../../utils";
 import {
   drawHybridHandshakeScenario,
   epoch0RecordNumberReuses,
@@ -23,6 +25,13 @@ import {
  * re-fragmentation of the hybridHandshake property (first 2 s):
  * - both sides connect without an error and report the peer authentication of
  *   the mode; data arrives once each way;
+ * - the client sends a second ClientHello exactly for an address cookie or a
+ *   group HelloRetryRequest (the two share one), and every ClientHello offers
+ *   only the mode: `signature_algorithms` with mldsa44 alone, or
+ *   `pre_shared_key` as the last extension and no `signature_algorithms`;
+ * - with a PSK no side has a peer certificate, the engines keep no copy of the
+ *   PSK and the caller's PSK is unchanged;
+ * - both sides export the same keying material;
  * - every datagram fits its side's `mtu`, and no epoch-0 record number is used
  *   for two contents;
  * - with different PSKs (`pskMismatch`) the server reports an error and
@@ -38,6 +47,9 @@ const MODES = [
   "psk",
   "pskMismatch",
 ] as const;
+
+const PRE_SHARED_KEY = 41;
+const SIGNATURE_ALGORITHMS = 13;
 
 describe("DTLS 1.3 experimental peer authentication under random impairment (property)", () => {
   const { cases, title, seedSelected } = propertySeeds(
@@ -61,6 +73,9 @@ describe("DTLS 1.3 experimental peer authentication under random impairment (pro
       const scenario = drawHybridHandshakeScenario(random, seed);
       const mode = MODES[(((seed - 1) % 4) + 4) % 4];
       const psk = mode === "psk" || mode === "pskMismatch";
+      // group の HelloRetryRequest は、client が X25519 の share だけを送る場合に起きる
+      const groupRetry = Math.floor((seed - 1) / 4) % 2 !== 0;
+      const callerPsk = { ...PSK, key: Buffer.from(PSK.key) };
       const side = (extra: Parameters<typeof pskOptions>[0]) =>
         psk
           ? pskOptions(extra)
@@ -68,9 +83,14 @@ describe("DTLS 1.3 experimental peer authentication under random impairment (pro
       const pair = createPqAuthPair({
         client: side({
           mtu: scenario.clientMtu,
+          ...(groupRetry
+            ? { namedGroups: [...groupModes.hybridPreferred] }
+            : {}),
           ...(mode === "pskMismatch"
             ? { externalPsk: { ...PSK, key: Buffer.alloc(32, 9) } }
-            : {}),
+            : mode === "psk"
+              ? { externalPsk: callerPsk }
+              : {}),
         }),
         server: side({
           mtu: scenario.serverMtu,
@@ -120,6 +140,39 @@ describe("DTLS 1.3 experimental peer authentication under random impairment (pro
         expect(pair.client.peerAuthentication).toEqual(expected);
         expect(pair.server.peerAuthentication).toEqual(expected);
 
+        // Assert: 双方が同じ鍵素材を取り出せる
+        expect(pair.client.exportKeyingMaterial("EXTRACTOR-test", 32)).toEqual(
+          pair.server.exportKeyingMaterial("EXTRACTOR-test", 32),
+        );
+        // Assert: ClientHello は必要なときだけ 2 つで、方式の拡張だけを提示する
+        const hellos = epoch0Messages(
+          pair.clientTransport.sent,
+          CLIENT_HELLO,
+        ).map((body) => ClientHello.deSerialize(body));
+        const retried =
+          groupRetry || scenario.addressValidation === "dtls-cookie";
+        expect(hellos).toHaveLength(retried ? 2 : 1);
+        for (const { extensions } of hellos) {
+          const schemes = extensions.find(
+            (e) => e.type === SIGNATURE_ALGORITHMS,
+          );
+          expect(schemes?.data.toString("hex")).toBe(
+            psk ? undefined : "00020904",
+          );
+          const offered = extensions.findIndex(
+            (e) => e.type === PRE_SHARED_KEY,
+          );
+          expect(offered).toBe(psk ? extensions.length - 1 : -1);
+        }
+        if (psk) {
+          // Assert: 相手の証明書も、engine 内の PSK の写しもなく、呼び出し側の PSK は元のまま
+          for (const side of [pair.client, pair.server]) {
+            expect(dtls13Engine(side).remoteCert).toBeUndefined();
+            expect(dtls13Engine(side).externalPsk).toBeUndefined();
+          }
+          expect(callerPsk).toEqual(PSK);
+        }
+
         // Act: 乱れが終わってから双方向に送る
         await waitUntil(() => !active(), IMPAIRMENT_MS);
         await new Promise((r) => setTimeout(r, 200));
@@ -143,6 +196,7 @@ describe("DTLS 1.3 experimental peer authentication under random impairment (pro
       } finally {
         count(mode);
         count(scenario.addressValidation);
+        if (groupRetry) count("group HelloRetryRequest");
         for (const c of impaired) count("lost", c.lost);
         await closePair(pair);
       }
@@ -151,10 +205,16 @@ describe("DTLS 1.3 experimental peer authentication under random impairment (pro
   );
 
   test.skipIf(seedSelected)(
-    "the seeds covered every mode, both address validations and loss",
+    "the seeds covered every mode, both HelloRetryRequest reasons and loss",
     () => {
       // Assert: どの条件も 1 回以上通っている
-      for (const key of [...MODES, "dtls-cookie", "none", "lost"]) {
+      for (const key of [
+        ...MODES,
+        "dtls-cookie",
+        "none",
+        "lost",
+        "group HelloRetryRequest",
+      ]) {
         expect(coverage.get(key) ?? 0, key).toBeGreaterThan(0);
       }
     },

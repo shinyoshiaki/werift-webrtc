@@ -2838,13 +2838,13 @@ export type DtlsInternalOptions = Options & {
    * (`SignatureScheme13`), DTLS 1.3 only. With `[mldsa44]` an ECDSA / RSA
    * certificate fails the handshake. A server authenticates its client only
    * with `certificateRequest`, as with every certificate.
-   * @see tests/e2e/self13_mldsa.test.ts
+   * @see tests/pbt/peerAuthHandshake/peerAuthHandshakeProperty.test.ts "connects with the expected authentication, or never with another PSK"
    */
   signatureSchemes?: readonly number[];
   /**
    * Experimental: DTLS 1.3 external PSK (RFC 8446 §4.2.11) instead of
    * certificates. The peer must use the same PSK, or the handshake fails.
-   * @see tests/e2e/self13_psk.test.ts
+   * @see tests/pbt/peerAuthHandshake/peerAuthHandshakeProperty.test.ts "connects with the expected authentication, or never with another PSK"
    */
   externalPsk?: ExternalPsk;
 };
@@ -2853,8 +2853,7 @@ export type DtlsInternalOptions = Options & {
  * Constructor check of the experimental peer authentication options. They
  * replace the DTLS 1.3 authentication, so DTLS 1.2 (which ignores them and
  * would authenticate with ECDSA / RSA) must not be selectable.
- * @see tests/e2e/self13_mldsa.test.ts "%s is rejected in the constructor"
- * @see tests/e2e/self13_psk.test.ts "%s is rejected in the constructor"
+ * @see tests/pbt/peerAuthOptions/peerAuthOptionsProperty.test.ts "the constructors throw exactly for options with a defect"
  */
 function assertPeerAuthenticationOptions(
   options: DtlsInternalOptions,

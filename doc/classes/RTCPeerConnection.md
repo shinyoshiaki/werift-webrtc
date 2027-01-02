@@ -1465,9 +1465,8 @@ DTLS transport exists, and while an offer is pending.
 
 ###### See
 
- - tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
- - tests/integrate/dtlsPqAuth.test.ts "ML-DSA against an ECDSA peer (%s offerer × %s answerer) fails and never connects"
- - tests/integrate/dtlsPqAuth.test.ts "%s throws from the constructor and setConfiguration"
+ - tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts "a pair connects with the expected authentication, or not at all"
+ - tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "a configuration throws exactly when it cannot run the mode"
 
 ###### dtls.protocolVersions
 

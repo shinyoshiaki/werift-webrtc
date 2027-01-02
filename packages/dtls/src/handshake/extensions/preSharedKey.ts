@@ -18,7 +18,7 @@ export function pskKeyExchangeModesExtension(): Extension {
 
 /**
  * Modes of a psk_key_exchange_modes extension.
- * @see tests/handshake/extensions/preSharedKey.test.ts "psk_key_exchange_modes: malformed vectors are rejected"
+ * @see tests/pbt/preSharedKey/preSharedKeyProperty.test.ts "a list that breaks one rule is rejected, and only then"
  */
 export function parsePskKeyExchangeModes(data: Buffer): number[] {
   if (data.length < 2 || data.length !== 1 + data[0]) {
@@ -55,7 +55,7 @@ export class OfferedPsks {
 
   /**
    * Strict decode: no trailing bytes, one binder per identity.
-   * @see tests/handshake/extensions/preSharedKey.test.ts "OfferedPsks: malformed vectors are rejected"
+   * @see tests/pbt/preSharedKey/preSharedKeyProperty.test.ts "a list that breaks one rule is rejected, and only then"
    */
   static fromData(data: Buffer): OfferedPsks {
     if (data.length < 2) throw new Error("pre_shared_key: truncated");

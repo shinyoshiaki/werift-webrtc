@@ -559,7 +559,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
   /**
    * @internal Key this transport with an SDP HPKE exchange, before it starts:
    * SRTP from now on, and the external PSK as the only DTLS authentication.
-   * @see tests/integrate/dtlsPqAuth.test.ts "sdp-hpke: SRTP media flows while the DTLS handshake is still blocked"
+   * @see tests/pbt/sdpHpkeMedia/sdpHpkeMediaProperty.test.ts "RTP arrives both ways whatever DTLS and ICE restarts do"
    */
   useHpkeKeys(keys: SdpHpkeKeys): void {
     if (this.state !== "new" || this.hpkeKeys || this.sped) {
@@ -1582,7 +1582,7 @@ export class RTCDtlsTransport implements DtlsTransportStats {
     // buffered (or counted as dropped) instead of being taken for stale. SDP
     // HPKE media does not wait for DTLS, so its transport adopts it too.
     // Test: tests/integrate/earlyMediaIceRestart.test.ts "RTP that arrives after an ICE restart and before DTLS connects is delivered ($restarts restarts)"
-    // Test: tests/integrate/dtlsPqAuth.test.ts "an ICE restart by %s with %s while DTLS is blocked keeps SRTP flowing both ways"
+    // Test: tests/pbt/sdpHpkeMedia/sdpHpkeMediaProperty.test.ts "RTP arrives both ways whatever DTLS and ICE restarts do"
     if (
       (this.state === "connecting" || this.usesHpke) &&
       this.attempts.current

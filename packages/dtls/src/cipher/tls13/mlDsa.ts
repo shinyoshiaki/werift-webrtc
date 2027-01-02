@@ -57,7 +57,7 @@ function generateMlDsa44KeyPair() {
 /**
  * New ML-DSA-44 key pair and its certificate: self-signed (RFC 9881), or
  * without a signature (`unsigned`, RFC 9925), which is ~2.4 KB smaller.
- * @see tests/cipher/tls13/mlDsa.test.ts
+ * @see tests/pbt/mlDsa/mlDsaProperty.test.ts "only the unchanged signature of the certificate's key verifies"
  */
 export function createMlDsa44Certificate({
   unsigned = false,

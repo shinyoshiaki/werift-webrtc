@@ -83,7 +83,7 @@ export const SDP_PARSE_LIMITS = {
   /**
    * Session-level `a=hpke` lines kept (experimental SDP HPKE). More lines, or
    * a longer value, reject the description only where SDP HPKE is enabled.
-   * @see tests/integrate/dtlsPqAuth.test.ts "an offer with %s is rejected with SDP HPKE and ignored without it"
+   * @see tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts "a changed description never gives an unauthenticated connection"
    */
   maxHpkeLines: 16,
   /** Characters of one `a=hpke` value; a `MLKEM768-X25519` key takes about 1.7 K. */

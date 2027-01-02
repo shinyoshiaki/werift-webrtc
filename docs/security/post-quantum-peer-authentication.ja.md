@@ -121,11 +121,11 @@ ML-DSA の署名は、条件を満たす候補が得られるまで繰り返す�
 
 | ケース | 結果 | テスト |
 | --- | --- | --- |
-| DTLS 1.2 も有効にしている、ECDSA 証明書を設定している、実行環境が ML-DSA / ML-KEM に対応していない | コンストラクタと `setConfiguration()` が例外を投げる | `packages/webrtc/tests/integrate/dtlsPqAuth.test.ts` |
-| 相手が ECDSA / RSA の証明書しか持たない、またはその CertificateVerify を送ってくる | ハンドシェイクが失敗する | 同上、`packages/dtls/tests/e2e/self13_mldsa.test.ts` |
-| `required` モードで、answer に `a=hpke:enc` がない | `setRemoteDescription()` が reject する | `dtlsPqAuth.test.ts` |
-| PSK binder が一致しない(公開鍵またはカプセル化された秘密が途中で変えられた) | ハンドシェイクが失敗し、SRTP が止まる | 同上、`packages/dtls/tests/e2e/self13_psk.test.ts` |
-| `preferred` モードで、HPKE の answer から `a=hpke` の行が取り除かれた | `setRemoteDescription()` が reject する(その answer には fingerprint がないため) | `dtlsPqAuth.test.ts` |
+| DTLS 1.2 も有効にしている、ECDSA 証明書を設定している、実行環境が ML-DSA / ML-KEM に対応していない | コンストラクタと `setConfiguration()` が例外を投げる | `packages/webrtc/tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts` |
+| 相手が ECDSA / RSA の証明書しか持たない、またはその CertificateVerify を送ってくる | ハンドシェイクが失敗する | `packages/webrtc/tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts`、`packages/dtls/tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts` |
+| `required` モードで、answer に `a=hpke:enc` がない | `setRemoteDescription()` が reject する | `packages/webrtc/tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts` |
+| PSK binder が一致しない(公開鍵またはカプセル化された秘密が途中で変えられた) | ハンドシェイクが失敗し、SRTP が止まる | `packages/webrtc/tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts`、`packages/dtls/tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts` |
+| `preferred` モードで、HPKE の answer から `a=hpke` の行が取り除かれた | `setRemoteDescription()` が reject する(その answer には fingerprint がないため) | `packages/webrtc/tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts` |
 | すべてのモードで Chromium、Firefox に接続する | 上の表のとおり | `e2e/tests/datachannel/peerAuthentication.test.ts` |
 
 実際に使われた方式は、transport stats の `warpPeerAuthentication` で確認できます。

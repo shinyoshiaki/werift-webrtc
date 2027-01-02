@@ -1,15 +1,17 @@
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { RtpHeader, RtpPacket } from "../../../rtp/src";
 import {
   type DtlsPeerAuthentication,
   DtlsVersion,
   MediaStreamTrack,
-  type RTCDtlsTransport,
+  RTCDtlsTransport,
   type RTCIceCandidate,
   RTCPeerConnection,
   type RTCPeerConnectionConfig,
 } from "../../src";
-import { waitUntil } from "../utils";
+import type { SdpHpkeKeys } from "../../src/transport/sdp-hpke";
+import { waitForConnectionState, waitUntil } from "../utils";
+import { transportStatsOf } from "./warpArrange";
 
 /**
  * Shared Arrange of the experimental `dtls.peerAuthentication` tests
@@ -297,3 +299,42 @@ export async function delayDtlsStart(
   };
   return { transport, release, sendEarly };
 }
+
+/**
+ * Assert: the side that detects the mismatch fails. The other one may still be
+ * retransmitting (DTLS ignores unauthenticated plaintext alerts), but neither
+ * connects nor reports an authenticated peer.
+ */
+export async function expectNeverConnected(...pcs: RTCPeerConnection[]) {
+  await Promise.any(
+    pcs.map((pc) => waitForConnectionState(pc, "failed", 15_000)),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  for (const pc of pcs) {
+    expect(["failed", "connecting"]).toContain(pc.connectionState);
+    expect(["failed", "connecting"]).toContain(pc.dtlsTransports[0].state);
+    expect((await transportStatsOf(pc)).warpPeerAuthentication).toBeUndefined();
+  }
+}
+
+/** Rewrite that adds a valid fingerprint line of an unrelated certificate. */
+export async function fingerprintAdder() {
+  const certificate = await RTCDtlsTransport.generateCertificate();
+  const [{ algorithm, value }] = certificate.getFingerprints();
+  return (sdp: string) =>
+    sdp.replace(
+      /^a=setup:/m,
+      `a=fingerprint:${algorithm} ${value}\r\na=setup:`,
+    );
+}
+
+/** The key bytes of an SDP HPKE exchange (not copies). */
+export const keyBytesOf = ({ psk, srtp }: Required<SdpHpkeKeys>) => [
+  psk.key,
+  srtp.localKey,
+  srtp.localSalt,
+  srtp.remoteKey,
+  srtp.remoteSalt,
+];
+
+export const isErased = (key: Buffer) => key.every((byte) => byte === 0);

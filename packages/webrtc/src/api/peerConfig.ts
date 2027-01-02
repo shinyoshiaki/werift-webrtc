@@ -645,9 +645,8 @@ export interface PeerConfig {
      * for a post-quantum key exchange in the certificate modes. Fixed once a
      * DTLS transport exists, and while an offer is pending.
      * @experimental
-     * @see tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
-     * @see tests/integrate/dtlsPqAuth.test.ts "ML-DSA against an ECDSA peer (%s offerer × %s answerer) fails and never connects"
-     * @see tests/integrate/dtlsPqAuth.test.ts "%s throws from the constructor and setConfiguration"
+     * @see tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts "a pair connects with the expected authentication, or not at all"
+     * @see tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "a configuration throws exactly when it cannot run the mode"
      */
     peerAuthentication?: DtlsPeerAuthentication;
     /** @internal Test seam: whether this runtime supports ML-DSA-44. */
@@ -1910,7 +1909,7 @@ export function mergePeerConfiguration(
   }
 
   // The pending offer carries the certificate or keys of the current mode
-  // Test: tests/integrate/dtlsPqAuth.test.ts "peerAuthentication cannot be changed while an offer is pending"
+  // Test: tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "the mode changes only while stable and without a DTLS transport"
   if (
     hasPendingDescription &&
     (nextDtls.peerAuthentication ?? "classic") !==
@@ -1951,7 +1950,7 @@ export function mergePeerConfiguration(
         "dtls.hybridKeyShares cannot be changed after a DTLS transport is created",
       );
     }
-    // Test: tests/integrate/dtlsPqAuth.test.ts "peerAuthentication cannot be changed after a DTLS transport is created"
+    // Test: tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "the mode changes only while stable and without a DTLS transport"
     if (
       (nextDtls.peerAuthentication ?? "classic") !==
       (config.dtls.peerAuthentication ?? "classic")
@@ -2052,7 +2051,7 @@ export function mergePeerConfiguration(
  * The experimental `dtls.peerAuthentication` modes replace the classic
  * authentication, so a configuration that would quietly use the classic one
  * is an error.
- * @see tests/integrate/dtlsPqAuth.test.ts "%s throws from the constructor and setConfiguration"
+ * @see tests/pbt/peerAuthConfiguration/peerAuthConfigurationProperty.test.ts "a configuration throws exactly when it cannot run the mode"
  */
 function assertPeerAuthentication(
   dtls: PeerConfig["dtls"],

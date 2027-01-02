@@ -108,7 +108,7 @@ export class SecureTransportManager {
    * `dtls.peerAuthentication` changed (only possible before the first DTLS
    * transport): a certificate or key exchange an earlier `createOffer` made
    * for the previous mode is dropped, also one still being generated.
-   * @see tests/integrate/dtlsPqAuth.test.ts "changing the mode from %s to %s after a createOffer without m-lines connects with the new mode"
+   * @see tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts "the last configured mode is the one the connection uses"
    */
   resetPeerAuthentication() {
     this.hpkeSession?.close();

@@ -157,7 +157,7 @@ export class HpkeRecipientKey {
   /**
    * SetupBaseR with the export-only AEAD. ML-KEM rejects implicitly: a
    * modified `enc` of the right length yields other keys, not an error.
-   * @see tests/cipher/hpke.test.ts "the private key is dropped by the first open"
+   * @see tests/pbt/hpke/hpkeProperty.test.ts "only the same info, context and enc export the same secret, once"
    */
   open(enc: Buffer, info: Buffer, aeadId = HPKE_AEAD_EXPORT_ONLY) {
     const share = this.share;

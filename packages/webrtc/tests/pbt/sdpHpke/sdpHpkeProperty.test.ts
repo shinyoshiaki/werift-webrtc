@@ -95,7 +95,7 @@ function edit(lines: string[], random: SeededRandom): string[] {
     case 5: {
       // 空白区切りの要素を 1 つ落とす
       const words = (result[index] ?? "").split(" ");
-      words.splice(random.int(0, words.length - 1), 1);
+      words.splice(random.int(0, words.length), 1);
       result[index] = words.join(" ");
       return result;
     }

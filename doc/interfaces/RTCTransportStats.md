@@ -219,7 +219,7 @@ Undefined on DTLS 1.2 and before authentication.
 
 #### See
 
-tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
+tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts "a pair connects with the expected authentication, or not at all"
 
 ***
 

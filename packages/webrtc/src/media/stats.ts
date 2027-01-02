@@ -250,7 +250,7 @@ export interface RTCTransportStats extends RTCStats {
    * `"rsa_pss_rsae_sha256"`, `"mldsa44"`), or `"psk"` with SDP HPKE.
    * Undefined on DTLS 1.2 and before authentication.
    * @experimental
-   * @see tests/integrate/dtlsPqAuth.test.ts "%s: DataChannel and SRTP media connect"
+   * @see tests/pbt/peerAuthMatrix/peerAuthMatrixProperty.test.ts "a pair connects with the expected authentication, or not at all"
    */
   warpPeerAuthentication?: string;
   selectedCandidatePairChanges?: number;

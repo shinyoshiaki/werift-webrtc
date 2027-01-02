@@ -67,7 +67,7 @@ export function signPskBinder(
 
 /**
  * Client: the ServerHello must select the one PSK offered.
- * @see tests/e2e/self13_psk.test.ts "a ServerHello without pre_shared_key fails the PSK client"
+ * @see tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts "never connects, for the reason of the kind"
  */
 export function assertServerSelectedPsk(
   host: Dtls13Host,
@@ -106,7 +106,7 @@ export interface OfferedPsk {
 /**
  * Server: the identity of `externalPsk` in the ClientHello. The binder is
  * checked later by {@link verifyPskBinder}, once the transcript is known.
- * @see tests/e2e/self13_psk.test.ts "a PSK server rejects a client without the PSK"
+ * @see tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts "never connects, for the reason of the kind"
  */
 export function findOfferedPsk(
   host: Dtls13Host,
@@ -167,7 +167,7 @@ export function findOfferedPsk(
 
 /**
  * Server: verify the binder of the selected PSK, before anything is sent.
- * @see tests/e2e/self13_psk.test.ts "a different PSK under the same identity fails with decrypt_error"
+ * @see tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts "never connects, for the reason of the kind"
  */
 export function verifyPskBinder(
   host: Dtls13Host,

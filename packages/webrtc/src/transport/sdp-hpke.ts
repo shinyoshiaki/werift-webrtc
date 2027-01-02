@@ -178,7 +178,7 @@ function deriveKeys(
  * Port 0 is a rejected m-line: parsing an offer already gave a bundle-only one
  * werift accepts another port, and one of an unsupported media type port 0
  * (`SDPManager.acceptBundleOnlyMedia`, `SDPManager.rejectUnsupportedMedia`).
- * Test: tests/integrate/dtlsPqAuth.test.ts "%s: an unsupported m-line (port %i, in the BUNDLE group: %s) is rejected alone and does not end the key exchange"
+ * Test: tests/pbt/sdpHpkeTampering/sdpHpkeTamperingProperty.test.ts "a changed description never gives an unauthenticated connection"
  */
 const acceptedMedia = (description: SessionDescription) =>
   description.media.filter((media) => media.port !== 0);

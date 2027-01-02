@@ -2700,7 +2700,7 @@ export class RTCPeerConnection extends EventTarget {
    * An applied answer left no m-line, which ends the SDP HPKE transport on both
    * sides. Transceivers and the SCTP transport the application added meanwhile
    * still share it here; they move to a new one that the next exchange keys.
-   * @see tests/integrate/dtlsPqAuth.test.ts "%s: media added %s the last m-line is stopped connects with the next offer of %s"
+   * @see tests/pbt/sdpHpkeRenegotiation/sdpHpkeRenegotiationProperty.test.ts "media added while the last m-line is stopped gets a new exchange"
    */
   private async replaceEndedHpkeTransport() {
     const ended = this.secureManager.endedHpkeTransport;

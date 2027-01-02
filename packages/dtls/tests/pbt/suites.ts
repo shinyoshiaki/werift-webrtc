@@ -35,6 +35,23 @@ const config: DeepSearchConfig = {
       prefix: "WERIFT_DTLS_PEER_AUTH",
       seeds: 200,
     },
+    peerAuthRejection: {
+      file: "tests/pbt/peerAuthRejection/peerAuthRejectionProperty.test.ts",
+      prefix: "WERIFT_DTLS_PEER_AUTH_REJECTION",
+      seeds: 400,
+    },
+    peerAuthOptions: {
+      file: "tests/pbt/peerAuthOptions/peerAuthOptionsProperty.test.ts",
+      prefix: "WERIFT_DTLS_PEER_AUTH_OPTIONS",
+    },
+    mlDsa: {
+      file: "tests/pbt/mlDsa/mlDsaProperty.test.ts",
+      prefix: "WERIFT_DTLS_ML_DSA",
+    },
+    hpke: {
+      file: "tests/pbt/hpke/hpkeProperty.test.ts",
+      prefix: "WERIFT_DTLS_HPKE",
+    },
     helloVerifyRequest: {
       file: "tests/pbt/helloVerifyRequest/helloVerifyRequestProperty.test.ts",
       prefix: "WERIFT_DTLS_HVR",
