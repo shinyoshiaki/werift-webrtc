@@ -11,7 +11,7 @@ import {
 } from "./api/peerConfig";
 import {
   type PeerConnectionEventHandlers,
-  type RTCDataChannelEvent,
+  RTCDataChannelEvent,
   type RTCIceGatheringErrorEvent,
   RTCPeerConnectionIceErrorEvent,
   type RTCPeerConnectionIceEvent,
@@ -112,7 +112,8 @@ export {
   TransceiverPairingModes,
 } from "./api/peerConfig";
 export {
-  type RTCDataChannelEvent,
+  RTCDataChannelEvent,
+  type RTCDataChannelEventInit,
   type RTCIceGatheringErrorEvent,
   RTCPeerConnectionIceErrorEvent,
   type RTCPeerConnectionIceErrorEventInit,
@@ -467,7 +468,7 @@ export class RTCPeerConnection extends EventTarget {
       const onError = (error: unknown) =>
         log("datachannel listener failed", error);
       this.onDataChannel.executeIsolated(onError, channel);
-      const event: RTCDataChannelEvent = { type: "datachannel", channel };
+      const event = new RTCDataChannelEvent("datachannel", { channel });
       notifySafely(log, "ondatachannel", () => this.ondatachannel?.(event));
       this.emitIsolated(onError, "datachannel", event);
     });

@@ -139,9 +139,30 @@ export type RTCIceGatheringErrorEvent = IceGatheringErrorDetails & {
   readonly iceTransport: RTCIceTransport;
 };
 
-export interface RTCDataChannelEvent {
-  type?: "datachannel";
+/** Members of {@link RTCDataChannelEvent} (W3C RTCDataChannelEventInit). */
+export interface RTCDataChannelEventInit {
   channel: RTCDataChannel;
+  /** Standard `EventInit` members. */
+  bubbles?: boolean;
+  cancelable?: boolean;
+  composed?: boolean;
+}
+
+/** `datachannel` (W3C WebRTC §6.3): the peer created `channel`. */
+export class RTCDataChannelEvent extends Event {
+  readonly channel: RTCDataChannel;
+
+  constructor(type: string, init: RTCDataChannelEventInit) {
+    super(type, {
+      bubbles: init?.bubbles,
+      cancelable: init?.cancelable,
+      composed: init?.composed,
+    });
+    if (init?.channel == undefined) {
+      throw new TypeError("RTCDataChannelEvent: channel is required");
+    }
+    this.channel = init.channel;
+  }
 }
 
 export interface RTCPeerConnectionIceEvent {
