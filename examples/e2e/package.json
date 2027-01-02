@@ -21,7 +21,7 @@
     "react-dom": "^19.3.1",
     "sdp-transform": "^3.0.0",
     "typescript": "6.0.3",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vite-plugin-node-polyfills": "^0.28.0",
     "vitest": "5.0.5",
     "@vitest/browser-playwright": "5.0.5"
