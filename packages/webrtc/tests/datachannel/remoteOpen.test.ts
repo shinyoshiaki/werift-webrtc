@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import type { RTCDataChannel, RTCPeerConnectionConfig } from "../../src";
+import {
+  type RTCDataChannel,
+  RTCDataChannelEvent,
+  type RTCPeerConnectionConfig,
+} from "../../src";
 import {
   announcingPeers,
   closed,
@@ -65,6 +69,34 @@ describe.each(cases)(
           "onDataChannel:open:0",
           "ondatachannel:open:0",
         ]);
+      } finally {
+        await close();
+      }
+    });
+
+    test("ondatachannel and the listener receive one RTCDataChannelEvent", async () => {
+      // Arrange: ハンドラー属性とリスナーが受け取るイベントを記録する
+      const { pc2, announce, close } = await announcingPeers(timing, config);
+      try {
+        const events: unknown[] = [];
+        let announced: RTCDataChannel | undefined;
+        pc2.onDataChannel.subscribe((channel) => (announced = channel));
+        pc2.ondatachannel = (event) => events.push(event);
+        pc2.addEventListener("datachannel", (event: unknown) =>
+          events.push(event),
+        );
+
+        // Act: 相手が channel を作る
+        await announce();
+        await vi.waitFor(() => expect(events).toHaveLength(2), waitOptions);
+
+        // Assert: 両方とも同じ RTCDataChannelEvent で、channel を持つ
+        const [event] = events as RTCDataChannelEvent[];
+        expect(events[1]).toBe(event);
+        expect(event).toBeInstanceOf(RTCDataChannelEvent);
+        expect(event).toBeInstanceOf(Event);
+        expect(event.type).toBe("datachannel");
+        expect(event.channel).toBe(announced);
       } finally {
         await close();
       }
@@ -290,3 +322,11 @@ describe.each(cases)(
     });
   },
 );
+
+// W3C RTCDataChannelEventInit: `channel` is a required member
+test("datachannel/RTCDataChannelEvent requires a channel", () => {
+  // Act / Assert: channel がない初期化は TypeError になる
+  expect(() => new RTCDataChannelEvent("datachannel", {} as never)).toThrow(
+    TypeError,
+  );
+});

@@ -48,7 +48,7 @@ W3C webrtc-pc（editor's draft。リポジトリ内の写しは `docs/w3c/webrtc
 | ハンドラー内で `close()` した場合 | `stateChange("open")` も `open` も出さない | 現状と同じ。仕様 §6.2.2 とも一致 |
 | ハンドラー内で `pc.close()` した場合 | `stateChange("open")` / `stateChanged("open")` も出さない | 現状は `pc.close()` の後に `"open"` が出る（実測）。仕様は `[[IsClosed]]` で中止する。小さな挙動変更として changelog に書く |
 | 互換オプション | 追加しない。既定と `compatibility: "standard"` で同じ動作にする | 現状の実測でも両者に差がない |
-| `RTCDataChannelEvent` クラスの追加 | 本件に含めない | 3.3 参照。必要なら別チケット |
+| `RTCDataChannelEvent` クラスの追加 | 本件に含める（レビュー中の指示で変更） | WPT の残り 1 件（`event instanceof RTCDataChannelEvent`）を PASS させる |
 
 ### 2.3 変更するファイル
 
@@ -115,7 +115,7 @@ if (!this.stopped) channel.announceOpenFromRemote();
 - **この subtest は、readyState を直しても PASS しない。** readyState の検査より前に `event instanceof RTCDataChannelEvent` があり、`RTCDataChannelEvent is not defined` で落ちる。werift の `datachannel` イベントは素のオブジェクト `{ type, channel }`（`peerConnection.ts` L470）で、`RTCDataChannelEvent` は型だけの interface。
 - 使い捨てコピーで仮の `RTCDataChannelEvent` クラスを与えると、修正なしでは `expected "open" but got "connecting"` で FAIL、修正ありでは PASS した。readyState に関する WPT の要求は、本件の変更で満たされる。
 
-このため、この subtest の PASS は完了条件にせず、同じ検査を werift のテストで行う。
+起票時はこの subtest の PASS を完了条件にしなかった。レビュー中の指示で、`RTCDataChannelEvent` を追加して PASS させる。
 
 ### 3.4 他の経路への影響
 
@@ -161,7 +161,7 @@ if (!this.stopped) channel.announceOpenFromRemote();
 - [ ] `packages/webrtc`: `npm run type`、`npm test`
 - [ ] ルート: `npm run type`、`npm run test:small`
 - [ ] `npm run e2e`（少なくとも `datachannel` 配下。ブラウザ起点の channel を werift が受ける経路を含む）
-- [ ] `npm run wpt`: baseline からの回帰が 0 件。`RTCPeerConnection-ondatachannel.html` は 7 件 PASS を維持し、残る 1 件の失敗理由が `RTCDataChannelEvent is not defined` だけであること
+- [ ] `npm run wpt`: baseline からの回帰が 0 件。`RTCPeerConnection-ondatachannel.html` は 8 件すべて PASS
 - [ ] 公開 TSDoc を変えた場合は `npm run doc:check`、`@internal` や公開型を変えた場合は `npm run test:types --workspace import-test`
 - [ ] `npm run format`
 
